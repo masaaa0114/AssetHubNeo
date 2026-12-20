@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push *)",
+      "PowerShell(git push *)",
+      "Edit(./.ai-dev/state.json)",
+      "Edit(./.ai-dev/templates/**)",
+      "Edit(./.ai-dev/config.json)"
+    ]
+  }
+}

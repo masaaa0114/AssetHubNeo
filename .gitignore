@@ -1,0 +1,5 @@
+# ai-dev
+.ai-dev/state.json
+.ai-dev/hook-errors.log
+PATH.md
+.claude/worktrees/

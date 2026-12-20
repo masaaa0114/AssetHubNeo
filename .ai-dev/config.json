@@ -1,0 +1,37 @@
+{
+  "merge_by": "human",
+  "max_parallel": 3,
+  "test_command": "",
+  "lint_command": "",
+  "coverage_min": 80,
+  "coverage_command": "",
+  "question_context": "docs/question-context.md",
+  "risk": {
+    "high_paths": []
+  },
+  "profiles": {
+    "stable": {
+      "label": "安定型",
+      "model": "sonnet",
+      "style": "答えのあるものを、正確さと再現性を重視して作る。推測で埋めず、根拠のある案を1つ出す。迷う点は人への質問に書く。"
+    },
+    "exploratory": {
+      "label": "探索型",
+      "model": "opus",
+      "style": "答えのないものを、複数の案を出して比べる。案ごとに利点・欠点・没案の理由を示し、推奨を1つ添える。決めるのは人。"
+    }
+  },
+  "phase_profiles": {
+    "requirements": "stable",
+    "spec": "stable",
+    "plan": "exploratory",
+    "tasks": "stable",
+    "implement": "stable",
+    "review": "stable",
+    "ui": "exploratory"
+  },
+  "branch_rules": {
+    "feature": "feature/{NNN}-{slug}",
+    "task": "task/{NNN}-T-{xx}"
+  }
+}
