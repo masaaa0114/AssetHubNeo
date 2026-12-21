@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>001-foundation モック案A：カード型（銀行アプリ風）</title>
+<style>
+/* ===== デザイントークン（明るい画面） ===== */
+:root {
+  --color-bg: #F3F5F8;
+  --color-surface: #FFFFFF;
+  --color-text: #1A2230;
+  --color-text-sub: #5A6474;
+  --color-border: #D5DBE3;
+  --color-primary: #0B3D7A;
+  --color-on-primary: #FFFFFF;
+  --color-appbar-bg: #0B3D7A;
+  --color-appbar-text: #FFFFFF;
+  --color-hero-bg: #0B3D7A;
+  --color-hero-text: #FFFFFF;
+  --color-hero-sub: #C8D6EA;
+  --color-success-bg: #E6F4EA;
+  --color-success-text: #1E6B34;
+  --color-warn-bg: #FFF4DB;
+  --color-warn-text: #7A4B00;
+  --color-error-bg: #FDECEC;
+  --color-error-text: #A3201B;
+  --color-disabled-bg: #C9CFD8;
+  --color-disabled-text: #4F5763;
+  --color-focus: #2F7DE1;
+  --color-scrim: rgba(10, 20, 35, 0.55);
+
+  --font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-family-num: ui-monospace, "SF Mono", "Consolas", monospace;
+  --font-body: 18px;
+  --font-small: 15px;
+  --font-label: 16px;
+  --font-title: 22px;
+  --font-appbar: 18px;
+  --font-rate: 44px;
+  --font-code: 28px;
+  --line-body: 1.6;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --radius-card: 12px;
+  --radius-button: 10px;
+  --radius-input: 8px;
+  --radius-icon: 22%;
+
+  --size-appbar-h: 56px;
+  --size-button-h: 56px;
+  --size-tap-min: 48px;
+  --size-input-h: 56px;
+  --size-content-max: 560px;
+  --shadow-card: 0 1px 3px rgba(16, 30, 54, 0.12);
+
+  /* モックのページ（画面の外）だけで使う色 */
+  --mock-page-bg: #E4E7EC;
+  --mock-page-text: #222222;
+  --mock-note-bg: #FFFDE8;
+  --mock-note-border: #D8CF8A;
+  --mock-frame-border: #9AA3AF;
+
+  /* 明るい・暗いで変えない色 */
+  --color-icon-bg: #0B3D7A;
+  --color-icon-text: #FFFFFF;
+  --color-print-bg: #FFFFFF;
+  --color-print-text: #000000;
+}
+/* ===== 暗い画面（端末の設定に合わせて切りかえ） ===== */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #0E1420;
+    --color-surface: #182131;
+    --color-text: #E8EDF4;
+    --color-text-sub: #A3AEBD;
+    --color-border: #2C3850;
+    --color-primary: #6FA8F5;
+    --color-on-primary: #0E1420;
+    --color-appbar-bg: #121B2B;
+    --color-appbar-text: #E8EDF4;
+    --color-hero-bg: #12305A;
+    --color-hero-text: #FFFFFF;
+    --color-hero-sub: #A9C1E3;
+    --color-success-bg: #12321F;
+    --color-success-text: #8FD6A5;
+    --color-warn-bg: #3A2C0B;
+    --color-warn-text: #F2C46B;
+    --color-error-bg: #3D1616;
+    --color-error-text: #F4A3A0;
+    --color-disabled-bg: #2C3442;
+    --color-disabled-text: #9AA4B3;
+    --color-focus: #8AB8F7;
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.5);
+  }
+}
+/* モックで明るい・暗いを並べて見せるための固定クラス（値は上と同じ） */
+.theme-light {
+  --color-bg: #F3F5F8; --color-surface: #FFFFFF; --color-text: #1A2230; --color-text-sub: #5A6474;
+  --color-border: #D5DBE3; --color-primary: #0B3D7A; --color-on-primary: #FFFFFF;
+  --color-appbar-bg: #0B3D7A; --color-appbar-text: #FFFFFF;
+  --color-hero-bg: #0B3D7A; --color-hero-text: #FFFFFF; --color-hero-sub: #C8D6EA;
+  --color-success-bg: #E6F4EA; --color-success-text: #1E6B34; --color-warn-bg: #FFF4DB; --color-warn-text: #7A4B00;
+  --color-error-bg: #FDECEC; --color-error-text: #A3201B; --color-disabled-bg: #C9CFD8; --color-disabled-text: #4F5763;
+  --color-focus: #2F7DE1; --shadow-card: 0 1px 3px rgba(16, 30, 54, 0.12);
+}
+.theme-dark {
+  --color-bg: #0E1420; --color-surface: #182131; --color-text: #E8EDF4; --color-text-sub: #A3AEBD;
+  --color-border: #2C3850; --color-primary: #6FA8F5; --color-on-primary: #0E1420;
+  --color-appbar-bg: #121B2B; --color-appbar-text: #E8EDF4;
+  --color-hero-bg: #12305A; --color-hero-text: #FFFFFF; --color-hero-sub: #A9C1E3;
+  --color-success-bg: #12321F; --color-success-text: #8FD6A5; --color-warn-bg: #3A2C0B; --color-warn-text: #F2C46B;
+  --color-error-bg: #3D1616; --color-error-text: #F4A3A0; --color-disabled-bg: #2C3442; --color-disabled-text: #9AA4B3;
+  --color-focus: #8AB8F7; --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+/* ===== モックのページ ===== */
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: var(--space-6);
+  background: var(--mock-page-bg); color: var(--mock-page-text);
+  font-family: var(--font-family); font-size: var(--font-label); line-height: 1.6;
+}
+.mock-header { max-width: 1200px; margin-bottom: var(--space-6); }
+.mock-header h1 { font-size: 26px; margin: 0 0 var(--space-2); }
+.mock-header p { margin: 0 0 var(--space-2); }
+.mock-toc { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: 0; list-style: none; }
+.mock-toc a { color: inherit; }
+.mock-section { margin-bottom: 56px; }
+.mock-section > h2 { font-size: 22px; border-bottom: 2px solid var(--mock-page-text); padding-bottom: var(--space-1); }
+.frames { display: flex; flex-wrap: wrap; gap: var(--space-6); align-items: flex-start; }
+.frame-wrap { width: 390px; }
+.frame-caption { font-weight: bold; margin: 0 0 var(--space-2); }
+.note {
+  margin-top: var(--space-2); padding: var(--space-2) var(--space-3);
+  background: var(--mock-note-bg); border: 1px solid var(--mock-note-border);
+  font-size: 14px; line-height: 1.5;
+}
+.note ul { margin: 0; padding-left: 1.2em; }
+
+/* ===== 画面（スマホ 390px） ===== */
+.phone {
+  width: 390px; min-height: 760px;
+  display: flex; flex-direction: column;
+  background: var(--color-bg); color: var(--color-text);
+  font-size: var(--font-body); line-height: var(--line-body);
+  border: 1px solid var(--mock-frame-border); border-radius: 20px; overflow: hidden; position: relative;
+}
+.appbar {
+  height: var(--size-appbar-h); flex: 0 0 auto;
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: 0 var(--space-4);
+  background: var(--color-appbar-bg); color: var(--color-appbar-text);
+  font-size: var(--font-appbar); font-weight: bold;
+}
+.appbar .mark {
+  width: 32px; height: 32px; border-radius: var(--radius-icon);
+  display: grid; place-items: center;
+  background: var(--color-appbar-text); color: var(--color-appbar-bg);
+  font-size: 14px; font-weight: 800; letter-spacing: 0.02em;
+}
+.body { flex: 1 1 auto; padding: var(--space-5) var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
+.bottom {
+  flex: 0 0 auto; padding: var(--space-3) var(--space-4) var(--space-5);
+  display: flex; flex-direction: column; gap: var(--space-3);
+  background: var(--color-bg); border-top: 1px solid var(--color-border);
+}
+h3.title { font-size: var(--font-title); margin: 0; line-height: 1.4; }
+p { margin: 0; }
+.sub { color: var(--color-text-sub); font-size: var(--font-small); }
+.back {
+  display: inline-flex; align-items: center; min-height: var(--size-tap-min);
+  color: var(--color-primary); font-size: var(--font-body); text-decoration: none; padding-right: var(--space-4);
+}
+
+/* ボタン */
+.btn {
+  display: flex; align-items: center; justify-content: center; width: 100%;
+  min-height: var(--size-button-h); padding: 0 var(--space-4);
+  border-radius: var(--radius-button); border: 2px solid transparent;
+  font-family: inherit; font-size: var(--font-body); font-weight: bold; cursor: pointer;
+}
+.btn-primary { background: var(--color-primary); color: var(--color-on-primary); }
+.btn-secondary { background: var(--color-surface); color: var(--color-primary); border-color: var(--color-primary); }
+.btn-danger { background: var(--color-error-text); color: var(--color-surface); }
+.btn.is-disabled, .btn:disabled { background: var(--color-disabled-bg); color: var(--color-disabled-text); border-color: transparent; cursor: not-allowed; }
+.btn.is-focus { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+
+/* 入力 */
+.field { display: flex; flex-direction: column; gap: var(--space-2); }
+.field label { font-size: var(--font-label); font-weight: bold; }
+.input {
+  height: var(--size-input-h); padding: 0 var(--space-4);
+  border: 2px solid var(--color-border); border-radius: var(--radius-input);
+  background: var(--color-surface); color: var(--color-text);
+  font-family: inherit; font-size: var(--font-body);
+}
+.input.is-error { border-color: var(--color-error-text); }
+.input.is-code { font-family: var(--font-family-num); letter-spacing: 0.08em; }
+.field-error { color: var(--color-error-text); font-size: var(--font-label); font-weight: bold; }
+.hint { color: var(--color-text-sub); font-size: var(--font-small); }
+
+/* 知らせ（1行・ブロック） */
+.msg { padding: var(--space-3) var(--space-4); border-radius: var(--radius-input); font-size: var(--font-label); font-weight: bold; }
+.msg-success { background: var(--color-success-bg); color: var(--color-success-text); }
+.msg-warn { background: var(--color-warn-bg); color: var(--color-warn-text); }
+.msg-error { background: var(--color-error-bg); color: var(--color-error-text); }
+.toast-line {
+  flex: 0 0 auto; padding: var(--space-3) var(--space-4);
+  background: var(--color-success-bg); color: var(--color-success-text);
+  font-size: var(--font-label); font-weight: bold;
+}
+.waiting {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-2);
+  min-height: var(--size-tap-min); font-weight: bold; color: var(--color-text);
+}
+.spinner {
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 3px solid var(--color-border); border-top-color: var(--color-primary);
+}
+
+/* カード */
+.card { background: var(--color-surface); border-radius: var(--radius-card); box-shadow: var(--shadow-card); padding: var(--space-4); }
+.card-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: var(--space-3); }
+.card-head h4 { margin: 0; font-size: var(--font-body); }
+.card-head .count { font-size: var(--font-small); color: var(--color-text-sub); }
+
+/* サマリー枠（この機能ではレート） */
+.hero {
+  background: var(--color-hero-bg); color: var(--color-hero-text);
+  border-radius: var(--radius-card); padding: var(--space-5) var(--space-4);
+  box-shadow: var(--shadow-card);
+}
+.hero .label { font-size: var(--font-label); color: var(--color-hero-sub); }
+.hero .rate { font-size: var(--font-rate); font-weight: bold; line-height: 1.2; font-variant-numeric: tabular-nums; margin: var(--space-1) 0; }
+.hero .rate .unit { font-size: var(--font-body); font-weight: normal; margin-left: var(--space-1); }
+.hero .rate.is-none { font-size: 36px; }
+.hero .meta { font-size: var(--font-small); color: var(--color-hero-sub); }
+.hero .status {
+  margin-top: var(--space-3); padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-input);
+  background: var(--color-warn-bg); color: var(--color-warn-text);
+  font-size: var(--font-label); font-weight: bold;
+}
+
+/* 端末一覧 */
+.device-list { list-style: none; margin: 0; padding: 0; }
+.device-list li { display: flex; align-items: center; gap: var(--space-3); min-height: 64px; padding: var(--space-2) 0; border-top: 1px solid var(--color-border); }
+.device-list li:first-child { border-top: 0; }
+.device-list .dname { font-weight: bold; }
+.device-list .ddate { font-size: var(--font-small); color: var(--color-text-sub); }
+.device-list .grow { flex: 1 1 auto; min-width: 0; }
+.device-list .btn-small {
+  min-height: var(--size-tap-min); min-width: 88px; padding: 0 var(--space-3);
+  border-radius: var(--radius-button); border: 2px solid var(--color-error-text);
+  background: var(--color-surface); color: var(--color-error-text);
+  font-family: inherit; font-size: var(--font-label); font-weight: bold;
+}
+.notice-2nd { margin-top: var(--space-3); padding: var(--space-4); border-radius: var(--radius-input); background: var(--color-warn-bg); color: var(--color-warn-text); }
+.notice-2nd p { font-weight: bold; margin-bottom: var(--space-3); }
+
+/* 認証画面の顔 */
+.brand { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding-top: var(--space-6); text-align: center; }
+.app-icon {
+  width: 88px; height: 88px; border-radius: var(--radius-icon);
+  display: grid; place-items: center;
+  background: var(--color-primary); color: var(--color-on-primary);
+  font-size: 36px; font-weight: 800;
+}
+.brand .appname { font-size: var(--font-title); font-weight: bold; }
+
+/* リカバリーコード */
+details.recovery { background: var(--color-surface); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+details.recovery summary {
+  min-height: var(--size-tap-min); display: flex; align-items: center;
+  padding: 0 var(--space-4); color: var(--color-primary); font-weight: bold; cursor: pointer;
+}
+details.recovery .inner { padding: 0 var(--space-4) var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+.code-box {
+  background: var(--color-surface); border: 2px dashed var(--color-primary); border-radius: var(--radius-card);
+  padding: var(--space-5) var(--space-3); text-align: center;
+  font-family: var(--font-family-num); font-size: var(--font-code); font-weight: bold; letter-spacing: 0.06em;
+  word-break: break-all;
+}
+.code-meta { font-size: var(--font-small); color: var(--color-text-sub); text-align: center; }
+
+/* 確認画面 */
+.confirm-target { font-size: var(--font-title); font-weight: bold; }
+
+/* 印刷用の表示 */
+.print-sheet {
+  width: 390px; min-height: 420px; background: var(--color-print-bg); color: var(--color-print-text);
+  border: 1px solid var(--mock-frame-border); padding: var(--space-6) var(--space-5);
+  font-family: var(--font-family); font-size: 16px;
+}
+.print-sheet h4 { margin: 0 0 var(--space-4); font-size: 20px; }
+.print-sheet .pcode { font-family: var(--font-family-num); font-size: 26px; font-weight: bold; border: 2px solid var(--color-print-text); padding: var(--space-4); text-align: center; margin: var(--space-4) 0; letter-spacing: 0.06em; }
+
+/* ホーム画面のアイコン */
+.icon-tile {
+  width: 192px; height: 192px; border-radius: var(--radius-icon);
+  display: grid; place-items: center;
+  background: var(--color-icon-bg); color: var(--color-icon-text); font-size: 84px; font-weight: 800; font-family: var(--font-family);
+}
+
+/* ===== PC（1280px）を半分に縮めて表示 ===== */
+.pc-scale { width: 640px; height: 400px; overflow: hidden; border: 1px solid var(--mock-frame-border); }
+.pc {
+  width: 1280px; height: 800px; transform: scale(0.5); transform-origin: 0 0;
+  background: var(--color-bg); color: var(--color-text); font-size: var(--font-body); line-height: var(--line-body);
+  display: flex; flex-direction: column;
+}
+.pc .appbar { padding: 0 calc((1280px - var(--size-content-max)) / 2); }
+.pc .body { width: var(--size-content-max); margin: 0 auto; flex: 0 0 auto; }
+</style>
+</head>
+<body>
+
+<header class="mock-header">
+  <h1>案A：カード型（銀行アプリ風）</h1>
+  <p>上に紺色のバー（アプリ名）。中身は白いカードを縦に積む。ホームの最上部は紺色の大きいカード（サマリー枠）にレートを出す。主なボタンは画面下の帯に置く。</p>
+  <p>ホームには常設のボタンを置かない。「端末を追加」は、端末カードの中の黄色い「2台目が未登録です」の枠に入れ、2台になると枠ごと消える。</p>
+  <p>このファイルには JavaScript がありません。状態ごとの見た目は、複製した画面を横に並べています。文字・数値（コードの形、日時の書き方、取得元の名前）は仮です。</p>
+  <ul class="mock-toc">
+    <li><a href="#s1">1. 初回登録</a></li>
+    <li><a href="#s2">2. ログイン（認証）</a></li>
+    <li><a href="#s3">3. ホーム</a></li>
+    <li><a href="#s4">4. 端末追加</a></li>
+    <li><a href="#s5">5. リカバリーコード表示</a></li>
+    <li><a href="#s6">6. エラー・未取得・リカバリー経由</a></li>
+    <li><a href="#s7">7. PC の幅・アイコン</a></li>
+  </ul>
+</header>
+
+<!-- ================= 1. 初回登録 ================= -->
+<section class="mock-section" id="s1">
+  <h2>1. 初回登録（パスキーが0件のとき）</h2>
+  <div class="frames">
+
+    <div class="frame-wrap">
+      <p class="frame-caption">1-a 初期</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <h3 class="title">はじめに、この端末を登録します</h3>
+          <p>パスキー（指紋・顔）でログインするための端末です。あとで2台目を追加できます（最大2台）。</p>
+          <div class="field">
+            <label for="a1n">端末名（1〜30文字）</label>
+            <input id="a1n" class="input" type="text" placeholder="例：自宅PC">
+          </div>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-primary">この端末を登録</button>
+        </div>
+      </div>
+      <div class="note"><ul><li>レートは出さない（001-REQ-19）。</li><li>パスワード欄はない（001-REQ-04）。</li><li>ボタンは画面の下の帯（片手の親指で届く位置）。</li></ul></div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">1-b 入力エラー（空・31文字）</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <h3 class="title">はじめに、この端末を登録します</h3>
+          <p>パスキー（指紋・顔）でログインするための端末です。あとで2台目を追加できます（最大2台）。</p>
+          <div class="field">
+            <label for="a1e">端末名（1〜30文字）</label>
+            <input id="a1e" class="input is-error" type="text" value="">
+            <p class="field-error">端末名を入力してください</p>
+          </div>
+          <div class="field">
+            <label for="a1e2">端末名（1〜30文字）</label>
+            <input id="a1e2" class="input is-error" type="text" value="自宅のリビングにあるデスクトップPCのWindowsのほう">
+            <p class="field-error">端末名は30文字以内にしてください</p>
+          </div>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-primary">この端末を登録</button>
+        </div>
+      </div>
+      <div class="note">2つの例を1画面に並べています（実際はどちらか1つ）。理由は入力欄のすぐ下に赤字で出す。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">1-c 認証待ち</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <h3 class="title">はじめに、この端末を登録します</h3>
+          <p>パスキー（指紋・顔）でログインするための端末です。あとで2台目を追加できます（最大2台）。</p>
+          <div class="field">
+            <label for="a1w">端末名（1〜30文字）</label>
+            <input id="a1w" class="input" type="text" value="自宅PC" disabled>
+          </div>
+        </div>
+        <div class="bottom">
+          <div class="waiting"><span class="spinner"></span>端末で認証してください</div>
+          <button class="btn btn-primary is-disabled" disabled>この端末を登録</button>
+        </div>
+      </div>
+      <div class="note">押せない見た目（灰色）にして、ボタンのすぐ上に「端末で認証してください」（追加-02）。途中でやめたときは 1-a に戻る（001-AC-02-04）。</div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ================= 2. ログイン ================= -->
+<section class="mock-section" id="s2">
+  <h2>2. ログイン（認証画面）</h2>
+  <div class="frames">
+
+    <div class="frame-wrap">
+      <p class="frame-caption">2-a 初期</p>
+      <div class="phone theme-light">
+        <div class="body">
+          <div class="brand">
+            <div class="app-icon">AH</div>
+            <div class="appname">AssetHub Neo</div>
+            <p class="sub">登録した端末のパスキーでログインします</p>
+          </div>
+        </div>
+        <div class="bottom">
+          <details class="recovery">
+            <summary>リカバリーコードを使う</summary>
+          </details>
+          <button class="btn btn-primary">パスキー（指紋・顔）でログイン</button>
+        </div>
+      </div>
+      <div class="note"><ul><li>ログイン画面だけ上のバーを外し、アプリの顔（AH）を中央に出す。</li><li>リカバリーコードは折りたたみ（開いた状態は 2-e）。</li></ul></div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">2-b 認証待ち</p>
+      <div class="phone theme-light">
+        <div class="body">
+          <div class="brand">
+            <div class="app-icon">AH</div>
+            <div class="appname">AssetHub Neo</div>
+            <p class="sub">登録した端末のパスキーでログインします</p>
+          </div>
+        </div>
+        <div class="bottom">
+          <div class="waiting"><span class="spinner"></span>端末で認証してください</div>
+          <button class="btn btn-primary is-disabled" disabled>パスキー（指紋・顔）でログイン</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">2-c 失敗（理由を出す）</p>
+      <div class="phone theme-light">
+        <div class="body">
+          <div class="brand">
+            <div class="app-icon">AH</div>
+            <div class="appname">AssetHub Neo</div>
+            <p class="sub">登録した端末のパスキーでログインします</p>
+          </div>
+          <div class="msg msg-error" role="alert">ログインできませんでした。このパスキーは登録されていません。</div>
+        </div>
+        <div class="bottom">
+          <details class="recovery">
+            <summary>リカバリーコードを使う</summary>
+          </details>
+          <button class="btn btn-primary">パスキー（指紋・顔）でログイン</button>
+        </div>
+      </div>
+      <div class="note">理由の文言は例。理由の種類（取り消し・未登録など）は spec で決まる。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">2-d ロック中（3回失敗）</p>
+      <div class="phone theme-light">
+        <div class="body">
+          <div class="brand">
+            <div class="app-icon">AH</div>
+            <div class="appname">AssetHub Neo</div>
+          </div>
+          <div class="msg msg-error" role="alert">失敗が3回続いたため、この端末からのログインを止めています。<br>14:32 に解除されます。</div>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-primary is-disabled" disabled>パスキー（指紋・顔）でログイン</button>
+        </div>
+      </div>
+      <div class="note">ロック中は、リカバリーコードの入口も出さない案（コードの入力も失敗に数えるため）。ロック中にコードを受け付けるかは [要確認]。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">2-e リカバリーコードを開いた</p>
+      <div class="phone theme-light">
+        <div class="body">
+          <div class="brand">
+            <div class="app-icon">AH</div>
+            <div class="appname">AssetHub Neo</div>
+          </div>
+        </div>
+        <div class="bottom">
+          <details class="recovery" open>
+            <summary>リカバリーコードを使う</summary>
+            <div class="inner">
+              <p class="hint">すべての端末が使えないときに、印刷して保管したコードを入力します。</p>
+              <div class="field">
+                <label for="a2c">リカバリーコード</label>
+                <input id="a2c" class="input is-code" type="text" placeholder="XXXX-XXXX-XXXX-XXXX">
+              </div>
+              <button class="btn btn-secondary">コードでログイン</button>
+            </div>
+          </details>
+          <button class="btn btn-primary">パスキー（指紋・顔）でログイン</button>
+        </div>
+      </div>
+      <div class="note">折りたたみは &lt;details&gt; で作れるため JavaScript は不要。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">2-f コードが使えない</p>
+      <div class="phone theme-light">
+        <div class="body">
+          <div class="brand">
+            <div class="app-icon">AH</div>
+            <div class="appname">AssetHub Neo</div>
+          </div>
+        </div>
+        <div class="bottom">
+          <details class="recovery" open>
+            <summary>リカバリーコードを使う</summary>
+            <div class="inner">
+              <div class="field">
+                <label for="a2x">リカバリーコード</label>
+                <input id="a2x" class="input is-code is-error" type="text" value="K7QF-2M9X-H4TR-8WJC">
+                <p class="field-error">このコードは使用済みです</p>
+              </div>
+              <button class="btn btn-secondary">コードでログイン</button>
+            </div>
+          </details>
+          <button class="btn btn-primary">パスキー（指紋・顔）でログイン</button>
+        </div>
+      </div>
+      <div class="note">ほかの理由：「コードが正しくありません」。どちらも失敗1回に数える（001-REQ-05）。</div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ================= 3. ホーム ================= -->
+<section class="mock-section" id="s3">
+  <h2>3. ホーム（ログイン後）</h2>
+  <div class="frames">
+
+    <div class="frame-wrap">
+      <p class="frame-caption">3-a 通常（2台登録・レートあり）</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <div class="hero">
+            <div class="label">米ドル/円</div>
+            <div class="rate">157.42<span class="unit">円</span></div>
+            <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-21 09:00</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">2 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+              <li><div class="grow"><div class="dname">スマホ</div><div class="ddate">2026-12-20 21:12 に登録</div></div></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="note"><ul><li>紺色のカード＝サマリー枠。後の機能で資産のサマリーに置き換え、レートはその下のカードに移す想定。</li><li>取得元・取得日時はレートのすぐ下に常に出す（追加-05）。</li><li>ホームにボタンはない（U-03）。ログアウトもない（追加-04）。</li></ul></div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">3-b 1台だけ（2台目が未登録）</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <div class="hero">
+            <div class="label">米ドル/円</div>
+            <div class="rate">157.42<span class="unit">円</span></div>
+            <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-21 09:00</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">1 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+            </ul>
+            <div class="notice-2nd">
+              <p>2台目が未登録です</p>
+              <button class="btn btn-primary">端末を追加</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">「端末を追加」は、黄色い枠（「2台目が未登録です」）の中にだけ置く。2台になると枠ごと消える（001-REQ-18）。390px×760px で、ボタンの下端は画面の上から約 530px（画面の上から 70% の位置。2台目の枠は親指の届く下側に来るが、画面のいちばん下ではない）。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">3-c 端末を追加した直後</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="toast-line" role="status">端末「スマホ」を追加しました</div>
+        <div class="body">
+          <div class="hero">
+            <div class="label">米ドル/円</div>
+            <div class="rate">157.42<span class="unit">円</span></div>
+            <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-21 09:00</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">2 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+              <li><div class="grow"><div class="dname">スマホ</div><div class="ddate">2026-12-21 08:40 に登録</div></div></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="note">成功はバーのすぐ下に緑の1行（U-09）。初回登録の成功は、リカバリーコード画面を経てホームに来たときに「端末「自宅PC」を登録しました」を同じ形で出す。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">3-d 暗い画面（端末が暗い設定）</p>
+      <div class="phone theme-dark">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <div class="hero">
+            <div class="label">米ドル/円</div>
+            <div class="rate">157.42<span class="unit">円</span></div>
+            <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-21 09:00</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">1 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+            </ul>
+            <div class="notice-2nd">
+              <p>2台目が未登録です</p>
+              <button class="btn btn-primary">端末を追加</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ================= 4. 端末追加 ================= -->
+<section class="mock-section" id="s4">
+  <h2>4. 端末追加（ホームから移る）</h2>
+  <div class="frames">
+
+    <div class="frame-wrap">
+      <p class="frame-caption">4-a 初期</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <a class="back" href="#s3">&lt; ホームに戻る</a>
+          <h3 class="title">2台目の端末を追加します</h3>
+          <p>追加する端末の名前を入れて、パスキーを登録します。</p>
+          <div class="field">
+            <label for="a4n">端末名（1〜30文字）</label>
+            <input id="a4n" class="input" type="text" placeholder="例：スマホ">
+          </div>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-primary">この端末を登録</button>
+        </div>
+      </div>
+      <div class="note">「ホームに戻る」は左上（高さ 48px）。主ボタンは下の帯。初回登録と同じ部品で作る。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">4-b 認証待ち</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <a class="back" href="#s3">&lt; ホームに戻る</a>
+          <h3 class="title">2台目の端末を追加します</h3>
+          <p>追加する端末の名前を入れて、パスキーを登録します。</p>
+          <div class="field">
+            <label for="a4w">端末名（1〜30文字）</label>
+            <input id="a4w" class="input" type="text" value="スマホ" disabled>
+          </div>
+        </div>
+        <div class="bottom">
+          <div class="waiting"><span class="spinner"></span>端末で認証してください</div>
+          <button class="btn btn-primary is-disabled" disabled>この端末を登録</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">4-c すでに2台（追加できない）</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <a class="back" href="#s3">&lt; ホームに戻る</a>
+          <h3 class="title">端末を追加できません</h3>
+          <div class="msg msg-error" role="alert">登録できる端末は2台までです。いまは2台登録されています。</div>
+        </div>
+        <div class="bottom">
+          <a class="btn btn-secondary" href="#s3">ホームに戻る</a>
+        </div>
+      </div>
+      <div class="note">URL を直接開いたときに出る（ホームでは2台のとき入口が消えるため）。</div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ================= 5. リカバリーコード ================= -->
+<section class="mock-section" id="s5">
+  <h2>5. リカバリーコード表示</h2>
+  <div class="frames">
+
+    <div class="frame-wrap">
+      <p class="frame-caption">5-a 初回登録の直後</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <h3 class="title">リカバリーコードを保管してください</h3>
+          <p>すべての端末が使えなくなったとき、このコードでログインします。</p>
+          <div class="code-box">K7QF-2M9X-H4TR-8WJC</div>
+          <p class="code-meta">発行：2026-12-20 21:05</p>
+          <div class="msg msg-warn">このコードは、この画面でしか表示されません。印刷するか、紙に書き写してください。</div>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-secondary">印刷する</button>
+          <button class="btn btn-primary">ホームへ進む</button>
+        </div>
+      </div>
+      <div class="note">チェック欄は置かない（U-08）。下の帯に「印刷する」（枠線）と「ホームへ進む」（塗り）を縦に並べる。コードの形（16文字・4文字ごとに区切り）は仮。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">5-b リカバリーコードを使った直後</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <h3 class="title">新しいリカバリーコードです</h3>
+          <p>使ったコードは使えなくなりました。前の紙は捨てて、このコードを保管してください。</p>
+          <div class="code-box">P3VD-9KXA-7NQE-2LMH</div>
+          <p class="code-meta">発行：2026-12-21 10:15</p>
+          <div class="msg msg-warn">このコードは、この画面でしか表示されません。印刷するか、紙に書き写してください。</div>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-secondary">印刷する</button>
+          <button class="btn btn-primary">ホームへ進む</button>
+        </div>
+      </div>
+      <div class="note">5-a と同じ1画面。見出しと説明文だけ変える。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">5-c 印刷用の表示</p>
+      <div class="print-sheet">
+        <h4>AssetHub Neo リカバリーコード</h4>
+        <p>すべての端末が使えないとき、ログイン画面の「リカバリーコードを使う」に入力します。1回使うと使えなくなります。</p>
+        <div class="pcode">K7QF-2M9X-H4TR-8WJC</div>
+        <p>発行：2026-12-20 21:05</p>
+      </div>
+      <div class="note">印刷のときは、バーとボタンを消し、白地・黒字・26px の太字にする。暗い画面の設定でも白地で印刷する。</div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ================= 6. エラー・未取得 ================= -->
+<section class="mock-section" id="s6">
+  <h2>6. エラー・未取得・リカバリー経由</h2>
+  <div class="frames">
+
+    <div class="frame-wrap">
+      <p class="frame-caption">6-a レートを取得できなかった</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <div class="hero">
+            <div class="label">米ドル/円（前回の値）</div>
+            <div class="rate">157.42<span class="unit">円</span></div>
+            <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-20 09:00</div>
+            <div class="status">取得できず（最終取得 2026-12-20 09:00）</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">2 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+              <li><div class="grow"><div class="dname">スマホ</div><div class="ddate">2026-12-20 21:12 に登録</div></div></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="note">前回の値は出したまま、カードの中に黄色い帯で「取得できず」と最終取得日時（001-REQ-11）。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">6-b レートが未取得</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <div class="hero">
+            <div class="label">米ドル/円</div>
+            <div class="rate is-none">未取得</div>
+            <div class="meta">まだ1回も取得できていません。毎日 09:00（日本時間）に取得します。</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">1 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+            </ul>
+            <div class="notice-2nd">
+              <p>2台目が未登録です</p>
+              <button class="btn btn-primary">端末を追加</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note">数字の位置に「未取得」の文字（36px）。0 や空欄にしない。取得時刻の一文は [推定]。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">6-c リカバリーコードでログインしたホーム</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <div class="msg msg-warn">リカバリーコードでログインしています。使えなくなった端末は削除できます。</div>
+          <div class="hero">
+            <div class="label">米ドル/円</div>
+            <div class="rate">157.42<span class="unit">円</span></div>
+            <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-21 09:00</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>登録した端末</h4><span class="count">2 / 2台</span></div>
+            <ul class="device-list">
+              <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div><button class="btn-small">削除</button></li>
+              <li><div class="grow"><div class="dname">スマホ</div><div class="ddate">2026-12-20 21:12 に登録</div></div><button class="btn-small">削除</button></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="note">「削除」は、リカバリーコードでログインしたときだけ各行の右に出す（001-REQ-08）。上の黄色い一文は、なぜ削除が出ているかの説明（[推定]）。</div>
+    </div>
+
+    <div class="frame-wrap">
+      <p class="frame-caption">6-d 端末削除の確認</p>
+      <div class="phone theme-light">
+        <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+        <div class="body">
+          <a class="back" href="#s6">&lt; ホームに戻る</a>
+          <h3 class="title">この端末を削除しますか？</h3>
+          <p class="confirm-target">スマホ</p>
+          <p class="sub">2026-12-20 21:12 に登録</p>
+          <p>削除すると、この端末のパスキーではログインできなくなります。</p>
+        </div>
+        <div class="bottom">
+          <button class="btn btn-secondary">やめる</button>
+          <button class="btn btn-danger">削除する</button>
+        </div>
+      </div>
+      <div class="note">別の画面に移って確認する。「削除する」（赤）はいちばん下、「やめる」はその上。</div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ================= 7. PC・アイコン ================= -->
+<section class="mock-section" id="s7">
+  <h2>7. PC の幅（1280px を半分に縮めて表示）とアイコン</h2>
+  <div class="frames">
+    <div>
+      <p class="frame-caption">7-a ホーム（PC 1280px、1台だけ）</p>
+      <div class="pc-scale">
+        <div class="pc theme-light">
+          <div class="appbar"><span class="mark">AH</span>AssetHub Neo</div>
+          <div class="body">
+            <div class="hero">
+              <div class="label">米ドル/円</div>
+              <div class="rate">157.42<span class="unit">円</span></div>
+              <div class="meta">取得元：（取得元の名前）<br>取得日時：2026-12-21 09:00</div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h4>登録した端末</h4><span class="count">1 / 2台</span></div>
+              <ul class="device-list">
+                <li><div class="grow"><div class="dname">自宅PC</div><div class="ddate">2026-12-20 21:05 に登録</div></div></li>
+              </ul>
+              <div class="notice-2nd">
+                <p>2台目が未登録です</p>
+                <button class="btn btn-primary">端末を追加</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="note" style="width:640px">PC でもスマホと同じ1列。中身の幅は最大 560px で中央に置く（スマホと同じ並び）。</div>
+    </div>
+    <div>
+      <p class="frame-caption">7-b ホーム画面に追加したときのアイコン</p>
+      <div class="icon-tile">AH</div>
+      <p>AssetHub Neo</p>
+      <div class="note" style="width:192px">紺地に白の「AH」（追加-06）。暗い画面の設定でも同じ。</div>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
