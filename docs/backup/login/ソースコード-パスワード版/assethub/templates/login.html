@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/static/app.css">
+<title>ログイン｜AssetHub</title>
+</head>
+<body>
+<div class="login">
+  <div class="login-body">
+    <form class="login-card" id="login-form" method="post" action="/login">
+      <p class="app-title">AssetHub</p>
+      {% if locked %}
+      <div class="notice-lock" role="alert" data-key="login-locked"><strong>ログインを一時的に止めています</strong>5回続けて失敗したため、15分間はログインできません。</div>
+      {% endif %}
+      <div class="field{% if error %} is-error{% endif %}">
+        <label for="password">パスワード</label>
+        <input id="password" name="password" type="password" autocomplete="current-password"{% if error %} aria-invalid="true" aria-describedby="password-error"{% endif %}{% if locked %} disabled{% endif %}>
+        {% if error %}
+        <p class="msg-error" id="password-error" data-key="login-error">パスワードが違います</p>
+        {% endif %}
+      </div>
+      <button class="btn-primary" type="submit" data-key="login-submit"{% if locked %} disabled{% endif %}>ログイン</button>
+    </form>
+  </div>
+  {% include "_disclaimer.html" %}
+</div>
+</body>
+</html>

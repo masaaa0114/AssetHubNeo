@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>案B 表・5タブ＋その他（下落＝緑）｜001-foundation モック</title>
+<style>
+/* ============================================================
+   案B：表中心・密寄り・下部タブ5個（4画面＋その他）／PCは上部の横並びメニュー
+   有彩色は3色：アクセント（藍）・上昇（赤）・下落（緑）
+   ============================================================ */
+:root {
+  /* 色（有彩色は accent / up / down の3色だけ。エラーは up と同じ赤） */
+  --color-bg: #ffffff;
+  --color-surface: #f3f4f6;
+  --color-text: #111111;
+  --color-text-sub: #555555;
+  --color-border: #d4d4d4;
+  --color-border-strong: #3a3a3a;
+  --color-accent: #283593;
+  --color-on-accent: #ffffff;
+  --color-up: #d32f2f;
+  --color-down: #2e7d32;
+  --color-error: #d32f2f;
+
+  /* 文字（12px 未満は使わない） */
+  --font-family: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-size-min: 12px;
+  --font-size-sm: 13px;
+  --font-size-body: 15px;
+  --font-size-num: 17px;
+  --font-size-h1: 18px;
+  --line-height: 1.5;
+
+  /* 余白 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 28px;
+
+  /* 形・サイズ */
+  --radius: 4px;
+  --tap-min: 44px;
+  --row-h: 44px;
+  --header-h: 48px;
+  --tab-h: 56px;
+  --tab-icon: 20px;
+  --content-max: 1200px;
+  --breakpoint: 768px; /* 参照用。メディアクエリは 768px を直書き */
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: var(--font-family);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height);
+  color: var(--color-text);
+  background: #e6e6e6;
+}
+.num { font-variant-numeric: tabular-nums; }
+
+/* ---------- モックの案内（実装しない部分。無彩色だけ） ---------- */
+.mock-wrap { max-width: 1240px; margin: 0 auto; padding: var(--space-3); }
+.mock-guide {
+  background: var(--color-bg); border: 1px solid var(--color-border);
+  border-radius: var(--radius); padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4);
+}
+.mock-guide h1 { font-size: 20px; margin: 0 0 var(--space-2); }
+.mock-guide dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--font-size-sm); }
+.mock-guide dt { font-weight: 700; }
+.mock-guide dd { margin: 0; }
+.mock-h {
+  font-size: var(--font-size-body); font-weight: 700; color: var(--color-text-sub);
+  margin: var(--space-6) 0 var(--space-2); padding-bottom: var(--space-1);
+  border-bottom: 2px solid var(--color-text-sub);
+}
+.mock-cap { font-size: var(--font-size-min); color: var(--color-text-sub); margin: var(--space-1) 0 var(--space-2); }
+.mock-grid { display: grid; gap: var(--space-3); grid-template-columns: 1fr; }
+@media (min-width: 768px) {
+  .mock-grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
+  .mock-grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
+}
+.dummy { outline: 2px dashed var(--color-border); outline-offset: 2px; }
+.dummy-label {
+  display: inline-block; font-size: var(--font-size-min); font-weight: 400; color: var(--color-text-sub);
+  border: 1px solid var(--color-border); border-radius: var(--radius); padding: 0 var(--space-1); background: var(--color-bg);
+}
+
+.frame { background: var(--color-bg); border: 1px solid #9e9e9e; overflow: hidden; position: relative; }
+
+/* ---------- アプリの骨格 001-DSG-01 ---------- */
+.app { display: flex; flex-direction: column; min-height: 520px; }
+.app-header {
+  height: var(--header-h); display: flex; align-items: center; gap: var(--space-3);
+  padding: 0 var(--space-3); border-bottom: 1px solid var(--color-border); background: var(--color-bg);
+}
+.app-header .app-name { font-weight: 700; font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.app-header h1 { font-size: var(--font-size-h1); margin: 0; }
+.app-main { flex: 1; padding: var(--space-3); }
+
+/* ---------- PC用の上部メニュー（スマホでは隠す）001-DSG-02 ---------- */
+.topnav { display: none; }
+
+/* ---------- 下部タブ5個（4画面＋その他）001-DSG-02 ---------- */
+.tabbar { border-top: 1px solid var(--color-border); background: var(--color-bg); }
+/* 実装では position: fixed; bottom: 0。モックでは枠の中に置く */
+.tabbar ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); }
+.tabbar a, .tabbar .more {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  height: var(--tab-h); color: var(--color-text-sub); text-decoration: none;
+  font-size: var(--font-size-min); line-height: 15px; background: none; border: 0; width: 100%; font-family: inherit;
+  border-top: 3px solid transparent; margin-top: -1px;
+}
+.tabbar svg { width: var(--tab-icon); height: var(--tab-icon); }
+.tabbar a[aria-current="page"], .tabbar .more.has-current {
+  color: var(--color-accent); font-weight: 700; border-top-color: var(--color-accent);
+}
+
+/* その他のシート（実装は <details> または別画面。JavaScript なしで開閉できる） */
+.sheet {
+  border-top: 1px solid var(--color-border-strong); background: var(--color-bg);
+  box-shadow: 0 -2px 8px rgba(0,0,0,.15);
+}
+.sheet h2 { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: 0; padding: var(--space-2) var(--space-4); }
+.sheet ul { list-style: none; margin: 0; padding: 0; }
+.sheet a, .sheet button {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; height: var(--row-h); padding: 0 var(--space-4);
+  border: 0; border-top: 1px solid var(--color-border); background: none; text-align: left;
+  font: inherit; color: var(--color-text); text-decoration: none;
+}
+.sheet svg { width: var(--tab-icon); height: var(--tab-icon); color: var(--color-text-sub); }
+.sheet a[aria-current="page"] { color: var(--color-accent); font-weight: 700; box-shadow: inset 4px 0 0 var(--color-accent); }
+.sheet a[aria-current="page"] svg { color: var(--color-accent); }
+
+/* ---------- 免責 001-DSG-05 ---------- */
+.disclaimer {
+  margin: 0; padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-min); line-height: 1.5; color: var(--color-text-sub);
+  border-top: 1px solid var(--color-border);
+}
+
+/* ---------- 表 ---------- */
+.panel h2 { font-size: var(--font-size-body); margin: 0 0 var(--space-1); display: flex; align-items: center; gap: var(--space-2); }
+.panels { display: grid; gap: var(--space-4); grid-template-columns: 1fr; }
+table.t { width: 100%; border-collapse: collapse; }
+.t th, .t td { height: var(--row-h); padding: 0 var(--space-2); border-bottom: 1px solid var(--color-border); text-align: left; font-weight: 400; }
+.t thead th { height: 32px; font-size: var(--font-size-min); color: var(--color-text-sub); border-bottom: 1px solid var(--color-border-strong); }
+.t .r { text-align: right; }
+.up { color: var(--color-up); }
+.down { color: var(--color-down); }
+.placeholder { color: var(--color-text-sub); font-size: var(--font-size-sm); margin: 0; }
+
+/* ---------- PC（768px 以上）：上部メニュー・2列 ---------- */
+@media (min-width: 768px) {
+  .tabbar { display: none; }
+  .topnav {
+    display: flex; align-items: stretch; height: var(--header-h);
+    border-bottom: 1px solid var(--color-border); background: var(--color-surface); padding: 0 var(--space-4);
+  }
+  .topnav .app-name { display: flex; align-items: center; font-weight: 700; margin-right: var(--space-5); }
+  .topnav ul { list-style: none; margin: 0; padding: 0; display: flex; }
+  .topnav a {
+    display: flex; align-items: center; height: 100%; padding: 0 var(--space-3);
+    color: var(--color-text); text-decoration: none; border-bottom: 3px solid transparent;
+  }
+  .topnav a[aria-current="page"] { color: var(--color-accent); font-weight: 700; border-bottom-color: var(--color-accent); }
+  .topnav .logout { margin-left: auto; display: flex; align-items: center; }
+  .app-header .app-name { display: none; }
+  .app-header { padding: 0 var(--space-4); }
+  .app-main { padding: var(--space-4); max-width: var(--content-max); }
+  .panels { grid-template-columns: 2fr 1fr; }
+  .disclaimer { padding: var(--space-2) var(--space-4); }
+}
+
+.btn-text {
+  min-height: 36px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius);
+  background: var(--color-bg); font: inherit; font-size: var(--font-size-sm); color: var(--color-text);
+}
+
+/* ---------- ログイン 001-DSG-03（上寄せ・幅いっぱい） ---------- */
+.login { display: flex; flex-direction: column; min-height: 440px; }
+.login-head { height: var(--header-h); display: flex; align-items: center; padding: 0 var(--space-4); font-weight: 700; border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+.login-body { flex: 1; padding: var(--space-5) var(--space-4); }
+.login-body h1 { font-size: var(--font-size-h1); margin: 0 0 var(--space-4); }
+.field { display: grid; gap: var(--space-1); }
+.field label { font-weight: 700; font-size: var(--font-size-sm); }
+.field input { height: var(--tap-min); padding: 0 var(--space-3); font: inherit; border: 1px solid var(--color-border-strong); border-radius: var(--radius); width: 100%; }
+.field.is-error input { border: 2px solid var(--color-error); }
+.msg-error { color: var(--color-error); font-size: var(--font-size-sm); font-weight: 700; margin: 0; }
+.btn-primary {
+  margin-top: var(--space-4); height: var(--tap-min); width: 100%;
+  border: 0; border-radius: var(--radius); background: var(--color-accent); color: var(--color-on-accent); font: inherit; font-weight: 700;
+}
+.btn-primary:disabled { background: var(--color-border); color: var(--color-text-sub); }
+.notice-lock { border: 1px solid var(--color-border-strong); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-3); font-size: var(--font-size-sm); background: var(--color-surface); }
+.notice-lock strong { display: block; font-size: var(--font-size-body); }
+
+/* ---------- 円換算の表示部品 001-DSG-04（1行横並び：ドル額と円額を並べる） ---------- */
+.fx { border-bottom: 1px solid var(--color-border); padding: var(--space-2) 0; }
+.fx-row { display: flex; justify-content: flex-end; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; }
+.fx .usd { font-size: var(--font-size-num); font-weight: 700; }
+.fx .jpy { font-size: var(--font-size-num); }
+.fx .jpy::before { content: "≈ "; color: var(--color-text-sub); }
+.fx.is-jpy .jpy::before, .fx.is-missing .jpy::before { content: ""; }
+.fx .meta { text-align: right; font-size: var(--font-size-min); color: var(--color-text-sub); margin: 2px 0 0; }
+.tag {
+  display: inline-block; font-size: var(--font-size-min); font-weight: 700; line-height: 18px;
+  padding: 0 var(--space-1); border: 1px solid var(--color-border-strong); border-radius: var(--radius); color: var(--color-text);
+  margin-right: var(--space-1);
+}
+.fx .na { font-size: var(--font-size-sm); font-weight: 700; border: 1px dashed var(--color-border-strong); border-radius: var(--radius); padding: 0 var(--space-2); }
+.fx-demo { background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 0 var(--space-3); }
+
+/* ---------- 枠のみの画面 ---------- */
+.mini .app { min-height: 0; }
+.mini .app-main { min-height: 96px; }
+.err-code { font-size: 32px; font-weight: 700; margin: 0; }
+.link { color: var(--color-accent); font-weight: 700; display: inline-flex; align-items: center; min-height: var(--tap-min); }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 20 20"><path d="M3 9.5 10 3l7 6.5V17h-5v-5H8v5H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-list" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 20 20"><path d="M3 16 8 10l3 3 6-8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 20 20"><path d="M5 2.5h7l3 3v12H5zM8 9h5M8 12.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-target" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="10" cy="10" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3M4.3 4.3l2.1 2.1M13.6 13.6l2.1 2.1M4.3 15.7l2.1-2.1M13.6 6.4l2.1-2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 20 20"><circle cx="4" cy="10" r="1.8" fill="currentColor"/><circle cx="10" cy="10" r="1.8" fill="currentColor"/><circle cx="16" cy="10" r="1.8" fill="currentColor"/></symbol>
+  <symbol id="i-out" viewBox="0 0 20 20"><path d="M8 3H4v14h4M12 6l4 4-4 4M16 10H8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<div class="mock-wrap">
+
+<section class="mock-guide">
+  <h1>案B：表・5タブ＋その他（下落＝緑）</h1>
+  <dl>
+    <dt>構成</dt><dd>スマホ：下部タブ5個（ホーム／ウォッチ／銘柄詳細／パターン／その他）。「その他」の中にコンテキスト・設定・ログアウト。PC（768px 以上）：上部に6画面を横並び、右端にログアウト</dd>
+    <dt>雰囲気</dt><dd>表中心・密寄り。本文 15px、表の行の高さ 44px、押せる部品の高さ 44px 以上</dd>
+    <dt>色</dt><dd>有彩色3色：アクセント 藍 #283593／上昇 赤 #d32f2f／<strong>下落 緑 #2e7d32</strong>。エラー文は上昇と同じ赤</dd>
+    <dt>確認方法</dt><dd>ブラウザの幅を 360px（開発者ツールの端末表示）と 1024px にして見比べてください。点線で囲んだ部分はダミー（後続機能の中身で、色の見比べ用）です。タブのラベル「ウォッチ」「パターン」は短縮名で、見出しは正式名です</dd>
+  </dl>
+</section>
+
+<!-- ===================== ホーム ===================== -->
+<h2 class="mock-h">1. ホーム（ログイン後・現在地＝ホーム）</h2>
+<p class="mock-cap">下部タブは実装では画面下に固定。モックでは枠の下端に置いています。</p>
+<div class="frame">
+  <div class="app">
+    <nav class="topnav" aria-label="メインメニュー">
+      <span class="app-name">AssetHub</span>
+      <ul>
+        <li><a href="#" aria-current="page">ホーム</a></li>
+        <li><a href="#">ウォッチリスト</a></li>
+        <li><a href="#">銘柄詳細</a></li>
+        <li><a href="#">コンテキスト</a></li>
+        <li><a href="#">必勝パターン</a></li>
+        <li><a href="#">設定</a></li>
+      </ul>
+      <span class="logout"><button class="btn-text" type="button">ログアウト</button></span>
+    </nav>
+    <header class="app-header"><span class="app-name">AssetHub</span><h1>ホーム</h1></header>
+    <main class="app-main">
+      <div class="panels">
+        <section class="panel dummy">
+          <h2>市場概況 <span class="dummy-label">ダミー</span></h2>
+          <table class="t">
+            <thead><tr><th>指数</th><th class="r">値</th><th class="r">前日比</th></tr></thead>
+            <tbody>
+              <tr><td>日経平均</td><td class="r num">38,512.30</td><td class="r num up">+1.24%</td></tr>
+              <tr><td>TOPIX</td><td class="r num">2,701.45</td><td class="r num up">+0.86%</td></tr>
+              <tr><td>S&amp;P 500</td><td class="r num">5,880.12</td><td class="r num down">-0.52%</td></tr>
+              <tr><td>NASDAQ</td><td class="r num">18,650.77</td><td class="r num down">-1.10%</td></tr>
+            </tbody>
+          </table>
+        </section>
+        <section class="panel">
+          <section class="dummy" style="margin-bottom:var(--space-4)">
+            <h2>通知 <span class="dummy-label">ダミー</span></h2>
+            <p class="placeholder">通知の一覧は後続機能で表示します。</p>
+          </section>
+          <section class="dummy">
+            <h2>円換算レート <span class="dummy-label">置き場所の例</span></h2>
+            <div class="fx"><div class="fx-row"><span class="usd num">1ドル＝150.25円</span></div><p class="meta num">取得 2026-11-16 09:00</p></div>
+          </section>
+        </section>
+      </div>
+    </main>
+    <p class="disclaimer">本アプリは自分の判断を補助する道具であり、投資助言ではありません。最終判断は自分が行います。</p>
+    <nav class="tabbar" aria-label="メインメニュー">
+      <ul>
+        <li><a href="#" aria-current="page"><svg><use href="#i-home"/></svg>ホーム</a></li>
+        <li><a href="#" aria-label="ウォッチリスト"><svg><use href="#i-list"/></svg>ウォッチ</a></li>
+        <li><a href="#"><svg><use href="#i-chart"/></svg>銘柄詳細</a></li>
+        <li><a href="#" aria-label="必勝パターン"><svg><use href="#i-target"/></svg>パターン</a></li>
+        <li><button class="more" type="button"><svg><use href="#i-more"/></svg>その他</button></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<!-- ===================== その他を開いた状態 ===================== -->
+<h2 class="mock-h">2. 「その他」を開いた状態（スマホのみ。現在地＝設定）</h2>
+<p class="mock-cap">タブ「その他」を押すと、タブの上にメニューが出ます（実装は JavaScript なしの &lt;details&gt; で開閉する想定）。中の画面が現在地のときは「その他」タブも藍色になります。</p>
+<p class="mock-cap">PC 幅では上部メニューに6画面が並ぶため、この状態はありません。見比べのため、この枠だけはどの幅でもスマホの見た目で固定しています。</p>
+<div class="frame" style="max-width:420px">
+  <div class="app" style="min-height:0">
+    <header class="app-header"><span class="app-name">AssetHub</span><h1>設定</h1></header>
+    <main class="app-main"><p class="placeholder">設定の中身は後続機能で作ります。</p></main>
+    <p class="disclaimer">本アプリは自分の判断を補助する道具であり、投資助言ではありません。最終判断は自分が行います。</p>
+    <div class="sheet" aria-label="その他のメニュー">
+      <h2>その他</h2>
+      <ul>
+        <li><a href="#"><svg><use href="#i-doc"/></svg>コンテキスト</a></li>
+        <li><a href="#" aria-current="page"><svg><use href="#i-gear"/></svg>設定</a></li>
+        <li><button type="button"><svg><use href="#i-out"/></svg>ログアウト</button></li>
+      </ul>
+    </div>
+    <nav class="tabbar" aria-label="メインメニュー" style="display:block">
+      <ul>
+        <li><a href="#"><svg><use href="#i-home"/></svg>ホーム</a></li>
+        <li><a href="#" aria-label="ウォッチリスト"><svg><use href="#i-list"/></svg>ウォッチ</a></li>
+        <li><a href="#"><svg><use href="#i-chart"/></svg>銘柄詳細</a></li>
+        <li><a href="#" aria-label="必勝パターン"><svg><use href="#i-target"/></svg>パターン</a></li>
+        <li><button class="more has-current" type="button"><svg><use href="#i-more"/></svg>その他</button></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<!-- ===================== ログイン ===================== -->
+<h2 class="mock-h">3. ログイン（通常／パスワード誤り／拒否中）</h2>
+<div class="mock-grid cols-3">
+  <div>
+    <p class="mock-cap">通常</p>
+    <div class="frame login">
+      <div class="login-head">AssetHub</div>
+      <form class="login-body">
+        <h1>ログイン</h1>
+        <div class="field"><label for="pw1">パスワード</label><input id="pw1" type="password"></div>
+        <button class="btn-primary" type="button">ログイン</button>
+      </form>
+      <p class="disclaimer">本アプリは自分の判断を補助する道具であり、投資助言ではありません。最終判断は自分が行います。</p>
+    </div>
+  </div>
+  <div>
+    <p class="mock-cap">パスワード誤り（空のときも同じ）</p>
+    <div class="frame login">
+      <div class="login-head">AssetHub</div>
+      <form class="login-body">
+        <h1>ログイン</h1>
+        <div class="field is-error"><label for="pw2">パスワード</label>
+          <p class="msg-error" id="pw2e">パスワードが違います</p>
+          <input id="pw2" type="password" aria-invalid="true" aria-describedby="pw2e"></div>
+        <button class="btn-primary" type="button">ログイン</button>
+      </form>
+      <p class="disclaimer">本アプリは自分の判断を補助する道具であり、投資助言ではありません。最終判断は自分が行います。</p>
+    </div>
+  </div>
+  <div>
+    <p class="mock-cap">拒否中（5回連続失敗から15分）</p>
+    <div class="frame login">
+      <div class="login-head">AssetHub</div>
+      <form class="login-body">
+        <h1>ログイン</h1>
+        <div class="notice-lock" role="alert"><strong>ログインを一時的に止めています</strong>5回続けて失敗したため、15分間はログインできません。</div>
+        <div class="field"><label for="pw3">パスワード</label><input id="pw3" type="password" disabled></div>
+        <button class="btn-primary" type="button" disabled>ログイン</button>
+      </form>
+      <p class="disclaimer">本アプリは自分の判断を補助する道具であり、投資助言ではありません。最終判断は自分が行います。</p>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 円換算の表示部品 ===================== -->
+<h2 class="mock-h">4. 円換算の表示部品（1行横並び：表の右寄せ列に入る形）</h2>
+<div class="mock-grid cols-3">
+  <div>
+    <p class="mock-cap">正常</p>
+    <div class="fx-demo"><div class="fx">
+      <div class="fx-row"><span class="usd num">$100.00</span><span class="jpy num">¥15,025</span></div>
+      <p class="meta num">150.25円/ドル　取得 2026-11-16 09:00</p>
+    </div></div>
+  </div>
+  <div>
+    <p class="mock-cap">最新の取得に失敗（前回値で表示）</p>
+    <div class="fx-demo"><div class="fx">
+      <div class="fx-row"><span class="usd num">$100.00</span><span class="jpy num">¥15,025</span></div>
+      <p class="meta num"><span class="tag">最新の取得に失敗</span>150.25円/ドル　取得 2026-11-16 09:00</p>
+    </div></div>
+  </div>
+  <div>
+    <p class="mock-cap">円換算不可（前回値なし）</p>
+    <div class="fx-demo"><div class="fx">
+      <div class="fx-row"><span class="usd num">$100.00</span><span class="na">円換算不可（レート未取得）</span></div>
+    </div></div>
+  </div>
+</div>
+<div class="mock-grid cols-2" style="margin-top:var(--space-3)">
+  <div>
+    <p class="mock-cap">参考：日本株（円のみ）</p>
+    <div class="fx-demo"><div class="fx is-jpy"><div class="fx-row"><span class="jpy num">¥12,345</span></div></div></div>
+  </div>
+  <div>
+    <p class="mock-cap">参考：金額が未取得（「—」。0 は出さない）</p>
+    <div class="fx-demo"><div class="fx is-missing"><div class="fx-row"><span class="usd num">—</span><span class="jpy num">—</span></div></div></div>
+  </div>
+</div>
+
+<!-- ===================== 免責 ===================== -->
+<h2 class="mock-h">5. 免責表示</h2>
+<p class="mock-cap">全画面の本文の直後（下部タブの上）に1回。背景なし・上に区切り線・12px。</p>
+<div class="frame"><p class="disclaimer">本アプリは自分の判断を補助する道具であり、投資助言ではありません。最終判断は自分が行います。</p></div>
+
+<!-- ===================== 他の画面（枠のみ） ===================== -->
+<h2 class="mock-h">6. 他の画面（枠のみ。ナビはホームと同じで、現在地が変わる）</h2>
+<div class="mock-grid cols-3 mini">
+  <div class="frame"><div class="app"><header class="app-header"><h1>ウォッチリスト</h1></header><main class="app-main"><p class="placeholder">中身は後続機能で作ります。</p></main></div></div>
+  <div class="frame"><div class="app"><header class="app-header"><h1>銘柄詳細</h1></header><main class="app-main"><p class="placeholder">中身は後続機能で作ります。ナビから開いたときの表示は spec で決めます。</p></main></div></div>
+  <div class="frame"><div class="app"><header class="app-header"><h1>コンテキスト</h1></header><main class="app-main"><p class="placeholder">中身は後続機能で作ります。</p></main></div></div>
+  <div class="frame"><div class="app"><header class="app-header"><h1>必勝パターン</h1></header><main class="app-main"><p class="placeholder">中身は後続機能で作ります。</p></main></div></div>
+  <div class="frame"><div class="app"><header class="app-header"><h1>ページが見つかりません</h1></header><main class="app-main"><p class="err-code num">404</p><a class="link" href="#">ホームへ戻る</a></main></div></div>
+</div>
+
+</div>
+</body>
+</html>

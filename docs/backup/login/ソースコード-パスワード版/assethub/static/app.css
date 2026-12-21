@@ -1,0 +1,530 @@
+/* 001-DSG: アプリ全体のスタイル。値は design.md §4 のトークンと一致させる */
+:root {
+  /* 色（有彩色は accent / up / down の3色だけ。エラーは up と同じ赤） */
+  --color-bg: #ffffff;
+  --color-surface: #f5f5f5;
+  --color-text: #1a1a1a;
+  --color-text-sub: #555555;
+  --color-border: #d0d0d0;
+  --color-border-strong: #424242;
+  --color-accent: #00796b;
+  --color-on-accent: #ffffff;
+  --color-up: #c62828;
+  --color-down: #1565c0;
+  --color-flat: #555555; /* 変化なし。無彩色のため有彩色3色に数えない */
+  --color-error: #c62828;
+
+  /* 文字（12px 未満は使わない） */
+  --font-family: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-size-min: 12px;
+  --font-size-sm: 13px;
+  --font-size-body: 16px;
+  --font-size-h2: 18px;
+  --font-size-num: 20px;
+  --font-size-h1: 22px;
+  --font-size-title: 24px;
+  --font-size-code: 40px;
+  --line-height: 1.6;
+  --tab-line-height: 15px;
+
+  /* 余白 */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* 形・サイズ */
+  --radius: 4px;
+  --border-error: 2px;
+  --border-current-tab: 3px;
+  --border-current-side: 4px;
+  --border-notice: 4px;
+  --focus-ring: 2px;
+  --tap-min: 48px;
+  --header-h: 56px;
+  --tab-h: 64px;
+  --tab-icon: 20px;
+  --badge-size: 18px;
+  --sidebar-w: 220px;
+  --login-max: 360px;
+  --content-max: 1040px;
+  --breakpoint: 768px; /* 参照用。メディアクエリは 768px を直書き */
+
+  /* 003 で足すトークン */
+  --card-gap: 12px;
+  --pc-cols: 2;
+  --chev: 16px;
+  --radio: 20px;
+  --form-max: 480px;
+
+  /* 005 で足すトークン */
+  --nav-cols: 5;
+  --total-num: 24px; /* 合計のカードの総資産の文字 */
+  --a-more-h: 48px; /* カード下端の「すべての項目」の高さ（--tap-min と同じ） */
+
+  /* 006 で足すトークン */
+  --st-icon: 16px; /* 取得状態のアイコン */
+  --add-btn-w: 88px; /* 「追加」ボタンの幅 */
+  --tile-gap: 8px; /* PER・PBR・ROE の3マスの間 */
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: var(--font-family);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height);
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+.num { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: var(--focus-ring) solid var(--color-text); outline-offset: var(--space-0); }
+
+/* ---------- 001-DSG-01 アプリの骨格 ---------- */
+.app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "header" "main" "foot" "nav";
+  min-height: 100vh;
+  padding-bottom: var(--tab-h);
+}
+/* ---------- 001-DSG-02 ヘッダー（画面の見出し） ---------- */
+.app-header {
+  grid-area: header; height: var(--header-h);
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 var(--space-4); border-bottom: 1px solid var(--color-border);
+  gap: var(--space-3); /* 見出しとログアウトの間 12px */
+}
+/* 見出しは常に1行。収まらないときは右端を「…」で省略（HTML の文字列は全文のまま） */
+.app-header h1 {
+  font-size: var(--font-size-h1); margin: 0;
+  flex: 1 1 auto; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* ログアウトの文字は折り返さない。ボタンは縮めない */
+.app-header .btn-text { flex: none; }
+.app-main { grid-area: main; padding: var(--space-4); }
+.app-foot { grid-area: foot; }
+
+/* ---------- 001-DSG-04 ログアウト（スマホ＝ヘッダー右、PC＝サイドバー下端） ---------- */
+.btn-text {
+  min-height: var(--tap-min); min-width: var(--tap-min); padding: 0 var(--space-3);
+  border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-bg);
+  color: var(--color-text); font: inherit; font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+/* ---------- 001-DSG-03・005-DSG-23 ナビ（スマホ＝下部タブ5個＋「その他」） ---------- */
+.nav {
+  grid-area: nav; border-top: 1px solid var(--color-border); background: var(--color-bg);
+  position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: env(safe-area-inset-bottom);
+}
+.nav .tabs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--nav-cols), 1fr); }
+.nav .tab {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  height: var(--tab-h); padding-top: var(--space-2); gap: var(--space-0);
+  color: var(--color-text-sub); text-decoration: none;
+  font-size: var(--font-size-min); line-height: var(--tab-line-height); text-align: center;
+  border-top: var(--border-current-tab) solid transparent; margin-top: -1px;
+  list-style: none; cursor: pointer;
+}
+.nav .tab::-webkit-details-marker { display: none; }
+.nav .tab svg { width: var(--tab-icon); height: var(--tab-icon); flex: none; }
+.nav .tab[aria-current="page"], .nav .more.is-current > summary.tab { color: var(--color-accent); font-weight: 700; border-top-color: var(--color-accent); }
+.nav .more[open] > summary.tab { color: var(--color-text); font-weight: 700; }
+.nav .lbl-br { display: block; }
+.nav .side-only { display: none; }
+.nav .more-list { list-style: none; margin: 0; padding: 0; position: absolute; left: 0; right: 0; bottom: 100%; background: var(--color-bg); border-top: 1px solid var(--color-border-strong); }
+.nav .more-list a { display: flex; align-items: center; gap: var(--space-3); height: var(--tap-min); padding: 0 var(--space-4); text-decoration: none; color: var(--color-text); border-bottom: 1px solid var(--color-border); border-left: var(--border-current-side) solid transparent; }
+.nav .more-list a svg { width: var(--tab-icon); height: var(--tab-icon); flex: none; color: var(--color-text-sub); }
+.nav .more-list a[aria-current="page"] { color: var(--color-accent); font-weight: 700; border-left-color: var(--color-accent); }
+
+/* ---------- 001-DSG-05 免責の帯 ---------- */
+.disclaimer {
+  margin: 0; padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-sm); color: var(--color-text-sub);
+  background: var(--color-surface); border-top: 1px solid var(--color-border);
+}
+
+/* ---------- 001-DSG-06 本文のカード一覧 ---------- */
+.card {
+  border: 1px solid var(--color-border); border-radius: var(--radius);
+  padding: var(--space-4); background: var(--color-bg);
+}
+.card h2 { font-size: var(--font-size-h2); margin: 0 0 var(--space-3); }
+.cards { display: grid; gap: var(--space-4); grid-template-columns: 1fr; }
+.a-cards { display: grid; gap: var(--card-gap); grid-template-columns: 1fr; }
+.idx { display: flex; justify-content: space-between; align-items: baseline; padding: var(--space-2) 0; border-top: 1px solid var(--color-border); }
+.idx:first-of-type { border-top: 0; }
+.idx .val { font-size: var(--font-size-h2); }
+.up { color: var(--color-up); }
+.down { color: var(--color-down); }
+.flat { color: var(--color-flat); }
+.placeholder { color: var(--color-text-sub); font-size: var(--font-size-sm); margin: 0; }
+
+/* 売買フォームの囲み・fieldset（005-DSG-17。モックの .a-ctx。003 と衝突しないよう p- を付ける） */
+.p-ctx { background: var(--color-surface); border-radius: var(--radius); padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4); }
+.p-ctx .p-ctx-name { font-weight: 700; margin: 0; overflow-wrap: anywhere; }
+.p-ctx .p-ctx-meta { margin: 0; }
+.p-ctx .p-dl > div { border-top-color: var(--color-border); }
+fieldset { border: 0; margin: 0 0 var(--space-4); padding: 0; min-width: 0; }
+legend { font-weight: 700; margin-bottom: var(--space-1); padding: 0; }
+
+/* ---------- 005 の区画（保有一覧）。design/mock.html の案A。基本（スマホ）の規則はすべて @media より前 ---------- */
+.p-sub { font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.p-sub.up { color: var(--color-up); }
+.p-sub.down { color: var(--color-down); }
+.p-sub.flat { color: var(--color-flat); }
+/* 合計のカード（005-DSG-02・09） */
+.p-total { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); margin-bottom: var(--space-4); }
+.p-lbl { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: 0; }
+.p-big { font-size: var(--total-num); font-weight: 700; margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.p-dl { margin: 0; }
+.p-dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); padding: var(--space-1) 0; border-top: 1px solid var(--color-border); }
+.p-dl dt { font-size: var(--font-size-sm); color: var(--color-text-sub); flex: none; max-width: 50%; }
+.p-dl dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.p-dl .tot dt, .p-dl .tot dd { font-weight: 700; color: var(--color-text); }
+.p-notice { border: 1px solid var(--color-border-strong); border-left-width: var(--border-notice); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--font-size-sm); margin: var(--space-3) 0 0; background: var(--color-bg); }
+.a-notice { margin-bottom: var(--space-3); } /* /assets：注記と先頭カードの間 12px（DSG-22・DSG-09） */
+.p-add { margin-bottom: var(--space-4); }
+/* 保有カード（005-DSG-04〜06）。PC は表（.ptable）に替える */
+.p-cards { display: grid; gap: var(--card-gap); }
+.p-card { border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-bg); }
+.p-main { display: block; padding: var(--space-4) var(--space-4) var(--space-3); text-decoration: none; color: var(--color-text); }
+.p-head { display: flex; align-items: flex-start; gap: var(--space-2); }
+.p-head .chev { margin-top: var(--space-1); }
+.p-name { flex: 1 1 auto; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.p-val { font-size: var(--font-size-num); font-weight: 700; margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
+.p-pl { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
+.p-pl .p-sub { flex: none; }
+.p-pl span:last-child { text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.p-meta { margin: var(--space-1) 0 0; font-size: var(--font-size-sm); color: var(--color-text-sub); overflow-wrap: anywhere; }
+.a-more > summary { display: flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--a-more-h); border-top: 1px solid var(--color-border); font-size: var(--font-size-sm); color: var(--color-text-sub); list-style: none; cursor: pointer; }
+.a-more > summary::-webkit-details-marker { display: none; }
+.a-more > summary svg { width: var(--chev); height: var(--chev); }
+.a-more[open] > summary svg { transform: rotate(180deg); }
+.a-more[open] .lbl-closed { display: none; }
+.a-more:not([open]) .lbl-open { display: none; }
+.a-more .p-dl { padding: 0 var(--space-4) var(--space-3); }
+/* 現金・レート（005-DSG-11・12） */
+.p-sec { margin-top: var(--space-6); }
+.p-h2 { font-size: var(--font-size-h2); margin: 0 0 var(--space-2); }
+.p-box { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-3) var(--space-4) var(--space-4); }
+.p-box p { margin: 0; }
+.p-box .p-big { font-size: var(--font-size-num); }
+.p-box .p-dl > div:first-child { border-top: 0; }
+.p-edit { margin-top: var(--space-3); }
+.p-edit > summary { list-style: none; cursor: pointer; }
+.p-edit > summary::-webkit-details-marker { display: none; }
+.p-edit[open] > summary { margin-bottom: var(--space-4); }
+.p-edit .field { margin-bottom: var(--space-4); }
+.p-edit .note { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: calc(-1 * var(--space-2)) 0 var(--space-4); }
+/* PC の表（005-DSG-08）。スマホでは隠す */
+.ptable { display: none; width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ptable th { font-size: var(--font-size-sm); color: var(--color-text-sub); font-weight: 700; text-align: left; padding: var(--space-2); border-bottom: 1px solid var(--color-border-strong); white-space: nowrap; }
+.ptable td { padding: var(--space-2); border-bottom: 1px solid var(--color-border); vertical-align: top; overflow-wrap: anywhere; }
+.ptable .r { text-align: right; white-space: nowrap; }
+.ptable td .p-sub { display: block; }
+.ptable td:first-child { min-width: 128px; }
+.ptable .pname { font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; min-height: var(--tap-min); min-width: var(--tap-min); }
+.ptable caption { caption-side: bottom; text-align: left; font-size: var(--font-size-sm); color: var(--color-text-sub); padding-top: var(--space-2); }
+
+/* 保有の詳細（005-DSG-13・15）。モックの .a-sum・.a-trade-btns・.a-hist は 003 の .a-* と区別して p- にした */
+.p-sum { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); }
+.p-sum h2 { font-size: var(--font-size-h2); margin: 0; overflow-wrap: anywhere; }
+.p-sum .p-code { margin: 0; }
+.p-trade-btns { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); margin: var(--space-4) 0 0; }
+.p-hist { list-style: none; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius); }
+.p-hist li { padding: var(--space-2) var(--space-4); border-top: 1px solid var(--color-border); }
+.p-hist li:first-child { border-top: 0; }
+.p-l1 { display: flex; justify-content: space-between; gap: var(--space-3); font-weight: 700; }
+.p-l2 { display: flex; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-sub); }
+/* 登録フォームの種別ラジオ（005-DSG-18。モックの .radio-box・.a-kind .k-sub） */
+.radio-box { display: flex; align-items: center; gap: var(--space-3); min-height: var(--tap-min); padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius); font-weight: 400; }
+.radio-box input { width: var(--radio); height: var(--radio); margin: 0; accent-color: var(--color-accent); flex: none; }
+.a-kind .k-sub { font-size: var(--font-size-sm); color: var(--color-text-sub); margin-left: auto; text-align: right; }
+/* ---------- PC（768px 以上）：左サイドバー・2列 ---------- */
+/* 006 ウォッチリスト（追加・件数・最小のカード・削除の確認） */
+.w-tools { margin-bottom: var(--space-4); }
+.w-add label { display: block; font-weight: 700; margin-bottom: var(--space-1); }
+.w-add .row { display: flex; gap: var(--space-2); }
+.w-add .input { flex: 1 1 auto; min-width: 0; }
+/* 後ろにある .btn.btn-primary の width: auto に負けないよう、両方のセレクタで指定する */
+.w-add .btn, .w-add .btn.btn-primary { flex: none; width: var(--add-btn-w); }
+.w-add.is-error .input { border: var(--border-error) solid var(--color-error); }
+.w-refresh { margin-top: var(--space-3); }
+.w-refresh .btn { gap: var(--space-2); }
+/* 更新のアイコン。部分更新の応答に svg を入れないため、CSS のマスクで描く（色は文字と同じ） */
+.w-refresh .btn::before {
+  content: ""; flex: none; width: var(--tab-icon); height: var(--tab-icon); background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 20 20'%3E%3Cpath d='M16 10a6 6 0 1 1-1.8-4.3M16 3.5v3.2h-3.2' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 20 20'%3E%3Cpath d='M16 10a6 6 0 1 1-1.8-4.3M16 3.5v3.2h-3.2' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.w-status { margin: var(--space-1) 0 0; font-size: var(--font-size-sm); color: var(--color-text-sub); overflow-wrap: anywhere; }
+.w-status[data-state="running"] { color: var(--color-text); font-weight: 700; }
+.w-entry { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); height: 56px; min-height: var(--tap-min); margin: var(--space-3) 0; padding: var(--space-1) 0; border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); color: var(--color-text); text-decoration: none; }
+.w-entry-text { display: flex; flex-direction: column; }
+.w-entry-text strong { font-size: var(--font-size-md, 16px); }
+.w-entry-arrow { flex: none; font-size: 16px; color: var(--color-text-sub); }
+.app-header h1.is-long { font-size: var(--font-size-h2); }
+.mi-back { display: inline-flex; align-items: center; min-height: var(--tap-min); font-size: var(--font-size-body); color: var(--color-text); text-decoration: underline; }
+.mi-status { margin-bottom: var(--space-5); }
+.mi-h { font-size: var(--font-size-h2); font-weight: 700; margin: 0 0 var(--space-2); }
+.mi-h3 { font-size: var(--font-size-body); font-weight: 700; margin: var(--space-4) 0 var(--space-1); }
+.mi-sub { margin: var(--space-1) 0 0; font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.mi-progress { margin: 0; font-size: var(--font-size-sm); font-weight: 700; color: var(--color-text); }
+.mi-title { display: flex; align-items: center; gap: var(--space-1); margin: 0; font-size: var(--font-size-body); font-weight: 700; color: var(--color-text); }
+.mi-title.is-fail, .mi-tile.is-fail, .mi-result.is-fail { color: var(--color-error); }
+.mi-title svg, .mi-result svg { width: var(--st-icon); height: var(--st-icon); flex: none; }
+.mi-title svg { margin-top: 5px; }
+.mi-stop { margin: var(--space-1) 0 0; font-size: var(--font-size-sm); font-weight: 700; }
+.mi-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); list-style: none; margin: var(--space-3) 0 var(--space-2); padding: 0; }
+.mi-tile { display: flex; flex-direction: column; border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-2) var(--space-3); }
+.mi-tile.is-fail { border-color: var(--color-error); }
+.mi-tile-l { font-size: var(--font-size-sm); font-weight: 700; color: var(--color-text-sub); }
+.mi-tile.is-fail .mi-tile-l { color: var(--color-error); }
+.mi-tile-n { font-size: var(--font-size-num); font-weight: 700; }
+.mi-row { padding: var(--space-1) 0; border-top: 1px solid var(--color-border); }
+.mi-line { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.mi-result { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 70%; font-size: var(--font-size-sm); font-weight: 700; }
+.mi-count { margin: 0; text-align: right; font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.mi-codes { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--font-size-sm); font-weight: 700; }
+.mi-codes span { white-space: nowrap; }
+.mi-all { margin-top: var(--space-4); }
+.mi-all > summary { display: flex; align-items: center; min-height: var(--tap-min); border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); font-size: var(--font-size-body); font-weight: 700; cursor: pointer; }
+.mi-run { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); }
+.mi-note { margin: 0; font-size: var(--font-size-sm); }
+.w-h3 { font-size: var(--font-size-sm); font-weight: 700; color: var(--color-text-sub); margin: var(--space-2) 0 var(--space-1); }
+.basis { font-size: var(--font-size-sm); font-weight: 400; }
+.w-count { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: 0 0 var(--space-2); }
+.w-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--card-gap); }
+.w-card { border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-bg); min-width: 0; container-type: inline-size; }
+.w-name { font-weight: 700; overflow-wrap: anywhere; margin: 0; }
+.w-sub { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: 0; overflow-wrap: anywhere; }
+.a-body { padding: var(--space-4) var(--space-4) var(--space-3); }
+.a-body .w-sub.code { margin-top: 0; }
+.nw { white-space: nowrap; }
+.st { display: inline-flex; align-items: flex-start; gap: var(--space-1); font-size: var(--font-size-sm); font-weight: 700; color: var(--color-text-sub); overflow-wrap: anywhere; min-width: 0; text-align: left; }
+.st > span { min-width: 0; overflow-wrap: anywhere; }
+.st svg { width: var(--st-icon); height: var(--st-icon); flex: none; margin-top: 3px; }
+.st.fail, .st.stale { color: var(--color-error); }
+.st.nodata, .st.notyet, .st.off { color: var(--color-text-sub); }
+.st.stale { display: flex; } /* 「最新の取得に失敗」は値の下の行に出す */
+.v { display: block; font-weight: 700; overflow-wrap: anywhere; }
+.src { display: block; font-size: var(--font-size-sm); color: var(--color-text-sub); font-weight: 400; overflow-wrap: anywhere; }
+.w-price .big { font-size: var(--font-size-num); font-weight: 700; margin: 0; overflow-wrap: anywhere; }
+.w-price .yen { font-size: var(--font-size-body); font-weight: 400; margin: 0; overflow-wrap: anywhere; }
+.w-price .st { font-size: var(--font-size-body); }
+.w-price .st.stale, .w-price .w-sub .st { font-size: var(--font-size-sm); }
+.a-body .w-price { margin-top: var(--space-2); }
+.a-row { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); padding: var(--space-1) 0; border-top: 1px solid var(--color-border); }
+.a-row > dt { font-size: var(--font-size-sm); color: var(--color-text-sub); flex: none; max-width: 40%; padding-top: 2px; }
+.a-row > dd { margin: 0; text-align: right; min-width: 0; display: flex; flex-direction: column; align-items: flex-end; }
+.a-body .a-eps { margin: var(--space-3) 0 0; }
+.w-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--tile-gap); }
+.w-tile { min-width: 0; }
+.w-tile .lbl { display: block; font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.a-body .w-tiles { border-top: 1px solid var(--color-border); padding-top: var(--space-2); }
+.a-body .w-tile + .w-tile { border-left: 1px solid var(--color-border); padding-left: var(--space-1); }
+@container (max-width: 299px) {
+  .w-tiles { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .w-tile { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); padding: var(--space-1) 0; border-top: 1px solid var(--color-border); }
+  .w-tile .lbl { flex: none; }
+  .w-tile .tv { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; text-align: right; }
+  .a-body .w-tile + .w-tile { border-left: 0; padding-left: 0; }
+}
+.w-confirm { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); }
+.w-confirm h2 { font-size: var(--font-size-h2); margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.w-confirm p { margin: 0; font-size: var(--font-size-sm); color: var(--color-text-sub); }
+
+/* 006: カード下端「すべての項目」の中身（006-DSG-15〜17） */
+.w-more { padding: 0 var(--space-4); }
+.w-more .p-dl { padding: 0; margin: 0; }
+.w-h { font-size: var(--font-size-body); font-weight: 700; margin: var(--space-3) 0 var(--space-1); }
+.w-more .a-row { align-items: flex-start; }
+.w-del { border-top: 1px solid var(--color-border); margin-top: var(--space-3); padding: var(--space-4) 0; }
+.w-del p { margin: 0 0 var(--space-2); }
+.w-del-btn { display: flex; align-items: center; justify-content: center; min-height: var(--tap-min); border: 1px solid var(--color-error); border-radius: var(--radius); background: var(--color-bg); color: var(--color-error); font-weight: 700; text-decoration: none; }
+.w-msg { margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-left-width: var(--border-notice); border-radius: var(--radius); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+@media (min-width: 768px) {
+  .app {
+    grid-template-columns: var(--sidebar-w) 1fr;
+    grid-template-areas: "nav header" "nav main" "nav foot";
+    grid-template-rows: var(--header-h) 1fr auto;
+    padding-bottom: 0;
+  }
+  .app-header .btn-text { display: none; }
+  .app-main { padding: var(--space-5); max-width: var(--content-max); min-width: 0; }
+  .nav { position: sticky; top: 0; left: auto; right: auto; bottom: auto; height: 100vh; padding-bottom: 0; border-top: 0; border-right: 1px solid var(--color-border); background: var(--color-surface); display: flex; flex-direction: column; }
+  .nav .side-only { display: block; }
+  .nav .app-name { font-weight: 700; font-size: var(--font-size-h2); height: var(--header-h); display: flex; align-items: center; padding: 0 var(--space-4); border-bottom: 1px solid var(--color-border); }
+  .nav .tabs { display: flex; flex-direction: column; padding: var(--space-2) 0; }
+  .nav .tab, .nav .more-list a {
+    flex-direction: row; align-items: center; height: var(--tap-min); padding: 0 var(--space-4); gap: var(--space-3);
+    font-size: var(--font-size-body); line-height: 1; justify-content: flex-start;
+    border-top: 0; margin-top: 0; border-bottom: 0; border-left: var(--border-current-side) solid transparent;
+    color: var(--color-text-sub);
+  }
+  .nav .tab[aria-current="page"], .nav .more-list a[aria-current="page"] { border-left-color: var(--color-accent); background: var(--color-bg); color: var(--color-accent); font-weight: 700; }
+  .nav .more > summary { display: none; }
+  .nav .more::details-content { content-visibility: visible; }
+  .nav .more-list { position: static; border-top: 0; background: none; }
+  .nav .lbl-br { display: inline; }
+  .nav .side-logout { margin-top: auto; padding: var(--space-4); }
+  .nav .side-logout .btn-text { width: 100%; }
+  .cards { grid-template-columns: repeat(2, 1fr); }
+  /* 003 の PC の規則（モックの .pc .〇〇） */
+  .a-cards { grid-template-columns: repeat(var(--pc-cols), minmax(0, 1fr)); gap: var(--space-4); }
+  .a-form { max-width: var(--form-max); }
+  .a-confirm { max-width: var(--form-max); }
+  /* 005：保有一覧は表、合計は横4つ、現金とレートは2列 */
+  .p-table-scroll { overflow-x: auto; }
+  .ptable { display: table; }
+  .p-cards { display: none; }
+  .btn.p-add { display: inline-flex; width: auto; }
+  .p-total { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
+  .p-total .p-dl { display: contents; }
+  .p-total > div, .p-total .p-dl > div { display: block; min-width: 0; padding: 0; border-top: 0; }
+  .p-total .p-dl dt { max-width: none; }
+  .p-total .p-big, .p-total .p-dl dd { font-size: var(--font-size-num); font-weight: 700; margin: 0; text-align: left; overflow-wrap: anywhere; }
+  .p-total .p-notice { grid-column: 1 / -1; margin: 0; }
+  .p-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); }
+  .p-two .p-sec { margin-top: var(--space-5); }
+  .w-tools { max-width: var(--form-max); }
+  .w-refresh .btn { display: inline-flex; width: auto; }
+  .w-cards { grid-template-columns: repeat(var(--pc-cols), minmax(0, 1fr)); gap: var(--space-4); align-items: start; }
+  .mi-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .mi-status, .mi-run, .mi-back { max-width: 720px; }
+  .app-header h1.is-long { font-size: var(--font-size-h1); }
+  .w-entry { max-width: 480px; }
+  .w-confirm { max-width: var(--form-max); }
+}
+
+/* ---------- 001-DSG-07 ログイン画面 ---------- */
+.login { display: flex; flex-direction: column; min-height: 100vh; }
+.login-body { flex: 1; padding: var(--space-6) var(--space-4); display: flex; justify-content: center; }
+.login-card { width: 100%; max-width: var(--login-max); }
+.login-card .app-title { font-size: var(--font-size-title); font-weight: 700; margin: 0 0 var(--space-5); text-align: center; }
+.field label { display: block; font-weight: 700; margin-bottom: var(--space-1); }
+.field input {
+  width: 100%; height: var(--tap-min); padding: 0 var(--space-3);
+  font: inherit; border: 1px solid var(--color-border-strong); border-radius: var(--radius);
+}
+.btn-primary {
+  display: block; width: 100%; height: var(--tap-min); margin-top: var(--space-5);
+  border: 0; border-radius: var(--radius); background: var(--color-accent); color: var(--color-on-accent);
+  font: inherit; font-weight: 700;
+}
+.btn-primary:disabled { background: var(--color-border); color: var(--color-text-sub); }
+/* 001-DSG-08 ログインのエラー文 */
+.field.is-error input, .field.is-error select { border: var(--border-error) solid var(--color-error); }
+.field .msg-error { color: var(--color-error); font-size: var(--font-size-sm); font-weight: 700; margin: var(--space-1) 0 0; }
+/* 001-DSG-09 拒否中の案内 */
+.notice-lock {
+  border: 1px solid var(--color-border-strong); border-left-width: var(--border-notice); border-radius: var(--radius);
+  background: var(--color-surface); padding: var(--space-3); margin-bottom: var(--space-4); font-size: var(--font-size-sm);
+}
+.notice-lock strong { display: block; font-size: var(--font-size-body); }
+
+/* ---------- 001-DSG-10 円換算の表示部品 ---------- */
+.fx { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); }
+.fx .usd { font-size: var(--font-size-body); color: var(--color-text-sub); }
+.fx .jpy { font-size: var(--font-size-num); font-weight: 700; display: block; }
+.fx .meta { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: var(--space-1) 0 0; }
+.fx .warn {
+  margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3);
+  border-left: var(--border-notice) solid var(--color-border-strong); background: var(--color-surface);
+  font-size: var(--font-size-sm); font-weight: 700;
+}
+.fx .warn::before, .fx .na::before {
+  content: "!"; display: inline-flex; width: var(--badge-size); height: var(--badge-size); margin-right: var(--space-2);
+  align-items: center; justify-content: center; border-radius: 50%;
+  background: var(--color-border-strong); color: var(--color-bg); font-size: var(--font-size-min);
+}
+.fx .na {
+  display: block; margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--color-border-strong); border-radius: var(--radius);
+  font-size: var(--font-size-sm); font-weight: 700;
+}
+
+/* ---------- 001-DSG-11 404 画面 ---------- */
+.err-code { font-size: var(--font-size-code); font-weight: 700; margin: 0; }
+.link { color: var(--color-accent); font-weight: 700; display: inline-flex; align-items: center; min-height: var(--tap-min); }
+
+/* ---------- 003 の区画（資産一覧・登録・編集・削除の確認）。design/mock.html の共通・案A ---------- */
+/* 共通：金額・損益 */
+.none { color: var(--color-text-sub); }
+
+/* 共通：フォームの部品（基盤機能の .field・.btn-primary は値を変えず、003 の親のセレクタで上書きする） */
+.a-form .field { margin-bottom: var(--space-4); }
+.a-form .field > .label { display: block; font-weight: 700; margin-bottom: var(--space-1); }
+.field .opt { font-weight: 400; font-size: var(--font-size-sm); color: var(--color-text-sub); margin-left: var(--space-1); }
+.input { width: 100%; height: var(--tap-min); padding: 0 var(--space-3); font: inherit; border: 1px solid var(--color-border-strong); border-radius: var(--radius); background: var(--color-bg); color: var(--color-text); }
+.amount { display: flex; align-items: center; gap: var(--space-2); }
+.amount .input { text-align: right; font-variant-numeric: tabular-nums; }
+.amount .unit { flex: none; }
+.msg-error { color: var(--color-error); font-size: var(--font-size-sm); font-weight: 700; margin: var(--space-1) 0 0; }
+.err-summary { border: 1px solid var(--color-error); border-left-width: var(--border-notice); border-radius: var(--radius); padding: var(--space-3); margin-bottom: var(--space-4); font-size: var(--font-size-sm); }
+.err-summary strong { display: block; color: var(--color-error); font-size: var(--font-size-body); }
+.err-summary ul { margin: var(--space-1) 0 0; padding-left: var(--space-5); }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap-min); min-width: var(--tap-min); padding: 0 var(--space-4); border-radius: var(--radius); font: inherit; font-weight: 700; text-decoration: none; border: 1px solid transparent; cursor: pointer; white-space: nowrap; }
+.btn-outline { background: var(--color-bg); color: var(--color-text); border-color: var(--color-border-strong); }
+.btn-accent-outline { background: var(--color-bg); color: var(--color-accent); border-color: var(--color-accent); }
+.btn-danger { background: var(--color-error); color: var(--color-on-accent); }
+.btn-danger-outline { background: var(--color-bg); color: var(--color-error); border-color: var(--color-error); }
+.btn-block { display: flex; width: 100%; }
+.btn.btn-primary { display: inline-flex; width: auto; margin-top: 0; }
+.btn.btn-primary.btn-block { display: flex; width: 100%; }
+.empty { text-align: center; padding: var(--space-6) var(--space-4); }
+.empty p { margin: 0 0 var(--space-3); }
+.chev { flex: none; color: var(--color-text-sub); width: var(--chev); height: var(--chev); }
+
+/* 案A：カード・ゆったり */
+.a-add { margin-bottom: var(--space-4); }
+/* .a-cards の基本宣言は、PC の @media を打ち消さないよう @media より前（.cards の直後）に移した（004） */
+.a-card { display: block; border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); text-decoration: none; color: var(--color-text); background: var(--color-bg); }
+.a-card-head { display: flex; align-items: flex-start; gap: var(--space-2); }
+.a-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: var(--font-size-body); overflow-wrap: anywhere; }
+.a-card-head .chev { margin-top: var(--space-1); }
+.a-val { font-size: var(--font-size-num); font-weight: 700; margin: var(--space-1) 0 var(--space-2); overflow-wrap: anywhere; }
+.a-meta { margin: 0; border-top: 1px solid var(--color-border); }
+.a-meta div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); padding: var(--space-1) 0; }
+.a-meta dt { font-size: var(--font-size-sm); color: var(--color-text-sub); flex: none; }
+.a-meta dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.a-kind { display: grid; gap: var(--space-2); }
+.a-kind label { display: flex; align-items: center; gap: var(--space-3); min-height: var(--tap-min); padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius); font-weight: 400; margin-bottom: 0; }
+.a-kind input { width: var(--radio); height: var(--radio); margin: 0; padding: 0; border: 0; accent-color: var(--color-accent); }
+.field .help { font-size: var(--font-size-sm); color: var(--color-text-sub); margin: 0 0 var(--space-1); }
+.sub { font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.a-fixed { margin: 0 0 var(--space-4); }
+.a-fixed > div { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border); }
+.a-fixed dt { font-weight: 700; flex: none; }
+.a-fixed dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.a-fixed + .help { margin-top: calc(-1 * var(--space-3)); }
+.a-actions { display: grid; gap: var(--space-3); margin-top: var(--space-5); }
+.a-actions .btn-primary { margin-top: 0; }
+.a-danger-zone { margin-top: var(--space-6); padding-top: var(--space-4); border-top: 1px solid var(--color-border); }
+.a-danger-zone p { margin: 0 0 var(--space-2); font-size: var(--font-size-sm); color: var(--color-text-sub); }
+.a-confirm { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); }
+.a-confirm h2 { font-size: var(--font-size-h2); margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.a-confirm p { margin: 0; font-size: var(--font-size-sm); color: var(--color-text-sub); }
+
+/* 007：買いの判定 */
+.j-form { display: grid; gap: var(--space-3); max-width: var(--form-max); margin: var(--space-3) 0; }
+.j-form label { display: grid; gap: var(--space-1); font-size: var(--font-size-sm); }
+.j-form .input { width: 100%; min-height: var(--tap-min); }
+.j-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--card-gap); }
+.j-card { border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-4); margin-bottom: var(--space-3); min-width: 0; }
+.j-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.j-verdict { margin-left: auto; border: 1px solid var(--color-border-strong); border-radius: var(--radius); padding: var(--space-0) var(--space-2); font-weight: 700; }
+.j-link { display: inline-flex; align-items: center; min-height: var(--tap-min); color: var(--color-accent); }
+.j-check { border-bottom: 1px solid var(--color-border); }
+.j-check summary { display: flex; align-items: center; gap: var(--space-2); min-height: var(--tap-min); cursor: pointer; }
+.j-mark { flex: none; min-width: 3em; font-weight: 700; }
+.j-scroll { overflow-x: auto; }
+.j-table { border-collapse: collapse; font-size: var(--font-size-sm); white-space: nowrap; }
+.j-table th, .j-table td { border: 1px solid var(--color-border); padding: var(--space-1) var(--space-2); text-align: right; }
+.j-table th[scope="row"] { text-align: left; position: sticky; left: 0; background: var(--color-surface); }
