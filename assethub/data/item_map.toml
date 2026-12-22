@@ -8,11 +8,22 @@
 #
 # concepts は1行で表すときの要素名（優先順）、single は単体の書類だけで足す候補、
 # parts は足す行ごとの要素名、company は会社単位の記載。
+# names は、要素名が対応にない行（会社独自の要素など）を、この項目とする行の名前。
 # 株式と社債の明細で決める2項目と、自己株式数は、ここに書かない。
+#
+# IFRS と米国基準の「…SummaryOfBusinessResults」は、明細にタグのない年度に使う
+# 経営指標の表の値。明細の要素名より後に置く。
+# まとめた行（[[merged]]）と、標準の名前（[standard_names]）は、末尾に書く。
 
 [items.cash_and_deposits]
 concepts."日本基準" = ["jppfs_cor:CashAndDeposits"]
-concepts."IFRS" = ["jpigp_cor:CashAndCashEquivalentsIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:CashAndCashEquivalentsIFRS",
+    "jpcrp_cor:CashAndCashEquivalentsIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:CashAndCashEquivalentsUSGAAPSummaryOfBusinessResults",
+]
 
 [items.securities]
 concepts."日本基準" = ["jppfs_cor:ShortTermInvestmentSecurities"]
@@ -23,9 +34,12 @@ concepts."IFRS" = [
 
 [items.short_term_borrowings]
 concepts."日本基準" = ["jppfs_cor:ShortTermLoansPayable"]
+# IFRS のタクソノミには短期借入金の要素がないので、名前で見分ける。
+names = ["短期借入金"]
 
 [items.commercial_papers]
 concepts."日本基準" = ["jppfs_cor:CommercialPapersLiabilities"]
+names = ["コマーシャル・ペーパー"]
 
 [items.current_portion_of_long_term_borrowings]
 concepts."日本基準" = ["jppfs_cor:CurrentPortionOfLongTermLoansPayable"]
@@ -73,6 +87,18 @@ concepts."IFRS" = [
     "jpigp_cor:TradeReceivables2CAIFRS",
     "jpigp_cor:TradeReceivablesAssetsIFRS",
     "jpigp_cor:TradeReceivables2AssetsIFRS",
+    # ここから下は、表にない「その他の債権」をまとめた行（002-SPEC-32）。
+    "jpigp_cor:TradeAndOtherReceivablesCAIFRS",
+    "jpigp_cor:TradeAndOtherReceivables2CAIFRS",
+    "jpigp_cor:TradeAndOtherReceivables3CAIFRS",
+    "jpigp_cor:TradeAndOtherReceivablesAssetsIFRS",
+    "jpigp_cor:TradeAndOtherReceivables2AssetsIFRS",
+    "jpigp_cor:TradeAndOtherReceivables3AssetsIFRS",
+]
+names = [
+    "営業債権及びその他の債権",
+    "売上債権及びその他の債権",
+    "売掛金及びその他の債権",
 ]
 parts."日本基準" = [
     ["jppfs_cor:NotesReceivableTrade"],
@@ -99,10 +125,15 @@ concepts."IFRS" = [
     "jpigp_cor:RawMaterialsCAIFRS",
     "jpigp_cor:RawMaterialsAndSuppliesCAIFRS",
 ]
+names = ["原材料及び貯蔵品"]
 
 [items.total_assets]
 concepts."日本基準" = ["jppfs_cor:Assets"]
-concepts."IFRS" = ["jpigp_cor:AssetsIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:AssetsIFRS",
+    "jpcrp_cor:TotalAssetsIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = ["jpcrp_cor:TotalAssetsUSGAAPSummaryOfBusinessResults"]
 
 [items.current_assets]
 concepts."日本基準" = ["jppfs_cor:CurrentAssets"]
@@ -131,9 +162,18 @@ concepts."IFRS" = ["jpigp_cor:LiabilitiesIFRS"]
 [items.net_assets]
 concepts."日本基準" = ["jppfs_cor:NetAssets"]
 concepts."IFRS" = ["jpigp_cor:EquityIFRS"]
+concepts."米国基準" = [
+    "jpcrp_cor:EquityIncludingPortionAttributableToNonControllingInterestUSGAAPSummaryOfBusinessResults",
+]
 
 [items.equity]
-concepts."IFRS" = ["jpigp_cor:EquityAttributableToOwnersOfParentIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:EquityAttributableToOwnersOfParentIFRS",
+    "jpcrp_cor:EquityAttributableToOwnersOfParentIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:EquityAttributableToOwnersOfParentUSGAAPSummaryOfBusinessResults",
+]
 # 連結の「その他の包括利益累計額」も、この要素名。
 parts."日本基準" = [
     ["jppfs_cor:ShareholdersEquity"],
@@ -154,7 +194,9 @@ concepts."IFRS" = [
     "jpigp_cor:RevenueIFRS",
     "jpigp_cor:NetSalesIFRS",
     "jpigp_cor:Revenue2IFRS",
+    "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults",
 ]
+concepts."米国基準" = ["jpcrp_cor:RevenuesUSGAAPSummaryOfBusinessResults"]
 
 [items.cost_of_sales]
 concepts."日本基準" = ["jppfs_cor:CostOfSales", "jppfs_cor:OperatingCost"]
@@ -183,6 +225,9 @@ concepts."IFRS" = [
 [items.operating_income]
 concepts."日本基準" = ["jppfs_cor:OperatingIncome"]
 concepts."IFRS" = ["jpigp_cor:OperatingProfitLossIFRS"]
+concepts."米国基準" = [
+    "jpcrp_cor:OperatingIncomeLossUSGAAPSummaryOfBusinessResults",
+]
 
 [items.interest_expense]
 concepts."日本基準" = ["jppfs_cor:InterestExpensesNOE"]
@@ -196,12 +241,24 @@ concepts."日本基準" = ["jppfs_cor:ExtraordinaryLoss"]
 
 [items.income_before_tax]
 concepts."日本基準" = ["jppfs_cor:IncomeBeforeIncomeTaxes"]
-concepts."IFRS" = ["jpigp_cor:ProfitLossBeforeTaxIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:ProfitLossBeforeTaxIFRS",
+    "jpcrp_cor:ProfitLossBeforeTaxIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:ProfitLossBeforeTaxUSGAAPSummaryOfBusinessResults",
+]
 
 [items.net_income]
 # 連結は親会社の持ち主の分だけを使う。
 concepts."日本基準" = ["jppfs_cor:ProfitLossAttributableToOwnersOfParent"]
-concepts."IFRS" = ["jpigp_cor:ProfitLossAttributableToOwnersOfParentIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:ProfitLossAttributableToOwnersOfParentIFRS",
+    "jpcrp_cor:ProfitLossAttributableToOwnersOfParentIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:NetIncomeLossAttributableToOwnersOfParentUSGAAPSummaryOfBusinessResults",
+]
 single."日本基準" = ["jppfs_cor:ProfitLoss"]
 single."IFRS" = ["jpigp_cor:ProfitLossIFRS"]
 
@@ -219,11 +276,23 @@ concepts."米国基準" = [
 
 [items.operating_cf]
 concepts."日本基準" = ["jppfs_cor:NetCashProvidedByUsedInOperatingActivities"]
-concepts."IFRS" = ["jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS",
+    "jpcrp_cor:CashFlowsFromUsedInOperatingActivitiesIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:CashFlowsFromUsedInOperatingActivitiesUSGAAPSummaryOfBusinessResults",
+]
 
 [items.investing_cf]
 concepts."日本基準" = ["jppfs_cor:NetCashProvidedByUsedInInvestmentActivities"]
-concepts."IFRS" = ["jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS"]
+concepts."IFRS" = [
+    "jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS",
+    "jpcrp_cor:CashFlowsFromUsedInInvestingActivitiesIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:CashFlowsFromUsedInInvestingActivitiesUSGAAPSummaryOfBusinessResults",
+]
 
 [items.depreciation]
 concepts."日本基準" = [
@@ -271,3 +340,118 @@ concepts."米国基準" = [
     "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
     "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
 ]
+
+# まとめた行（002-SPEC-14）。名前から45項目が2つ以上含まれると分かる行。
+# concepts の要素名が先に当たる。names は、会社独自の要素や見出しの名前。
+
+[[merged]]
+items = [
+    "bonds",
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+]
+concepts = ["jpigp_cor:BondsAndBorrowingsCLIFRS"]
+
+[[merged]]
+items = ["bonds", "long_term_borrowings"]
+concepts = ["jpigp_cor:BondsAndBorrowingsNCLIFRS"]
+
+[[merged]]
+items = [
+    "bonds",
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+]
+concepts = ["jpigp_cor:BondsAndBorrowingsLiabilitiesIFRS"]
+names = ["社債及び借入金", "借入金及び社債"]
+
+[[merged]]
+items = [
+    "bonds",
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+    "lease_obligations",
+]
+names = ["社債、借入金及びリース負債", "社債、借入金及びリース債務"]
+
+# 流動負債の「借入金」は、短期借入金と1年内返済予定の長期借入金。
+[[merged]]
+items = ["short_term_borrowings", "current_portion_of_long_term_borrowings"]
+concepts = ["jpigp_cor:BorrowingsCLIFRS"]
+
+[[merged]]
+items = [
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+]
+concepts = ["jpigp_cor:BorrowingsLiabilitiesIFRS"]
+
+[[merged]]
+items = [
+    "bonds",
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "lease_obligations",
+]
+concepts = ["jpigp_cor:InterestBearingLiabilitiesCLIFRS"]
+
+[[merged]]
+items = ["bonds", "long_term_borrowings", "lease_obligations"]
+concepts = ["jpigp_cor:InterestBearingLiabilitiesNCLIFRS"]
+
+[[merged]]
+items = [
+    "bonds",
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+    "lease_obligations",
+]
+concepts = ["jpigp_cor:InterestBearingLiabilitiesLiabilitiesIFRS"]
+names = ["有利子負債"]
+
+[[merged]]
+items = ["finished_goods", "work_in_process", "raw_materials"]
+concepts = ["jppfs_cor:Inventories", "jpigp_cor:InventoriesCAIFRS"]
+names = ["棚卸資産"]
+
+[[merged]]
+items = ["work_in_process", "raw_materials"]
+concepts = ["jpigp_cor:WorkInProcessAndRawMaterialsCAIFRS"]
+names = ["仕掛品及び原材料"]
+
+[[merged]]
+items = ["goodwill", "intangible_assets"]
+concepts = ["jpigp_cor:GoodwillAndIntangibleAssetsIFRS"]
+names = ["のれん及び無形資産"]
+
+# 書類に行の名前がないときに使う、タクソノミの標準の名前。
+[standard_names]
+"jpigp_cor:CashAndCashEquivalentsIFRS" = "現金及び現金同等物"
+"jpigp_cor:RevenueIFRS" = "売上収益"
+"jpigp_cor:Revenue2IFRS" = "収益"
+"jppfs_cor:RawMaterialsAndSupplies" = "原材料及び貯蔵品"
+"jpigp_cor:RawMaterialsAndSuppliesCAIFRS" = "原材料及び貯蔵品"
+"jpigp_cor:TradeAndOtherReceivablesCAIFRS" = "営業債権及びその他の債権"
+"jpigp_cor:TradeAndOtherReceivables2CAIFRS" = "売上債権及びその他の債権"
+"jpigp_cor:TradeAndOtherReceivables3CAIFRS" = "売掛金及びその他の債権"
+"jpigp_cor:TradeAndOtherReceivablesAssetsIFRS" = "営業債権及びその他の債権"
+"jpigp_cor:TradeAndOtherReceivables2AssetsIFRS" = "売上債権及びその他の債権"
+"jpigp_cor:TradeAndOtherReceivables3AssetsIFRS" = "売掛金及びその他の債権"
+"jpigp_cor:BondsAndBorrowingsCLIFRS" = "社債及び借入金"
+"jpigp_cor:BondsAndBorrowingsNCLIFRS" = "社債及び借入金"
+"jpigp_cor:BondsAndBorrowingsLiabilitiesIFRS" = "社債及び借入金"
+"jpigp_cor:BorrowingsCLIFRS" = "借入金"
+"jpigp_cor:BorrowingsLiabilitiesIFRS" = "借入金"
+"jpigp_cor:InterestBearingLiabilitiesCLIFRS" = "有利子負債"
+"jpigp_cor:InterestBearingLiabilitiesNCLIFRS" = "有利子負債"
+"jpigp_cor:InterestBearingLiabilitiesLiabilitiesIFRS" = "有利子負債"
+"jppfs_cor:Inventories" = "棚卸資産"
+"jpigp_cor:InventoriesCAIFRS" = "棚卸資産"
+"jpigp_cor:WorkInProcessAndRawMaterialsCAIFRS" = "仕掛品及び原材料"
+"jpigp_cor:GoodwillAndIntangibleAssetsIFRS" = "のれん及び無形資産"

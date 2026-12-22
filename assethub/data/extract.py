@@ -62,7 +62,7 @@ def extract_year(x_filing: Filing, x_itemMap: ItemMap, x_which: str) -> YearRows
     p_sections = selectSections(x_filing)
     p_concepts = x_itemMap.allConcepts().union(p_sections, *p_sections.values())
     p_companyConcepts = x_itemMap.companyConcepts()
-    p_facts = selectFacts(x_filing, p_period, p_concepts, p_companyConcepts)
+    p_facts = selectFacts(x_filing, p_period, p_concepts, x_itemMap)
     # 会社単位の記載や「－」だけでは、その年度の財務があるとしない。
     if not any(
         fact.value != ""
@@ -78,7 +78,7 @@ def extract_year(x_filing: Filing, x_itemMap: ItemMap, x_which: str) -> YearRows
         rows=[
             row
             for fact in p_facts.values()
-            for row in buildRows(x_filing, fact, p_sections)
+            for row in buildRows(x_filing, fact, p_sections, x_itemMap)
         ],
     )
 
@@ -99,27 +99,52 @@ def selectFacts(
     x_filing: Filing,
     x_period: Period,
     x_concepts: set[str],
-    x_companyConcepts: set[str],
+    x_itemMap: ItemMap,
 ) -> dict[str, Fact]:
-    """要素名ごとの、その年度の値。ほかの区分が付いた値は選ばない。"""
+    """要素名ごとの、その年度の値。ほかの区分が付いた値は選ばない。
+
+    x_concepts にない要素名でも、行の名前で項目が分かる行は選ぶ。
+    """
     p_side = () if x_filing.consolidated else _SINGLE
+    p_companyConcepts = x_itemMap.companyConcepts()
     p_facts = {}
     for fact in x_filing.facts:
         p_context = fact.context
         if (
-            fact.concept not in x_concepts
-            or p_context.end != x_period.end
+            p_context.end != x_period.end
             or p_context.start not in (None, x_period.start)
+            or (
+                fact.concept not in x_concepts
+                and not isNamedLine(x_filing, fact, x_itemMap)
+            )
         ):
             continue
-        p_sides = ((), _SINGLE) if fact.concept in x_companyConcepts else (p_side,)
+        p_sides = ((), _SINGLE) if fact.concept in p_companyConcepts else (p_side,)
         if p_context.members in p_sides:
             p_facts.setdefault(fact.concept, fact)
     return p_facts
 
 
+def balanceName(x_filing: Filing, x_fact: Fact) -> str | None:
+    """時点の値の行の名前。名前で項目を決めるのは、貸借対照表の行だけ。"""
+    if x_fact.context.start is not None:
+        return None
+    return x_filing.row_names.get((x_fact.concept, x_fact.context))
+
+
+def isNamedLine(x_filing: Filing, x_fact: Fact, x_itemMap: ItemMap) -> bool:
+    """行の名前で、項目かまとめた行と分かるか。"""
+    p_rowName = balanceName(x_filing, x_fact)
+    return x_itemMap.itemOfName(p_rowName) is not None or bool(
+        x_itemMap.mergedItems(x_fact.concept, p_rowName)
+    )
+
+
 def buildRows(
-    x_filing: Filing, x_fact: Fact, x_sections: dict[str, dict[str, int]]
+    x_filing: Filing,
+    x_fact: Fact,
+    x_sections: dict[str, dict[str, int]],
+    x_itemMap: ItemMap,
 ) -> list[Row]:
     """値1件の行。属する区分ごとと、区分の合計ならその区分の合計の行。"""
     p_places = [
@@ -130,16 +155,26 @@ def buildRows(
     if x_fact.concept in x_sections:
         p_places.append((x_fact.concept, True, 1))
     p_isNumber = not isinstance(x_fact.value, str)
+    p_rowName = x_filing.row_names.get(
+        (x_fact.concept, x_fact.context)
+    ) or x_itemMap.standardNames.get(x_fact.concept)
+    # 内訳のある合計は、まとめた行ではない。
+    p_mergedItems = (
+        ()
+        if x_fact.concept in x_sections
+        else x_itemMap.mergedItems(x_fact.concept, balanceName(x_filing, x_fact))
+    )
     return [
         Row(
             section=section,
             concept=x_fact.concept,
             is_total=isTotal,
-            row_name=x_filing.row_names.get((x_fact.concept, x_fact.context)),
+            row_name=p_rowName,
             value=x_fact.value if p_isNumber else None,
             written=None if p_isNumber else x_fact.value or DASH,
             sign=sign,
             unit=x_fact.unit,
+            merged_items=p_mergedItems,
         )
         for section, isTotal, sign in p_places or [(NO_SECTION, False, 1)]
     ]

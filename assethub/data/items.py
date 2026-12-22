@@ -4,6 +4,7 @@
 """
 
 import tomllib
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,11 +87,46 @@ class ItemEntry:
     parts: dict[str, list[list[str]]] = field(default_factory=dict)
     # 会社単位の記載。連結の書類でも単体の区分の値を使う。
     company: bool = False
+    # 要素名が対応にない行を、この項目とする行の名前。
+    names: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class MergedLine:
+    """45項目が2つ以上含まれる行。要素名か行の名前で見分ける。"""
+
+    items: list[str]
+    concepts: list[str] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class ItemMap:
     entries: dict[str, ItemEntry]
+    merged: tuple[MergedLine, ...] = ()
+    # 書類に行の名前がないときに使う、要素のタクソノミの標準の名前。
+    standardNames: dict[str, str] = field(default_factory=dict)
+
+    def mergedItems(self, x_concept: str, x_rowName: str | None) -> tuple[str, ...]:
+        """まとめた行に含まれる項目。要素名が先で、次に行の名前。なければ空。"""
+        for line in self.merged:
+            if x_concept in line.concepts:
+                return tuple(line.items)
+        for line in self.merged:
+            if hasName(line.names, x_rowName):
+                return tuple(line.items)
+        return ()
+
+    def itemOfName(self, x_rowName: str | None) -> str | None:
+        """行の名前だけで決まる項目。なければ None。"""
+        return next(
+            (
+                item
+                for item, entry in self.entries.items()
+                if hasName(entry.names, x_rowName)
+            ),
+            None,
+        )
 
     def concepts(
         self, x_item: str, x_standard: str | None, x_consolidated: bool
@@ -109,7 +145,9 @@ class ItemMap:
 
     def allConcepts(self) -> set[str]:
         """対応表に出てくる要素名のすべて。"""
-        return unionConcepts(self.entries.values())
+        return unionConcepts(self.entries.values()).union(
+            *(line.concepts for line in self.merged)
+        )
 
     def companyConcepts(self) -> set[str]:
         """会社単位の記載の要素名。"""
@@ -126,11 +164,30 @@ def unionConcepts(x_entries: Iterable[ItemEntry]) -> set[str]:
     return {concept for concepts in p_lists for concept in concepts}
 
 
+def normalizeName(x_name: str) -> str:
+    """行の名前を比べる形。全角と半角、空白の違いをなくす。"""
+    return "".join(unicodedata.normalize("NFKC", x_name).split())
+
+
+def hasName(x_names: list[str], x_rowName: str | None) -> bool:
+    if x_rowName is None:
+        return False
+    p_rowName = normalizeName(x_rowName)
+    return any(normalizeName(name) == p_rowName for name in x_names)
+
+
 def load_item_map(x_path: Path) -> ItemMap:
     """対応表を読む。45項目にない名前があれば UnknownItem。"""
     with x_path.open("rb") as p_file:
-        p_tables = tomllib.load(p_file)["items"]
-    p_unknown = sorted(set(p_tables) - set(ITEMS))
+        p_document = tomllib.load(p_file)
+    p_tables = p_document["items"]
+    p_merged = tuple(MergedLine(**table) for table in p_document.get("merged", ()))
+    p_names = set(p_tables).union(*(line.items for line in p_merged))
+    p_unknown = sorted(p_names - set(ITEMS))
     if p_unknown:
         raise UnknownItem(f"知らない項目名: {', '.join(p_unknown)}")
-    return ItemMap({name: ItemEntry(**table) for name, table in p_tables.items()})
+    return ItemMap(
+        {name: ItemEntry(**table) for name, table in p_tables.items()},
+        p_merged,
+        p_document.get("standard_names", {}),
+    )
