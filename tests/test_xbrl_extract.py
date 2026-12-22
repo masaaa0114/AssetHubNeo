@@ -694,3 +694,312 @@ def test_returns_none_when_the_filing_has_no_prior_period():
     p_filing = replace(p_filing, prior=None)
 
     assert extract.extract_year(p_filing, itemMap(), "prior") is None
+
+
+# ここから、行の名前の扱い（002-SPEC-14・32）。
+COMPANY_LINE = f"{builders.COMPANY_PREFIX}:CompanyLine"
+BONDS_AND_CURRENT_BORROWINGS = {
+    "bonds",
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+}
+BONDS_AND_NONCURRENT_BORROWINGS = {"bonds", "long_term_borrowings"}
+ALL_BONDS_AND_BORROWINGS = (
+    BONDS_AND_CURRENT_BORROWINGS | BONDS_AND_NONCURRENT_BORROWINGS
+)
+INVENTORY_ITEMS = {"finished_goods", "work_in_process", "raw_materials"}
+
+
+def onlyRow(x_rows, x_concept):
+    p_found = [row for row in x_rows.rows if row.concept == x_concept]
+    assert len(p_found) == 1
+    return p_found[0]
+
+
+def test_002_AC_19_01_marks_the_bonds_and_borrowings_lines_as_merged():
+    p_current = "jpigp_cor:BondsAndBorrowingsCLIFRS"
+    p_noncurrent = "jpigp_cor:BondsAndBorrowingsNCLIFRS"
+    p_sections = {
+        "rol_ConsolidatedStatementOfFinancialPosition": {
+            "jpigp_cor:TotalCurrentLiabilitiesIFRS": {p_current: "1"},
+            "jpigp_cor:NonCurrentLiabilitiesIFRS": {p_noncurrent: "1"},
+        }
+    }
+    p_facts = [
+        builders.buildFact(p_current, "300", x_name="社債及び借入金"),
+        builders.buildFact(p_noncurrent, "700", x_name="社債及び借入金"),
+        builders.buildFact("jpigp_cor:TotalCurrentLiabilitiesIFRS", "300"),
+        builders.buildFact("jpigp_cor:NonCurrentLiabilitiesIFRS", "700"),
+    ]
+
+    p_rows = extractYear(p_facts, x_standard="IFRS", x_sections=p_sections)
+
+    p_row = onlyRow(p_rows, p_current)
+    assert (p_row.row_name, p_row.value) == ("社債及び借入金", 300)
+    assert set(p_row.merged_items) == BONDS_AND_CURRENT_BORROWINGS
+    p_row = onlyRow(p_rows, p_noncurrent)
+    assert (p_row.row_name, p_row.value) == ("社債及び借入金", 700)
+    assert set(p_row.merged_items) == BONDS_AND_NONCURRENT_BORROWINGS
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept", "x_name", "x_merged"),
+    [
+        ("Japan GAAP", "jppfs_cor:Inventories", "棚卸資産", INVENTORY_ITEMS),
+        ("IFRS", "jpigp_cor:InventoriesCAIFRS", "棚卸資産", INVENTORY_ITEMS),
+        (
+            "IFRS",
+            "jpigp_cor:WorkInProcessAndRawMaterialsCAIFRS",
+            "仕掛品及び原材料",
+            {"work_in_process", "raw_materials"},
+        ),
+        (
+            "IFRS",
+            "jpigp_cor:GoodwillAndIntangibleAssetsIFRS",
+            "のれん及び無形資産",
+            {"goodwill", "intangible_assets"},
+        ),
+        (
+            "IFRS",
+            "jpigp_cor:BondsAndBorrowingsLiabilitiesIFRS",
+            "社債及び借入金",
+            ALL_BONDS_AND_BORROWINGS,
+        ),
+        (
+            "IFRS",
+            "jpigp_cor:BorrowingsCLIFRS",
+            "借入金",
+            {"short_term_borrowings", "current_portion_of_long_term_borrowings"},
+        ),
+        (
+            "IFRS",
+            "jpigp_cor:InterestBearingLiabilitiesNCLIFRS",
+            "有利子負債",
+            BONDS_AND_NONCURRENT_BORROWINGS | {"lease_obligations"},
+        ),
+    ],
+)
+def test_002_AC_19_01_knows_the_items_in_a_standard_merged_line(
+    x_standard, x_concept, x_name, x_merged
+):
+    # 本文にも名称リンクにも名前がなければ、タクソノミの標準の名前を使う。
+    p_rows = extractYear([builders.buildFact(x_concept, "5")], x_standard=x_standard)
+
+    p_row = onlyRow(p_rows, x_concept)
+    assert p_row.row_name == x_name
+    assert set(p_row.merged_items) == x_merged
+
+
+@pytest.mark.parametrize(
+    ("x_concept", "x_name", "x_merged"),
+    [
+        (COMPANY_LINE, "社債及び借入金", ALL_BONDS_AND_BORROWINGS),
+        (COMPANY_LINE, "借入金及び社債", ALL_BONDS_AND_BORROWINGS),
+        (
+            COMPANY_LINE,
+            "社債、借入金及びリース負債",
+            ALL_BONDS_AND_BORROWINGS | {"lease_obligations"},
+        ),
+        # 1つの項目の要素名を使っていても、名前がまとめた行ならそう扱う。
+        (
+            "jpigp_cor:BorrowingsNCLIFRS",
+            "社債 及び 借入金",
+            ALL_BONDS_AND_BORROWINGS,
+        ),
+    ],
+)
+def test_002_AC_19_01_knows_a_merged_line_by_its_name(x_concept, x_name, x_merged):
+    p_facts = [builders.buildFact(x_concept, "5", x_name=x_name)]
+
+    p_rows = extractYear(p_facts, x_standard="IFRS")
+
+    p_row = onlyRow(p_rows, x_concept)
+    assert (p_row.row_name, p_row.value) == (x_name, 5)
+    assert set(p_row.merged_items) == x_merged
+
+
+def test_does_not_treat_a_total_with_its_breakdown_as_a_merged_line():
+    p_total = "jppfs_cor:Inventories"
+    p_sections = {
+        "rol_ConsolidatedBalanceSheet": {p_total: {"jppfs_cor:WorkInProcess": "1"}}
+    }
+    p_facts = [
+        builders.buildFact(p_total, "5", x_name="棚卸資産"),
+        builders.buildFact("jppfs_cor:WorkInProcess", "5", x_name="仕掛品"),
+    ]
+
+    p_rows = extractYear(p_facts, x_sections=p_sections)
+
+    assert [row.merged_items for row in p_rows.rows] == [(), ()]
+
+
+def test_does_not_take_a_cash_flow_line_by_its_name():
+    p_facts = [
+        builders.buildFact("jppfs_cor:Assets", "1"),
+        builders.buildFact(COMPANY_LINE, "5", "CurrentYearDuration", x_name="棚卸資産"),
+    ]
+
+    p_rows = extractYear(p_facts, x_standard="IFRS")
+
+    assert [row.concept for row in p_rows.rows] == ["jppfs_cor:Assets"]
+
+
+def test_does_not_keep_a_line_named_other_as_a_merged_line():
+    p_facts = [
+        builders.buildFact("jppfs_cor:Assets", "1"),
+        builders.buildFact(COMPANY_LINE, "5", x_name="その他"),
+    ]
+
+    p_rows = extractYear(p_facts)
+
+    assert [row.concept for row in p_rows.rows] == ["jppfs_cor:Assets"]
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept"),
+    [
+        ("Japan GAAP", "jppfs_cor:RawMaterialsAndSupplies"),
+        ("IFRS", "jpigp_cor:RawMaterialsAndSuppliesCAIFRS"),
+    ],
+)
+@pytest.mark.parametrize("x_bodyName", ["原材料及び貯蔵品", None])
+def test_002_AC_19_03_takes_a_line_with_one_item_and_keeps_its_name(
+    x_standard, x_concept, x_bodyName
+):
+    p_facts = [builders.buildFact(x_concept, "42", x_name=x_bodyName)]
+
+    p_rows = extractYear(p_facts, x_standard=x_standard)
+
+    assert itemValue(p_rows, "raw_materials") == 42
+    p_row = onlyRow(p_rows, x_concept)
+    assert (p_row.row_name, p_row.merged_items) == ("原材料及び貯蔵品", ())
+
+
+@pytest.mark.parametrize(
+    ("x_name", "x_item"),
+    [
+        ("原材料及び貯蔵品", "raw_materials"),
+        ("短期借入金", "short_term_borrowings"),
+        ("コマーシャル・ペーパー", "commercial_papers"),
+        ("営業債権及びその他の債権", "trade_receivables"),
+    ],
+)
+def test_002_AC_19_03_takes_a_company_line_by_its_name(x_name, x_item):
+    p_facts = [builders.buildFact(COMPANY_LINE, "42", x_name=x_name)]
+
+    p_rows = extractYear(p_facts, x_standard="IFRS")
+
+    p_row = onlyRow(p_rows, COMPANY_LINE)
+    assert (p_row.row_name, p_row.value, p_row.merged_items) == (x_name, 42, ())
+    assert itemMap().itemOfName(p_row.row_name) == x_item
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_concept", "x_name", "x_context"),
+    [
+        (
+            "trade_receivables",
+            "jpigp_cor:TradeAndOtherReceivablesCAIFRS",
+            "営業債権及びその他の債権",
+            "CurrentYearInstant",
+        ),
+        (
+            "cash_and_deposits",
+            "jpigp_cor:CashAndCashEquivalentsIFRS",
+            "現金及び現金同等物",
+            "CurrentYearInstant",
+        ),
+        ("net_sales", "jpigp_cor:RevenueIFRS", "営業収益", "CurrentYearDuration"),
+    ],
+)
+def test_keeps_the_original_name_of_an_ifrs_line(x_item, x_concept, x_name, x_context):
+    p_facts = [builders.buildFact(x_concept, "9", x_context, x_name=x_name)]
+
+    p_rows = extractYear(p_facts, x_standard="IFRS")
+
+    assert itemValue(p_rows, x_item) == 9
+    assert onlyRow(p_rows, x_concept).row_name == x_name
+
+
+# 経営指標の表の要素名と、期間の形。
+IFRS_SUMMARY = {
+    "cash_and_deposits": ("CashAndCashEquivalentsIFRS", "Instant"),
+    "total_assets": ("TotalAssetsIFRS", "Instant"),
+    "equity": ("EquityAttributableToOwnersOfParentIFRS", "Instant"),
+    "net_sales": ("RevenueIFRS", "Duration"),
+    "income_before_tax": ("ProfitLossBeforeTaxIFRS", "Duration"),
+    "net_income": ("ProfitLossAttributableToOwnersOfParentIFRS", "Duration"),
+    "eps": ("BasicEarningsLossPerShareIFRS", "Duration"),
+    "operating_cf": ("CashFlowsFromUsedInOperatingActivitiesIFRS", "Duration"),
+    "investing_cf": ("CashFlowsFromUsedInInvestingActivitiesIFRS", "Duration"),
+}
+USGAAP_SUMMARY = {
+    "cash_and_deposits": ("CashAndCashEquivalentsUSGAAP", "Instant"),
+    "total_assets": ("TotalAssetsUSGAAP", "Instant"),
+    "equity": ("EquityAttributableToOwnersOfParentUSGAAP", "Instant"),
+    "net_assets": (
+        "EquityIncludingPortionAttributableToNonControllingInterestUSGAAP",
+        "Instant",
+    ),
+    "net_sales": ("RevenuesUSGAAP", "Duration"),
+    "operating_income": ("OperatingIncomeLossUSGAAP", "Duration"),
+    "income_before_tax": ("ProfitLossBeforeTaxUSGAAP", "Duration"),
+    "net_income": ("NetIncomeLossAttributableToOwnersOfParentUSGAAP", "Duration"),
+    "eps": ("BasicEarningsLossPerShareUSGAAP", "Duration"),
+    "operating_cf": ("CashFlowsFromUsedInOperatingActivitiesUSGAAP", "Duration"),
+    "investing_cf": ("CashFlowsFromUsedInInvestingActivitiesUSGAAP", "Duration"),
+}
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_summary"),
+    [("IFRS", IFRS_SUMMARY), ("US GAAP", USGAAP_SUMMARY)],
+    ids=["ifrs", "usgaap"],
+)
+def test_takes_only_the_two_years_of_the_summary_when_details_have_no_tag(
+    x_standard, x_summary
+):
+    p_facts = [
+        builders.buildFact(
+            f"jpcrp_cor:{name}SummaryOfBusinessResults",
+            str(base + number),
+            f"{year}{period}",
+        )
+        for number, (name, period) in enumerate(x_summary.values())
+        for base, year in (
+            (1000, "CurrentYear"),
+            (2000, "Prior1Year"),
+            (3000, "Prior2Year"),
+        )
+    ]
+
+    p_filing = readFacts(*p_facts, x_standard=x_standard)
+    p_current = extract.extract_year(p_filing, itemMap(), "current")
+    p_prior = extract.extract_year(p_filing, itemMap(), "prior")
+
+    for number, item in enumerate(x_summary):
+        assert itemValue(p_current, item) == 1000 + number, item
+        assert itemValue(p_prior, item) == 2000 + number, item
+    assert len(p_current.rows) == len(p_prior.rows) == len(x_summary)
+
+
+def test_prefers_the_detail_line_to_the_summary():
+    p_facts = [
+        builders.buildFact("jpcrp_cor:TotalAssetsIFRSSummaryOfBusinessResults", "1"),
+        builders.buildFact("jpigp_cor:AssetsIFRS", "2"),
+    ]
+
+    p_rows = extractYear(p_facts, x_standard="IFRS")
+
+    assert itemValue(p_rows, "total_assets") == 2
+
+
+def test_rejects_an_unknown_item_name_in_a_merged_line(tmp_path):
+    p_path = tmp_path / "item_map.toml"
+    p_path.write_text(
+        '[items]\n[[merged]]\nitems = ["bonds", "borrowing"]\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="borrowing"):
+        items.load_item_map(p_path)

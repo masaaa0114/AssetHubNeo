@@ -104,6 +104,9 @@ XBRL_PERIODS = {
     "CurrentYearInstant": ("2026-03-31",),
     "Prior1YearDuration": ("2024-04-01", "2025-03-31"),
     "Prior1YearInstant": ("2025-03-31",),
+    # 経営指標の表は、当期と前期より前の年度の値も持つ。
+    "Prior2YearDuration": ("2023-04-01", "2024-03-31"),
+    "Prior2YearInstant": ("2024-03-31",),
 }
 # 文脈 ID の後ろに付く区分と、その軸。
 XBRL_MEMBER_AXES = {
