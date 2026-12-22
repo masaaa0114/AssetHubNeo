@@ -157,14 +157,16 @@ def plan_years(
     保存済みで取り直しでない年度の corrections は、未取得の訂正だけ。
     """
     p_edinetCode = findEdinetCode(x_conn, x_code)
-    p_documents = loadDocuments(x_conn, p_edinetCode)
+    p_documents = loadDocuments(x_conn, p_edinetCode, x_code)
     p_first = firstDay(x_now.astimezone(JST).date())
     p_usable = [
         row
         for row, _ in p_documents.values()
         if not row.withdrawn and row.available and row.submitted_at.date() >= p_first
     ]
-    p_reports = newestReports(p_usable)
+    p_reports = newestReports(
+        [row for row in p_usable if row.edinet_code == p_edinetCode]
+    )
     p_priors = priorReports(p_reports)
     p_saved = loadSavedYears(x_conn, x_code)
     p_plans = []
@@ -213,14 +215,20 @@ def findEdinetCode(x_conn: sqlite3.Connection, x_code: str) -> str | None:
 
 
 def loadDocuments(
-    x_conn: sqlite3.Connection, x_edinetCode: str | None
+    x_conn: sqlite3.Connection, x_edinetCode: str | None, x_code: str
 ) -> dict[str, tuple[edinet.DocumentRow, bool]]:
-    """その提出者の書類。書類 ID から、(書類, 取得済みか)。"""
+    """その提出者と、保存済みの出どころの提出者の書類。
+
+    書類 ID から、(書類, 取得済みか)。
+    """
     p_rows = x_conn.execute(
         "SELECT doc_id, edinet_code, sec_code, doc_type, parent_doc_id,"
         " period_start, period_end, submitted_at, has_xbrl, withdrawn, available,"
-        " fetched_at FROM edinet_document WHERE edinet_code = ?",
-        (x_edinetCode,),
+        " fetched_at FROM edinet_document WHERE edinet_code = ?"
+        " OR edinet_code IN (SELECT source.edinet_code FROM fin_year"
+        " JOIN edinet_document AS source ON source.doc_id = fin_year.doc_id"
+        " WHERE fin_year.code = ?)",
+        (x_edinetCode, x_code),
     )
     p_documents = {}
     for (
