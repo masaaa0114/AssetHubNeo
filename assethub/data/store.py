@@ -7,9 +7,14 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from assethub import db
+from assethub.data.derive import Basis, ItemResult
+from assethub.data.documents import YearPlan
+from assethub.data.extract import Row, YearRows
+from assethub.data.items import ITEMS
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
 JQUANTS_SOURCE = "J-Quants"
+EDINET_SOURCE = "EDINET"
 HAS_VALUE = "値あり"
 MISSING = "データ不足"
 EMPTY_REASON = "値が空"
@@ -169,6 +174,281 @@ def load_prices(x_conn: sqlite3.Connection, x_code: str) -> list[Price]:
                 p_fields[item] = Decimal(p_fields[item])
         p_prices.append(Price(**p_fields))
     return p_prices
+
+
+@dataclass(frozen=True)
+class FinYear:
+    """保存してある1社の1年度分の財務。"""
+
+    # 訂正を重ねた後の行。決算期、会計基準、連結かどうかもここにある。
+    rows: YearRows
+    items: dict[str, ItemResult]
+    value_kind: str
+    # 出どころの有価証券報告書と、その提出日時。
+    doc_id: str
+    submitted_at: datetime
+    source: str
+    fetched_at: datetime
+
+
+class MissingDocumentId(ValueError):
+    """書類 ID のない財務の値は保存しない（002-SPEC-08）。"""
+
+    def __init__(self, x_code: str, x_names: Sequence[str]) -> None:
+        super().__init__(f"書類 ID がない: {x_code} {', '.join(x_names)}")
+        self.code = x_code
+        # 項目名。行は「行:<科目名>」。
+        self.names = tuple(x_names)
+
+
+def save_year(
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_plan: YearPlan,
+    x_rows: YearRows,
+    x_items: dict[str, ItemResult],
+    x_now: datetime,
+    x_fetchedDocIds: Sequence[str] = (),
+) -> None:
+    """1社の1年度分を保存し、x_fetchedDocIds の書類を取得済みにする。"""
+    p_missing = [
+        item
+        for item, result in x_items.items()
+        if result.value is not None and not result.doc_id
+    ] + [f"行:{row.row_name or row.concept}" for row in x_rows.rows if not row.doc_id]
+    if p_missing:
+        raise MissingDocumentId(x_code, p_missing)
+    p_key = (x_code, x_rows.period_end.isoformat())
+    p_now = x_now.isoformat(timespec="seconds")
+    with db.transaction(x_conn):
+        x_conn.execute(
+            "INSERT INTO fin_year (code, period_end, period_start, standard,"
+            " consolidated, value_kind, doc_id, submitted_at, source, fetched_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                *p_key,
+                x_rows.period_start.isoformat(),
+                x_rows.standard,
+                int(x_rows.consolidated),
+                x_plan.value_kind,
+                x_plan.base.doc_id,
+                x_plan.base.submitted_at.isoformat(timespec="seconds"),
+                EDINET_SOURCE,
+                p_now,
+            ),
+        )
+        insertValues(x_conn, p_key, x_rows.rows, x_items)
+        insertLines(x_conn, p_key, x_rows.rows)
+        x_conn.executemany(
+            "UPDATE edinet_document SET fetched_at = ? WHERE doc_id = ?",
+            [(p_now, docId) for docId in x_fetchedDocIds],
+        )
+
+
+def insertValues(
+    x_conn: sqlite3.Connection,
+    x_key: tuple[str, str],
+    x_lines: list[Row],
+    x_items: dict[str, ItemResult],
+) -> None:
+    """項目の値と根拠を足す。取引の中で呼ぶ。"""
+    # 取得元と取得日時は、値を取った書類の行のもの。
+    p_origins = {row.doc_id: (row.source, row.fetched_at) for row in x_lines}
+    for item, result in x_items.items():
+        p_source, p_fetchedAt = (
+            p_origins[result.doc_id] if result.doc_id else (None,) * 2
+        )
+        p_value = result.value
+        x_conn.execute(
+            "INSERT INTO fin_value (code, period_end, item, value, status, reason,"
+            " unit, row_name, doc_id, source, fetched_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                *x_key,
+                item,
+                p_value if ITEMS[item].kind == "flag" else toText(p_value),
+                result.status,
+                result.reason,
+                toText(result.unit),
+                result.row_name,
+                result.doc_id,
+                p_source,
+                toTimeText(p_fetchedAt),
+            ),
+        )
+        # part は、項目の中の根拠の順番。
+        x_conn.executemany(
+            "INSERT INTO fin_basis (code, period_end, item, part, section, concept,"
+            " kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (*x_key, item, str(part), basis.section, basis.concept, basis.kind)
+                for part, basis in enumerate(result.basis)
+            ],
+        )
+
+
+def insertLines(
+    x_conn: sqlite3.Connection, x_key: tuple[str, str], x_lines: list[Row]
+) -> None:
+    """書類の行を足す。取引の中で呼ぶ。"""
+    x_conn.executemany(
+        "INSERT INTO fin_row (code, period_end, section, concept, is_total, row_name,"
+        " value, written, sign, unit, merged_items, doc_id, source, fetched_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                *x_key,
+                row.section,
+                row.concept,
+                int(row.is_total),
+                row.row_name,
+                toText(row.value),
+                row.written,
+                row.sign,
+                toText(row.unit),
+                ",".join(row.merged_items),
+                row.doc_id,
+                row.source,
+                toTimeText(row.fetched_at),
+            )
+            for row in x_lines
+        ],
+    )
+
+
+def load_years(x_conn: sqlite3.Connection, x_code: str) -> list[FinYear]:
+    """保存してある1社の財務。決算期の新しい順。"""
+    p_records = x_conn.execute(
+        "SELECT period_end, period_start, standard, consolidated, value_kind, doc_id,"
+        " submitted_at, source, fetched_at FROM fin_year"
+        " WHERE code = ? ORDER BY period_end DESC",
+        (x_code,),
+    ).fetchall()
+    p_years = []
+    for (
+        periodEnd,
+        periodStart,
+        standard,
+        consolidated,
+        valueKind,
+        docId,
+        submittedAt,
+        source,
+        fetchedAt,
+    ) in p_records:
+        p_key = (x_code, periodEnd)
+        p_rows = YearRows(
+            date.fromisoformat(periodStart),
+            date.fromisoformat(periodEnd),
+            standard,
+            bool(consolidated),
+            loadLines(x_conn, p_key),
+        )
+        p_years.append(
+            FinYear(
+                p_rows,
+                loadItems(x_conn, p_key),
+                valueKind,
+                docId,
+                datetime.fromisoformat(submittedAt),
+                source,
+                datetime.fromisoformat(fetchedAt),
+            )
+        )
+    return p_years
+
+
+def loadLines(x_conn: sqlite3.Connection, x_key: tuple[str, str]) -> list[Row]:
+    """保存した順の行。提出日時は書類の索引から引く。"""
+    p_records = x_conn.execute(
+        "SELECT line.section, line.concept, line.is_total, line.row_name, line.value,"
+        " line.written, line.sign, line.unit, line.merged_items, line.doc_id,"
+        " line.source, line.fetched_at, document.submitted_at"
+        " FROM fin_row AS line"
+        " LEFT JOIN edinet_document AS document ON document.doc_id = line.doc_id"
+        " WHERE line.code = ? AND line.period_end = ? ORDER BY line.rowid",
+        x_key,
+    )
+    return [
+        Row(
+            section=section,
+            concept=concept,
+            is_total=bool(isTotal),
+            row_name=rowName,
+            value=toNumber(value),
+            written=written,
+            sign=sign,
+            unit=toNumber(unit),
+            merged_items=tuple(mergedItems.split(",")) if mergedItems else (),
+            doc_id=docId,
+            source=source,
+            fetched_at=toTime(fetchedAt),
+            submitted_at=toTime(submittedAt),
+        )
+        for (
+            section,
+            concept,
+            isTotal,
+            rowName,
+            value,
+            written,
+            sign,
+            unit,
+            mergedItems,
+            docId,
+            source,
+            fetchedAt,
+            submittedAt,
+        ) in p_records
+    ]
+
+
+def loadItems(
+    x_conn: sqlite3.Connection, x_key: tuple[str, str]
+) -> dict[str, ItemResult]:
+    """項目の名前ごとの値と根拠。"""
+    p_basis = {}
+    for item, section, concept, kind in x_conn.execute(
+        "SELECT item, section, concept, kind FROM fin_basis"
+        " WHERE code = ? AND period_end = ? ORDER BY rowid",
+        x_key,
+    ):
+        p_basis.setdefault(item, []).append(Basis(kind, section, concept))
+    p_records = x_conn.execute(
+        "SELECT item, value, status, reason, unit, row_name, doc_id FROM fin_value"
+        " WHERE code = ? AND period_end = ? ORDER BY rowid",
+        x_key,
+    )
+    p_items = {}
+    for item, value, status, reason, unit, rowName, docId in p_records:
+        p_kind = ITEMS[item].kind
+        if value is not None and p_kind != "flag":
+            value = Decimal(value) if p_kind == "decimal" else toNumber(value)
+        p_items[item] = ItemResult(
+            value,
+            status,
+            reason,
+            toNumber(unit),
+            rowName,
+            p_basis.get(item, []),
+            docId,
+        )
+    return p_items
+
+
+def toTimeText(x_time: datetime | None) -> str | None:
+    return None if x_time is None else x_time.isoformat(timespec="seconds")
+
+
+def toTime(x_text: str | None) -> datetime | None:
+    return None if x_text is None else datetime.fromisoformat(x_text)
+
+
+def toNumber(x_text: str | None) -> int | Decimal | None:
+    """toText で保存した文字列を戻す。整数の形なら int、ほかは Decimal。"""
+    if x_text is None:
+        return None
+    return int(x_text) if x_text.lstrip("-").isdigit() else Decimal(x_text)
 
 
 def toText(x_value: Decimal | int | None) -> str | None:
