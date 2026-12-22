@@ -239,23 +239,11 @@ def find_notices(x_conn: sqlite3.Connection, x_code: str) -> list[Notice]:
         for periodEnd, (_, docId) in p_saved.items()
         if p_documents[docId][0].withdrawn
     ]
-    # 反映済みの訂正が取り下げられても、値が保存に残っている間は知らせる。
-    p_withdrawnCorrections = {
-        row.doc_id
-        for row, _ in p_documents.values()
-        if row.doc_type == CORRECTION_TYPE
-        and row.withdrawn
-        and row.submitted_at.date() >= p_first
-    }
-    p_withdrawnSources += [
-        Notice(WITHDRAWN_SOURCE, periodEnd, docId)
-        for periodEnd, docId in loadReflectedIds(x_conn, x_code)
-        if docId in p_withdrawnCorrections
-    ]
     return [
         *p_noXbrlReports,
         *p_noXbrlCorrections,
         *p_withdrawnSources,
+        *withdrawnCorrectionNotices(x_conn, x_code, p_documents, p_first),
         *unknownParentNotices(p_documents, p_usable),
     ]
 
@@ -299,6 +287,30 @@ def correctionTargets(
             if periodEnd not in x_saved:
                 p_targets[row.doc_id] = row
     return list(p_targets.values())
+
+
+def withdrawnCorrectionNotices(
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_documents: dict[str, tuple[edinet.DocumentRow, bool]],
+    x_first: date,
+) -> list[Notice]:
+    """反映済みの訂正が取り下げられ、その値が保存に残っている決算期。
+
+    提出日が x_first より前の訂正は出さない。
+    """
+    p_withdrawnIds = {
+        row.doc_id
+        for row, _ in x_documents.values()
+        if row.doc_type == CORRECTION_TYPE
+        and row.withdrawn
+        and row.submitted_at.date() >= x_first
+    }
+    return [
+        Notice(WITHDRAWN_SOURCE, periodEnd, docId)
+        for periodEnd, docId in loadReflectedIds(x_conn, x_code)
+        if docId in p_withdrawnIds
+    ]
 
 
 def unknownParentNotices(
