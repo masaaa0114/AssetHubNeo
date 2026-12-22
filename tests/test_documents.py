@@ -316,10 +316,11 @@ def test_002_SPEC_20_failed_day_stops_and_the_next_run_starts_there(
     # 何日後に実行しても、失敗した日から古い順に引き、間の日が抜けない。
     fakeClock.current = jst(2026, 12, 24, 10, 0)
     fakeOpener.requests.clear()
-    replyDays(fakeOpener, *[[]] * 5)
+    replyDays(fakeOpener, *[[]] * 4)
     scan(conn, client, fakeClock)
 
-    assert requestedDays(fakeOpener) == listDays(p_first, date(2026, 12, 24))
+    # 12月20日は翌々日（22日）に引いたので、見終わった日。
+    assert requestedDays(fakeOpener) == listDays(YESTERDAY, date(2026, 12, 24))
 
 
 def test_002_SPEC_05_one_day_is_saved_in_one_transaction(
