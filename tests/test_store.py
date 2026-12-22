@@ -829,6 +829,332 @@ def test_002_AC_05_02_line_without_document_id_is_not_saved(dataDir, fakeClock):
     assert p_info.value.names == ("行:c:Sales",)
 
 
+def buildOriginalYear(x_fetchedAt):
+    """訂正が出る前の年度。全部が有価証券報告書の値で、売上高は 400。"""
+    p_year, p_items = buildYear(x_fetchedAt, x_correction=REPORT)
+    p_year.rows[2] = replace(p_year.rows[2], value=400)
+    p_items["net_sales"] = replace(p_items["net_sales"], value=400)
+    return p_year, p_items
+
+
+def saveYear(x_conn, x_year, x_items, x_now, x_fetchedDocIds=()):
+    store.save_year(
+        x_conn, "8035", buildPlan(), x_year, x_items, x_now, x_fetchedDocIds
+    )
+
+
+def loadOneYear(x_conn):
+    [p_saved] = store.load_years(x_conn, "8035")
+    return p_saved
+
+
+def buildChange(x_item, x_old, x_new, x_docId="S100BBBB"):
+    """1日後の保存で残る履歴の1件。"""
+    return (
+        "2026-12-23T10:00:00+09:00",
+        "8035",
+        x_item,
+        "2026-03-31",
+        x_docId,
+        x_old,
+        x_new,
+    )
+
+
+def test_002_AC_09_02_saving_the_same_year_again_changes_nothing(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        assert readHistory(p_conn) == []
+        p_before = dumpFinancials(p_conn)
+        fakeClock.advance(86400)
+
+        # 読み直したので取得日時は新しい。数は同じで、書き方だけ違う。
+        p_year, p_items = buildYear(fakeClock.now())
+        p_year.rows[3] = replace(p_year.rows[3], value=Decimal("123.450"))
+        p_items["eps"] = replace(p_items["eps"], value=Decimal("123.450"))
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+
+        assert dumpFinancials(p_conn) == p_before
+
+
+def test_002_AC_09_03_corrected_sales_replace_saved_ones_with_history(
+    dataDir, fakeClock
+):
+    p_firstTime = fakeClock.now()
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveFirstYear(p_conn, p_firstTime)
+        saveYear(p_conn, *buildOriginalYear(p_firstTime), p_firstTime)
+        assert readHistory(p_conn) == []
+        p_older = store.load_years(p_conn, "8035")[1]
+        fakeClock.advance(86400)
+
+        p_year, p_items = buildYear(fakeClock.now())
+        saveYear(p_conn, p_year, p_items, fakeClock.now(), ["S100BBBB"])
+
+        p_saved, p_olderAfter = store.load_years(p_conn, "8035")
+        assert p_saved.items == p_items
+        assert readHistory(p_conn) == [
+            buildChange("net_sales", "400", "500"),
+            buildChange("行:c:Sales", "400", "500"),
+        ]
+        assert p_olderAfter == p_older
+        assert readFetchedAt(p_conn)["S100BBBB"] == "2026-12-23T10:00:00+09:00"
+        p_sources = {
+            row[0]: row[1:]
+            for row in p_conn.execute(
+                "SELECT item, doc_id, fetched_at FROM fin_value"
+                " WHERE period_end = '2026-03-31' AND item IN ('net_sales', 'eps')"
+            )
+        }
+
+    # 違うところだけを置き換える。変わらない値と行の取得日時は前のまま。
+    assert p_sources == {
+        "net_sales": ("S100BBBB", "2026-12-22T10:00:00+09:00"),
+        "eps": ("S100AAAA", "2026-12-21T10:00:00+09:00"),
+    }
+    p_earlier = p_firstTime - timedelta(days=1)
+    assert p_saved.rows.rows == [
+        replace(row, fetched_at=p_earlier) if row.doc_id == "S100AAAA" else row
+        for row in p_year.rows
+    ]
+    # 年度の共通の情報は変わらないので、前のまま。
+    assert p_saved.fetched_at == p_firstTime
+
+
+HAS_500 = derive.ItemResult(500, derive.HAS_VALUE, doc_id="S100AAAA")
+MISSING_ITEM = derive.notWritten()
+REVIEW_500 = derive.ItemResult(
+    500, derive.NEEDS_REVIEW, "合計が合わない", doc_id="S100AAAA"
+)
+UNREADABLE_ITEM = derive.ItemResult(
+    None, derive.NEEDS_REVIEW, "数値として読めない：x", doc_id="S100BBBB"
+)
+
+
+@pytest.mark.parametrize(
+    ("x_old", "x_new", "x_oldText", "x_newText"),
+    [
+        (HAS_500, MISSING_ITEM, "500", "データ不足"),
+        (MISSING_ITEM, replace(HAS_500, doc_id="S100BBBB"), "データ不足", "500"),
+        # 値は同じで状態だけが変わる。元になった書類は、いちばん新しい訂正。
+        (HAS_500, REVIEW_500, "500", "要確認:500"),
+        (REVIEW_500, HAS_500, "要確認:500", "500"),
+        (MISSING_ITEM, UNREADABLE_ITEM, "データ不足", "要確認"),
+    ],
+)
+def test_002_SPEC_18_state_names_are_kept_in_history(
+    dataDir, fakeClock, x_old, x_new, x_oldText, x_newText
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, {**p_items, "net_sales": x_old}, fakeClock.now())
+        fakeClock.advance(86400)
+
+        saveYear(p_conn, p_year, {**p_items, "net_sales": x_new}, fakeClock.now())
+
+        assert loadOneYear(p_conn).items["net_sales"] == x_new
+        assert readHistory(p_conn) == [buildChange("net_sales", x_oldText, x_newText)]
+
+
+def test_002_SPEC_18_flag_change_is_kept_in_history(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    p_changed = derive.ItemResult("あり", derive.HAS_VALUE, doc_id="S100BBBB")
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        fakeClock.advance(86400)
+
+        p_new = {**p_items, "has_preferred_shares": p_changed}
+        saveYear(p_conn, p_year, p_new, fakeClock.now())
+
+        assert readHistory(p_conn) == [
+            buildChange("has_preferred_shares", "なし", "あり")
+        ]
+
+
+def test_002_SPEC_18_reason_and_basis_are_replaced_without_history(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        fakeClock.advance(86400)
+
+        p_new = {
+            **p_items,
+            "gross_profit": derive.ItemResult(None, derive.MISSING, "別の理由"),
+            "trade_receivables": replace(
+                p_items["trade_receivables"],
+                basis=[derive.Basis(derive.ADDED_LINE, "c:Total", "c:Part")],
+            ),
+        }
+        saveYear(p_conn, p_year, p_new, fakeClock.now())
+
+        assert loadOneYear(p_conn).items == p_new
+        assert readHistory(p_conn) == []
+
+
+def test_002_SPEC_18_changed_lines_are_kept_in_history(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    p_year.rows[4] = replace(p_year.rows[4], row_name=None)
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        fakeClock.advance(86400)
+
+        p_later = fakeClock.now()
+        p_rows = [
+            *p_year.rows[:3],
+            # c:Eps は読まれなくなった。「－」の行に値が入り、行が1つ増える。
+            buildLine(CORRECTION, p_later, "-", "c:Dash", 7, row_name=None),
+            *p_year.rows[5:],
+            buildLine(CORRECTION, p_later, "-", "c:New", None, written=extract.DASH),
+        ]
+        p_new = replace(p_year, rows=p_rows)
+        saveYear(p_conn, p_new, p_items, p_later)
+
+        assert loadOneYear(p_conn).rows == p_new
+        assert sorted(readHistory(p_conn)) == sorted(
+            [
+                buildChange("行:c:Eps", "123.45", "記載なし"),
+                buildChange("行:c:Dash", "－", "7"),
+                buildChange("行:c:New", "記載なし", "－"),
+            ]
+        )
+
+
+def test_002_SPEC_18_line_history_is_one_per_name_and_skips_schedules(
+    dataDir, fakeClock
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    # c:Sales は区分の中にも置かれている。
+    p_year.rows.append(replace(p_year.rows[2], section="c:Total"))
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        fakeClock.advance(86400)
+
+        p_rows = [
+            replace(row, value=600) if row.concept == "c:Sales" else row
+            for row in p_year.rows
+            if row.section != extract.SHARE_SECTION
+        ]
+        # 置き場所の区分が変わっただけの行は、数字の変化ではない。
+        p_rows[3] = replace(p_rows[3], section="c:Total")
+        p_rows.append(
+            buildLine(
+                CORRECTION, fakeClock.now(), extract.BOND_SECTION, "1", None, unit=1
+            )
+        )
+        p_new = replace(p_year, rows=p_rows)
+        saveYear(p_conn, p_new, p_items, fakeClock.now())
+
+        assert loadOneYear(p_conn).rows == p_new
+        assert readHistory(p_conn) == [buildChange("行:c:Sales", "500", "600")]
+
+
+def test_002_SPEC_18_same_value_from_another_document_moves_the_source(
+    dataDir, fakeClock
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        # 反映した訂正が取り下げられ、有価証券報告書を読み直すと同じ値だった。
+        documents.saveDay(
+            p_conn,
+            date(2026, 8, 2),
+            [replace(CORRECTION, withdrawn=True)],
+            datetime(2026, 8, 4, 10, 0, tzinfo=JST),
+        )
+        assert documents.find_notices(p_conn, "8035") != []
+        fakeClock.advance(86400)
+
+        p_year, p_items = buildYear(fakeClock.now(), x_correction=REPORT)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+
+        assert documents.find_notices(p_conn, "8035") == []
+        assert loadOneYear(p_conn).items == p_items
+        assert readHistory(p_conn) == []
+
+
+def test_002_SPEC_18_reissued_report_replaces_the_year_information(dataDir, fakeClock):
+    p_reissued = replace(
+        REPORT,
+        doc_id="S100DDDD",
+        submitted_at=datetime(2026, 9, 1, 9, 0, tzinfo=JST),
+    )
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        documents.saveDay(
+            p_conn,
+            date(2026, 9, 1),
+            [p_reissued],
+            datetime(2026, 9, 3, 10, 0, tzinfo=JST),
+        )
+        saveYear(p_conn, *buildOriginalYear(fakeClock.now()), fakeClock.now())
+        fakeClock.advance(86400)
+
+        p_year, p_items = buildYear(fakeClock.now(), p_reissued, p_reissued)
+        store.save_year(
+            p_conn,
+            "8035",
+            buildPlan(p_reissued),
+            p_year,
+            p_items,
+            fakeClock.now(),
+        )
+
+        p_saved = loadOneYear(p_conn)
+        assert (p_saved.doc_id, p_saved.submitted_at, p_saved.fetched_at) == (
+            "S100DDDD",
+            p_reissued.submitted_at,
+            fakeClock.now(),
+        )
+        assert p_saved.items == p_items
+        assert readHistory(p_conn) == [
+            buildChange("net_sales", "400", "500", "S100DDDD"),
+            buildChange("行:c:Sales", "400", "500", "S100DDDD"),
+        ]
+
+
+@pytest.mark.parametrize(
+    "x_failure",
+    [
+        "INSERT ON change_log",
+        "INSERT ON fin_value",
+        "INSERT ON fin_row",
+        "UPDATE ON edinet_document",
+    ],
+)
+def test_002_SPEC_26_failed_replacement_keeps_saved_values_and_history(
+    dataDir, fakeClock, x_failure
+):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, *buildOriginalYear(fakeClock.now()), fakeClock.now())
+        p_before = dumpFinancials(p_conn)
+        p_conn.execute(
+            f"CREATE TEMP TRIGGER failSave BEFORE {x_failure}"
+            " BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+        )
+        fakeClock.advance(86400)
+
+        with pytest.raises(sqlite3.IntegrityError, match="save failed"):
+            saveYear(
+                p_conn,
+                *buildYear(fakeClock.now()),
+                fakeClock.now(),
+                ["S100BBBB"],
+            )
+
+    with openDb(dataDir) as p_conn:
+        assert dumpFinancials(p_conn) == p_before
+
+
 @pytest.mark.parametrize(
     "x_failure",
     [
