@@ -16,13 +16,17 @@ from assethub.masking import mask
 ROOT = Path(__file__).resolve().parents[2]
 USAGE = (
     "使い方: python -m assethub data list\n"
-    "        python -m assethub data fetch <証券コード>..."
+    "        python -m assethub data fetch <証券コード>...\n"
+    "        python -m assethub data fetch --refetch <証券コード>..."
 )
 
 
 def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
     """`data` より後ろの語を受け取り、終了コードを返す。"""
     p_command, p_codes = x_argv[:1], x_argv[1:]
+    p_isRefetch = p_codes[:1] == ["--refetch"]
+    if p_isRefetch:
+        p_codes = p_codes[1:]
     p_isList = p_command == ["list"] and not p_codes
     p_isFetch = (
         p_command == ["fetch"]
@@ -38,7 +42,7 @@ def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
         if p_isList:
             p_run = service.run_list(p_deps)
         else:
-            p_run = service.run_fetch(p_deps, p_codes, False)
+            p_run = service.run_fetch(p_deps, p_codes, p_isRefetch)
         return showResult(p_run)
     except Exception as p_err:  # noqa: BLE001 予想外の例外も1行にする（plan §1.9）
         reportUnexpected(p_err, p_deps, f"data {x_argv[0]}")

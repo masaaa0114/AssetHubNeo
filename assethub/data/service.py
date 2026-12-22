@@ -61,11 +61,12 @@ def run_fetch(
 ) -> result.RunResult:
     """一覧を取り直してから、指定の順に各社の財務と株価を保存する（002-SPEC-03）。
 
-    x_refetch は書類の取り直しの指定。まだ使わない。
+    x_refetch は書類の取り直しの指定（002-SPEC-30）。
     片方の連携先が失敗しても、もう片方は続ける（002-SPEC-28）。
     """
     p_startedAt = x_deps.clock.now()
-    p_dayLog, p_rawFiles = startRun(x_deps, "fetch")
+    p_command = "refetch" if x_refetch else "fetch"
+    p_dayLog, p_rawFiles = startRun(x_deps, p_command)
 
     p_client = createClient(x_deps, "J-Quants", x_deps.settings.jquants_interval)
     p_hasEdinetKey = x_deps.settings.edinet_api_key is not None
@@ -104,6 +105,7 @@ def run_fetch(
                     p_itemMap,
                     p_scanFailure,
                     p_startedAt,
+                    x_refetch,
                 )
                 p_priceFailure = updatePrices(
                     x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
@@ -119,7 +121,7 @@ def run_fetch(
             p_companies.append(p_company)
     p_run = result.RunResult(
         startedAt=p_startedAt,
-        command="fetch",
+        command=p_command,
         codes=p_codes,
         companies=p_companies,
         failures=p_failures,
@@ -231,6 +233,7 @@ def updateEdinetSide(
     x_itemMap: items.ItemMap,
     x_scanFailure: result.Failure | None,
     x_startedAt: datetime,
+    x_refetch: bool,
 ) -> list[result.Failure]:
     """一覧にある1社の EDINET 側を進め、失敗を返す。
 
@@ -252,6 +255,7 @@ def updateEdinetSide(
         x_code,
         x_itemMap,
         x_startedAt,
+        x_refetch,
     )
 
 
@@ -283,6 +287,7 @@ def updateFinancials(
     x_code: str,
     x_itemMap: items.ItemMap,
     x_startedAt: datetime,
+    x_refetch: bool,
 ) -> list[result.Failure]:
     """1社の、まだ保存していない年度と、新しい訂正のある保存済みの年度を保存する。
 
@@ -290,6 +295,8 @@ def updateFinancials(
     失敗した年度も数え、前期の値がない年度は数えない（002-SPEC-05、002-SPEC-21）。
     保存済みの年度の新しい訂正は、10年度より古くなっても重ねる（002-SPEC-17）。
     年度ごとに、書類をすべてそろえて訂正を重ね、1回だけ保存する。
+    取り直し（x_refetch）では、保存済みの年度も元の書類からダウンロードして
+    作り直す（002-SPEC-30）。
     読み取り、計算、保存の想定外の例外は、その年度だけの失敗にする。中断
     （KeyboardInterrupt など）は捕まえない（002-SPEC-04）。
     """
@@ -300,28 +307,31 @@ def updateFinancials(
     p_failedIds = set()
     p_prepared = []
     p_yearCount = 0
-    p_savedRows = {
-        year.rows.period_end: year.rows for year in store.load_years(x_conn, x_code)
-    }
-    for plan in documents.plan_years(x_conn, x_code, False, x_startedAt):
+    # 取り直しでは、保存してある行には重ねない。
+    p_savedYears = [] if x_refetch else store.load_years(x_conn, x_code)
+    p_savedRows = {year.rows.period_end: year.rows for year in p_savedYears}
+    for plan in documents.plan_years(x_conn, x_code, x_refetch, x_startedAt):
         p_isCorrected = plan.saved and bool(plan.corrections)
         if p_yearCount >= documents.YEARS and not p_isCorrected:
             continue
         p_yearCount += 1
         # 訂正のない保存済みの年度は変えない。読めるデータがない書類は
         # ダウンロードしない（注意は find_notices が出す）。
-        if (plan.saved and not p_isCorrected) or not plan.base.has_xbrl:
+        p_isUnchanged = plan.saved and not p_isCorrected and not x_refetch
+        if p_isUnchanged or not plan.base.has_xbrl:
             continue
-        p_docIds = [row.doc_id for row in documentsToRead(plan)]
+        p_saved = p_savedRows.get(plan.period_end)
+        p_docIds = [row.doc_id for row in documentsToRead(plan, p_saved)]
         try:
             p_rows = readYear(
                 x_deps,
                 x_client,
                 x_rawFiles,
                 plan,
-                p_savedRows.get(plan.period_end),
+                p_saved,
                 x_itemMap,
                 p_filings,
+                x_refetch,
             )
             if p_rows is None:
                 # 前期の値がない年度は作らず、次に古い決算期で補う。
@@ -408,12 +418,15 @@ def savePreparedYears(
     return p_failures
 
 
-def documentsToRead(x_plan: documents.YearPlan) -> list[edinet.DocumentRow]:
+def documentsToRead(
+    x_plan: documents.YearPlan, x_savedRows: extract.YearRows | None
+) -> list[edinet.DocumentRow]:
     """年度の行を作るために読む書類。
 
-    保存済みの年度は、元の書類を読まず、新しい訂正だけを読む（002-SPEC-20）。
+    保存してある行 x_savedRows に重ねるときは、元の書類を読まず、訂正だけを読む
+    （002-SPEC-20）。
     """
-    p_base = [] if x_plan.saved else [x_plan.base]
+    p_base = [] if x_savedRows is not None else [x_plan.base]
     return p_base + x_plan.corrections
 
 
@@ -425,20 +438,29 @@ def readYear(
     x_savedRows: extract.YearRows | None,
     x_itemMap: items.ItemMap,
     x_filings: dict,
+    x_refetch: bool,
 ) -> extract.YearRows | None:
     """1年度の書類をそろえ、訂正を重ねた行を返す。
 
-    保存済みの年度は、保存してある行 x_savedRows に重ねる（ほかは None を渡す）。
+    保存してある行 x_savedRows があれば、それに重ねる。初めての年度と取り直しは
+    None を渡し、元の書類に重ねる。
     元の書類に前期の値がなければ None。当期の値がなければ、読み取りの失敗にする。
     """
-    p_documents = documentsToRead(x_plan)
+    p_documents = documentsToRead(x_plan, x_savedRows)
     p_read = []
     p_error = None
     # 失敗があっても残りの書類は取り、次の実行は取れなかった書類だけにする。
     for document in p_documents:
         try:
             p_read.append(
-                readDocument(x_deps, x_client, x_rawFiles, document.doc_id, x_filings)
+                readDocument(
+                    x_deps,
+                    x_client,
+                    x_rawFiles,
+                    document.doc_id,
+                    x_filings,
+                    x_refetch,
+                )
             )
         except DocumentError as p_err:
             p_error = p_error or p_err
@@ -475,14 +497,17 @@ def readDocument(
     x_rawFiles: RawFiles,
     x_docId: str,
     x_filings: dict,
+    x_refetch: bool,
 ) -> tuple[xbrl.Filing, datetime]:
-    """書類の読み取り結果と取得日時。生ファイルがあれば、ダウンロードしない。
+    """書類の読み取り結果と取得日時。
+
+    生ファイルがあれば、ダウンロードしない。取り直しでは、あってもダウンロードする。
 
     失敗も x_filings に覚え、同じ実行では取り直さない。
     """
     if x_docId not in x_filings:
         try:
-            p_path = x_rawFiles.findDocument(x_docId)
+            p_path = None if x_refetch else x_rawFiles.findDocument(x_docId)
             if p_path is None:
                 p_key = x_deps.settings.edinet_api_key
                 p_content = edinet.download(x_client, p_key, x_docId)

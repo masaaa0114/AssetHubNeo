@@ -3071,7 +3071,6 @@ def test_002_SPEC_30_refetch_does_not_change_a_year_older_than_ten_years(
     p_reports = [buildYearReport(2026), buildYearReport(2024)]
     p_zips = [buildYearZip(2026), buildYearZip(2024)]
     runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
-    p_saved = loadYears(dataDir, "1301")[2:]
     # 2024年の書類の提出日を、10年の範囲より前にする。
     p_conn = db.connect(dataDir / "assethub.db")
     p_conn.execute(
@@ -3080,6 +3079,7 @@ def test_002_SPEC_30_refetch_does_not_change_a_year_older_than_ten_years(
     )
     p_conn.commit()
     p_conn.close()
+    p_saved = loadYears(dataDir, "1301")[2:]
 
     p_run = runRefetch(finDeps, fakeOpener, x_zips=[buildYearZip(2026, x_base=1500)])
 

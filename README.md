@@ -38,16 +38,20 @@ python -m ruff check . --extend-exclude docs/backup
 ```powershell
 python -m assethub data list
 python -m assethub data fetch 1301 8035
+python -m assethub data fetch --refetch 1301
 ```
 
 | 命令 | すること |
 | --- | --- |
 | `data list` | 上場企業の一覧を J-Quants から取り直して保存します |
 | `data fetch <証券コード>...` | 一覧を取り直してから、指定した企業の財務（有価証券報告書）と株価を指定の順に取り込みます。証券コードは空白で区切ります。同じコードは1社として扱います。一覧にないコードは失敗になります |
+| `data fetch --refetch <証券コード>...` | `data fetch` に加えて、指定した企業の書類を、取得済みでもダウンロードして読み直します。変わった値は履歴に残ります。失敗した年度の値は変わりません。提出から10年を過ぎた書類は取り直しません |
 
 画面には、成功と失敗の件数と、結果ファイルのパスが出ます。`data fetch` の件数は企業ごとです。
 
-最初の `data fetch` は、EDINET の書類一覧を10年分（1日ずつ）引くため、約3時間かかります。途中の表示はありません。自分のターミナルで動かしてください。途中で止まったら、同じ命令をもう一度実行すると続きから引きます。
+最初の `data fetch` は、EDINET の書類一覧を10年分（1日ずつ）引くため、約3時間かかります。途中の表示はありません。裏で動かすか、自分のターミナルで動かしてください。途中で止まったら、同じ命令をもう一度実行すると続きから引きます。
+
+前の実行から約180日を超えて間が空くと、2回目以降の実行でも10分を超えます。
 
 | 終了コード | 意味 |
 | --- | --- |
@@ -90,6 +94,8 @@ Copy-Item data\assethub.db data\assethub-backup.db
 Remove-Item data\assethub.db-journal -ErrorAction SilentlyContinue
 Copy-Item data\assethub-backup.db data\assethub.db -Force
 ```
+
+3か月に1回、コピーから保存データを戻せるかを試してください。戻すと今の保存データが上書きされるので、先に今の保存データを別の名前でコピーします。
 
 ## 使う外部サービス
 
