@@ -1,11 +1,13 @@
 """XBRL の ZIP の読み取り（002-SPEC-07・09・15）。"""
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
-from assethub.data import xbrl
+from assethub.data import extract, items, xbrl
 from tests import builders
 
 CONSOLIDATED_AXIS = "jppfs_cor:ConsolidatedOrNonConsolidatedAxis"
@@ -240,3 +242,455 @@ def test_ignores_the_audit_report():
 def test_rejects_a_filing_it_cannot_read(x_content):
     with pytest.raises(xbrl.UnreadableFiling):
         xbrl.read_filing(x_content)
+
+
+# ここから、項目の定義と年度の行の取り出し（002-SPEC-07・21）。
+ITEM_MAP_PATH = Path(items.__file__).with_name("item_map.toml")
+INSTANT = ("CurrentYearInstant", "Prior1YearInstant")
+DURATION = ("CurrentYearDuration", "Prior1YearDuration")
+
+# 1行で表す項目の、固定データの要素名と期間の形。
+JGAAP_ITEMS = {
+    "cash_and_deposits": ("jppfs_cor:CashAndDeposits", INSTANT),
+    "securities": ("jppfs_cor:ShortTermInvestmentSecurities", INSTANT),
+    "short_term_borrowings": ("jppfs_cor:ShortTermLoansPayable", INSTANT),
+    "commercial_papers": ("jppfs_cor:CommercialPapersLiabilities", INSTANT),
+    "current_portion_of_long_term_borrowings": (
+        "jppfs_cor:CurrentPortionOfLongTermLoansPayable",
+        INSTANT,
+    ),
+    "long_term_borrowings": ("jppfs_cor:LongTermLoansPayable", INSTANT),
+    "trade_receivables": ("jppfs_cor:NotesAndAccountsReceivableTrade", INSTANT),
+    "finished_goods": ("jppfs_cor:MerchandiseAndFinishedGoods", INSTANT),
+    "work_in_process": ("jppfs_cor:WorkInProcess", INSTANT),
+    "raw_materials": ("jppfs_cor:RawMaterialsAndSupplies", INSTANT),
+    "total_assets": ("jppfs_cor:Assets", INSTANT),
+    "current_assets": ("jppfs_cor:CurrentAssets", INSTANT),
+    "current_liabilities": ("jppfs_cor:CurrentLiabilities", INSTANT),
+    "property_plant_equipment": ("jppfs_cor:PropertyPlantAndEquipment", INSTANT),
+    "goodwill": ("jppfs_cor:Goodwill", INSTANT),
+    "intangible_assets": ("jppfs_cor:IntangibleAssets", INSTANT),
+    "total_liabilities": ("jppfs_cor:Liabilities", INSTANT),
+    "net_assets": ("jppfs_cor:NetAssets", INSTANT),
+    "retained_earnings": ("jppfs_cor:RetainedEarnings", INSTANT),
+    "treasury_shares": ("jppfs_cor:TreasuryStock", INSTANT),
+    "net_sales": ("jppfs_cor:NetSales", DURATION),
+    "cost_of_sales": ("jppfs_cor:CostOfSales", DURATION),
+    "gross_profit": ("jppfs_cor:GrossProfit", DURATION),
+    "sga_expenses": ("jppfs_cor:SellingGeneralAndAdministrativeExpenses", DURATION),
+    "rd_expenses": (
+        "jpcrp_cor:ResearchAndDevelopmentExpensesResearchAndDevelopmentActivities",
+        DURATION,
+    ),
+    "operating_income": ("jppfs_cor:OperatingIncome", DURATION),
+    "interest_expense": ("jppfs_cor:InterestExpensesNOE", DURATION),
+    "extraordinary_income": ("jppfs_cor:ExtraordinaryIncome", DURATION),
+    "extraordinary_loss": ("jppfs_cor:ExtraordinaryLoss", DURATION),
+    "income_before_tax": ("jppfs_cor:IncomeBeforeIncomeTaxes", DURATION),
+    "net_income": ("jppfs_cor:ProfitLossAttributableToOwnersOfParent", DURATION),
+    "eps": ("jpcrp_cor:BasicEarningsLossPerShareSummaryOfBusinessResults", DURATION),
+    "operating_cf": (
+        "jppfs_cor:NetCashProvidedByUsedInOperatingActivities",
+        DURATION,
+    ),
+    "investing_cf": (
+        "jppfs_cor:NetCashProvidedByUsedInInvestmentActivities",
+        DURATION,
+    ),
+    "depreciation": ("jppfs_cor:DepreciationAndAmortizationOpeCF", DURATION),
+    "capex": ("jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF", DURATION),
+    "dividends_paid": ("jppfs_cor:CashDividendsPaidFinCF", DURATION),
+    "share_buybacks": ("jppfs_cor:PurchaseOfTreasuryStockFinCF", DURATION),
+    "shares_issued": (
+        "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+        INSTANT,
+    ),
+}
+IFRS_ITEMS = {
+    "cash_and_deposits": ("jpigp_cor:CashAndCashEquivalentsIFRS", INSTANT),
+    "securities": ("jpigp_cor:MarketableSecuritiesCAIFRS", INSTANT),
+    "current_portion_of_long_term_borrowings": (
+        "jpigp_cor:CurrentPortionOfLongTermBorrowingsCLIFRS",
+        INSTANT,
+    ),
+    "long_term_borrowings": ("jpigp_cor:BorrowingsNCLIFRS", INSTANT),
+    "trade_receivables": ("jpigp_cor:TradeReceivablesCAIFRS", INSTANT),
+    "finished_goods": ("jpigp_cor:MerchandiseAndFinishedGoodsCAIFRS", INSTANT),
+    "work_in_process": ("jpigp_cor:WorkInProcessCAIFRS", INSTANT),
+    "raw_materials": ("jpigp_cor:RawMaterialsCAIFRS", INSTANT),
+    "total_assets": ("jpigp_cor:AssetsIFRS", INSTANT),
+    "current_assets": ("jpigp_cor:CurrentAssetsIFRS", INSTANT),
+    "current_liabilities": ("jpigp_cor:TotalCurrentLiabilitiesIFRS", INSTANT),
+    "property_plant_equipment": ("jpigp_cor:PropertyPlantAndEquipmentIFRS", INSTANT),
+    "goodwill": ("jpigp_cor:GoodwillIFRS", INSTANT),
+    "intangible_assets": ("jpigp_cor:IntangibleAssetsIFRS", INSTANT),
+    "total_liabilities": ("jpigp_cor:LiabilitiesIFRS", INSTANT),
+    "net_assets": ("jpigp_cor:EquityIFRS", INSTANT),
+    "equity": ("jpigp_cor:EquityAttributableToOwnersOfParentIFRS", INSTANT),
+    "retained_earnings": ("jpigp_cor:RetainedEarningsIFRS", INSTANT),
+    "treasury_shares": ("jpigp_cor:TreasurySharesIFRS", INSTANT),
+    "net_sales": ("jpigp_cor:RevenueIFRS", DURATION),
+    "cost_of_sales": ("jpigp_cor:CostOfSalesIFRS", DURATION),
+    "gross_profit": ("jpigp_cor:GrossProfitIFRS", DURATION),
+    "sga_expenses": (
+        "jpigp_cor:SellingGeneralAndAdministrativeExpensesIFRS",
+        DURATION,
+    ),
+    "rd_expenses": (
+        (
+            "jpigp_cor:ResearchAndDevelopmentExpenditureRecognizedAsExpense"
+            "DuringPeriodIFRS"
+        ),
+        DURATION,
+    ),
+    "operating_income": ("jpigp_cor:OperatingProfitLossIFRS", DURATION),
+    "interest_expense": ("jpigp_cor:InterestExpensesIFRS", DURATION),
+    "income_before_tax": ("jpigp_cor:ProfitLossBeforeTaxIFRS", DURATION),
+    "net_income": ("jpigp_cor:ProfitLossAttributableToOwnersOfParentIFRS", DURATION),
+    "eps": ("jpigp_cor:BasicEarningsLossPerShareIFRS", DURATION),
+    "operating_cf": (
+        "jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS",
+        DURATION,
+    ),
+    "investing_cf": (
+        "jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS",
+        DURATION,
+    ),
+    "depreciation": ("jpigp_cor:DepreciationAndAmortizationOpeCFIFRS", DURATION),
+    "capex": ("jpigp_cor:PurchaseOfPropertyPlantAndEquipmentInvCFIFRS", DURATION),
+    "dividends_paid": ("jpigp_cor:DividendsPaidFinCFIFRS", DURATION),
+    "share_buybacks": (
+        "jpigp_cor:PaymentsForPurchaseOfTreasurySharesFinCFIFRS",
+        DURATION,
+    ),
+    "shares_issued": (
+        (
+            "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedShares"
+            "TotalNumberOfSharesEtc"
+        ),
+        INSTANT,
+    ),
+}
+
+
+def itemMap():
+    return items.load_item_map(ITEM_MAP_PATH)
+
+
+def extractYear(x_facts, x_which="current", **x_options):
+    p_filing = readFacts(*x_facts, **x_options)
+    return extract.extract_year(p_filing, itemMap(), x_which)
+
+
+def itemValue(x_rows, x_item):
+    """項目の1行の値。候補の要素名を優先順に探す。"""
+    p_values = {row.concept: row.value for row in x_rows.rows}
+    p_concepts = itemMap().concepts(x_item, x_rows.standard, x_rows.consolidated)
+    return next((p_values[c] for c in p_concepts if c in p_values), None)
+
+
+def partValues(x_rows, x_item):
+    """項目の足す行のうち、書類にある行の値。"""
+    p_values = {row.concept: row.value for row in x_rows.rows}
+    return [
+        next(p_values[c] for c in slot if c in p_values)
+        for slot in itemMap().parts(x_item, x_rows.standard)
+        if any(c in p_values for c in slot)
+    ]
+
+
+def rowOf(x_rows, x_section, x_concept):
+    p_found = [
+        row
+        for row in x_rows.rows
+        if row.section == x_section and row.concept == x_concept
+    ]
+    assert len(p_found) == 1
+    return p_found[0]
+
+
+def buildItemFacts(x_items):
+    """当期は 1000 番台、前期は 2000 番台の値。"""
+    p_facts = []
+    for number, (concept, contexts) in enumerate(x_items.values()):
+        for base, context in zip((1000, 2000), contexts, strict=True):
+            p_facts.append(builders.buildFact(concept, str(base + number), context))
+    return p_facts
+
+
+def test_defines_the_45_items():
+    p_kinds = {name: item.kind for name, item in items.ITEMS.items()}
+
+    assert len(items.ITEMS) == 45
+    assert [name for name, kind in p_kinds.items() if kind == "count"] == [
+        "shares_issued",
+        "treasury_share_count",
+    ]
+    assert [name for name, kind in p_kinds.items() if kind == "decimal"] == ["eps"]
+    assert [name for name, kind in p_kinds.items() if kind == "flag"] == [
+        "has_preferred_shares",
+        "has_subordinated_bonds",
+    ]
+    assert list(p_kinds.values()).count("yen") == 40
+    assert items.ITEMS["cash_and_deposits"].label == "現金及び預金"
+    assert items.ITEMS["has_subordinated_bonds"].label == "劣後債の有無"
+
+
+def test_rejects_an_unknown_item_name_in_the_map(tmp_path):
+    p_path = tmp_path / "item_map.toml"
+    p_path.write_text(
+        '[items.total_asset]\nconcepts."日本基準" = ["jppfs_cor:Assets"]\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="total_asset"):
+        items.load_item_map(p_path)
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_name", "x_items"),
+    [("Japan GAAP", "日本基準", JGAAP_ITEMS), ("IFRS", "IFRS", IFRS_ITEMS)],
+    ids=["jgaap", "ifrs"],
+)
+def test_002_AC_04_01_takes_current_and_prior_values(x_standard, x_name, x_items):
+    p_filing = readFacts(*buildItemFacts(x_items), x_standard=x_standard)
+
+    p_current = extract.extract_year(p_filing, itemMap(), "current")
+    p_prior = extract.extract_year(p_filing, itemMap(), "prior")
+
+    assert (p_current.period_start, p_current.period_end) == (
+        date(2025, 4, 1),
+        date(2026, 3, 31),
+    )
+    assert (p_prior.period_start, p_prior.period_end) == (
+        date(2024, 4, 1),
+        date(2025, 3, 31),
+    )
+    assert (p_current.standard, p_current.consolidated) == (x_name, True)
+    for number, item in enumerate(x_items):
+        assert itemValue(p_current, item) == 1000 + number, item
+        assert itemValue(p_prior, item) == 2000 + number, item
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_item", "x_concepts"),
+    [
+        (
+            "Japan GAAP",
+            "bonds",
+            ["jppfs_cor:CurrentPortionOfBonds", "jppfs_cor:BondsPayable"],
+        ),
+        (
+            "Japan GAAP",
+            "lease_obligations",
+            ["jppfs_cor:LeaseObligationsCL", "jppfs_cor:LeaseObligationsNCL"],
+        ),
+        (
+            "Japan GAAP",
+            "equity",
+            [
+                "jppfs_cor:ShareholdersEquity",
+                "jppfs_cor:ValuationAndTranslationAdjustments",
+            ],
+        ),
+        (
+            "Japan GAAP",
+            "trade_receivables",
+            ["jppfs_cor:NotesReceivableTrade", "jppfs_cor:AccountsReceivableTrade"],
+        ),
+        (
+            "IFRS",
+            "bonds",
+            ["jpigp_cor:BondsPayableCLIFRS", "jpigp_cor:BondsPayableNCLIFRS"],
+        ),
+        (
+            "IFRS",
+            "lease_obligations",
+            ["jpigp_cor:LeaseLiabilitiesCLIFRS", "jpigp_cor:LeaseLiabilitiesNCLIFRS"],
+        ),
+    ],
+)
+def test_002_AC_04_01_keeps_the_rows_to_be_added(x_standard, x_item, x_concepts):
+    p_facts = [
+        builders.buildFact(concept, str(number + 1))
+        for number, concept in enumerate(x_concepts)
+    ]
+
+    p_rows = extractYear(p_facts, x_standard=x_standard)
+
+    assert partValues(p_rows, x_item) == [1, 2]
+
+
+def test_002_AC_04_01_builds_rows_by_section_of_the_calculation():
+    p_company = f"{builders.COMPANY_PREFIX}:SpecialReserve"
+    p_sections = {
+        "rol_ConsolidatedBalanceSheet": {
+            "jppfs_cor:Assets": {"jppfs_cor:CurrentAssets": "1"},
+            "jppfs_cor:CurrentAssets": {
+                "jppfs_cor:CashAndDeposits": "1",
+                p_company: "-1",
+            },
+        },
+        # 単体の計算リンクは、連結の行に使わない。
+        "rol_BalanceSheet": {
+            "jppfs_cor:NoncurrentAssets": {"jppfs_cor:CashAndDeposits": "1"}
+        },
+    }
+    p_facts = [
+        builders.buildFact("jppfs_cor:Assets", "3000000"),
+        builders.buildFact("jppfs_cor:CurrentAssets", "3000000"),
+        builders.buildFact(
+            "jppfs_cor:CashAndDeposits", "4000000", x_name="現金及び預金"
+        ),
+        builders.buildFact(p_company, "1000000", x_decimals="-3"),
+        builders.buildFact("jppfs_cor:Goodwill", "5"),
+        # 項目の対応にも計算リンクにもない値は、行にしない。
+        builders.buildFact("jpcrp_cor:NumberOfEmployees", "10"),
+    ]
+
+    p_rows = extractYear(p_facts, x_sections=p_sections)
+
+    p_cash = rowOf(p_rows, "jppfs_cor:CurrentAssets", "jppfs_cor:CashAndDeposits")
+    assert (p_cash.is_total, p_cash.sign, p_cash.value) == (False, 1, 4000000)
+    assert (p_cash.row_name, p_cash.unit) == ("現金及び預金", 1000000)
+    assert (p_cash.written, p_cash.merged_items) == (None, ())
+    p_reserve = rowOf(p_rows, "jppfs_cor:CurrentAssets", p_company)
+    assert (p_reserve.sign, p_reserve.unit) == (-1, 1000)
+    p_total = rowOf(p_rows, "jppfs_cor:CurrentAssets", "jppfs_cor:CurrentAssets")
+    assert (p_total.is_total, p_total.sign) == (True, 1)
+    assert not rowOf(p_rows, "jppfs_cor:Assets", "jppfs_cor:CurrentAssets").is_total
+    assert not rowOf(p_rows, "-", "jppfs_cor:Goodwill").is_total
+    assert sorted((row.section, row.concept) for row in p_rows.rows) == [
+        ("-", "jppfs_cor:Goodwill"),
+        ("jppfs_cor:Assets", "jppfs_cor:Assets"),
+        ("jppfs_cor:Assets", "jppfs_cor:CurrentAssets"),
+        ("jppfs_cor:CurrentAssets", p_company),
+        ("jppfs_cor:CurrentAssets", "jppfs_cor:CashAndDeposits"),
+        ("jppfs_cor:CurrentAssets", "jppfs_cor:CurrentAssets"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_written", "x_expected"), [(None, "－"), ("該当なし", "該当なし")]
+)
+def test_keeps_what_is_written_when_the_value_is_not_a_number(x_written, x_expected):
+    p_facts = [
+        builders.buildFact("jppfs_cor:BondsPayable", x_written),
+        builders.buildFact("jppfs_cor:Assets", "1"),
+    ]
+
+    p_row = rowOf(extractYear(p_facts), "-", "jppfs_cor:BondsPayable")
+
+    assert (p_row.value, p_row.written) == (None, x_expected)
+
+
+def test_002_AC_04_05_takes_consolidated_values_and_the_owners_share():
+    p_single = "CurrentYearDuration_NonConsolidatedMember"
+    p_eps = "jpcrp_cor:BasicEarningsLossPerShareSummaryOfBusinessResults"
+    p_facts = [
+        builders.buildFact("jppfs_cor:NetSales", "900", p_single),
+        builders.buildFact("jppfs_cor:NetSales", "1500", "CurrentYearDuration"),
+        builders.buildFact("jppfs_cor:ProfitLoss", "120", "CurrentYearDuration"),
+        builders.buildFact(
+            "jppfs_cor:ProfitLossAttributableToOwnersOfParent",
+            "100",
+            "CurrentYearDuration",
+        ),
+        builders.buildFact("jppfs_cor:ProfitLoss", "70", p_single),
+        builders.buildFact(p_eps, "12.50", "CurrentYearDuration", x_decimals="2"),
+        builders.buildFact(p_eps, "7.00", p_single, x_decimals="2"),
+        builders.buildFact(
+            "jpcrp_cor:DilutedEarningsPerShareSummaryOfBusinessResults",
+            "12.00",
+            "CurrentYearDuration",
+            x_decimals="2",
+        ),
+        # 連結の書類で単体にしかない値は、入れない。
+        builders.buildFact(
+            "jppfs_cor:Goodwill", "5", "CurrentYearInstant_NonConsolidatedMember"
+        ),
+        # 会社単位の記載は、単体の区分でも使う。
+        builders.buildFact(
+            "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+            "8000",
+            "CurrentYearInstant_NonConsolidatedMember",
+        ),
+        # 株式の種類などの区分が付いた値は、使わない。
+        builders.buildFact(
+            "jppfs_cor:Assets", "1", "CurrentYearInstant_OrdinaryShareMember"
+        ),
+    ]
+
+    p_rows = extractYear(p_facts)
+
+    assert p_rows.consolidated is True
+    assert itemValue(p_rows, "net_sales") == 1500
+    assert itemValue(p_rows, "net_income") == 100
+    assert itemValue(p_rows, "eps") == Decimal("12.50")
+    assert itemValue(p_rows, "goodwill") is None
+    assert itemValue(p_rows, "shares_issued") == 8000
+    assert itemValue(p_rows, "total_assets") is None
+    assert "jpcrp_cor:DilutedEarningsPerShareSummaryOfBusinessResults" not in {
+        row.concept for row in p_rows.rows
+    }
+
+
+def test_002_AC_04_05_does_not_take_the_total_profit_of_a_consolidated_filing():
+    p_facts = [builders.buildFact("jppfs_cor:ProfitLoss", "120", "CurrentYearDuration")]
+
+    assert itemValue(extractYear(p_facts), "net_income") is None
+
+
+def test_002_AC_04_06_takes_single_values_and_records_that_they_are_single():
+    p_instant = "CurrentYearInstant_NonConsolidatedMember"
+    p_duration = "CurrentYearDuration_NonConsolidatedMember"
+    p_facts = [
+        builders.buildFact("jppfs_cor:Assets", "700", p_instant),
+        builders.buildFact("jppfs_cor:ProfitLoss", "70", p_duration),
+        builders.buildFact(
+            "jpcrp_cor:BasicEarningsLossPerShareSummaryOfBusinessResults",
+            "7.00",
+            p_duration,
+            x_decimals="2",
+        ),
+    ]
+    p_sections = {
+        "rol_BalanceSheet": {"jppfs_cor:Assets": {"jppfs_cor:CurrentAssets": "1"}}
+    }
+
+    p_rows = extractYear(p_facts, x_consolidated=False, x_sections=p_sections)
+
+    assert p_rows.consolidated is False
+    assert itemValue(p_rows, "total_assets") == 700
+    assert itemValue(p_rows, "net_income") == 70
+    assert itemValue(p_rows, "eps") == Decimal("7.00")
+    assert rowOf(p_rows, "jppfs_cor:Assets", "jppfs_cor:Assets").is_total
+
+
+@pytest.mark.parametrize(
+    "x_priorFacts",
+    [
+        [],
+        [builders.buildFact("jppfs_cor:Assets", None, "Prior1YearInstant")],
+        # 会社単位の記載だけでは、前期の財務があるとしない。
+        [
+            builders.buildFact(
+                "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+                "8000",
+                "Prior1YearInstant_NonConsolidatedMember",
+            )
+        ],
+    ],
+    ids=["nothing", "dash-only", "shares-only"],
+)
+def test_returns_none_when_the_year_has_no_value(x_priorFacts):
+    p_facts = [builders.buildFact("jppfs_cor:Assets", "1"), *x_priorFacts]
+
+    assert extractYear(p_facts, "prior") is None
+
+
+def test_returns_none_when_the_filing_has_no_prior_period():
+    p_filing = readFacts(builders.buildFact("jppfs_cor:Assets", "1"))
+    p_filing = replace(p_filing, prior=None)
+
+    assert extract.extract_year(p_filing, itemMap(), "prior") is None
