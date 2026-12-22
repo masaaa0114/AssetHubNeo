@@ -71,16 +71,12 @@ def checkDownload(x_response: Response) -> None:
     if not 200 <= x_response.status < 300:
         return
     p_mediaType = x_response.content_type.split(";")[0].strip().lower()
-    if p_mediaType == ZIP_CONTENT_TYPE:
-        if isZip(x_response.body):
-            return
-    else:
-        # エラーの本文は JSON。読めれば、そのステータスを理由にする。
-        try:
-            readPayload(x_response.body)
-        except FetchError as p_err:
-            if p_err.reason != BAD_FORMAT_REASON:
-                raise
+    if p_mediaType == ZIP_CONTENT_TYPE and isZip(x_response.body):
+        return
+    # エラーの本文は JSON。ステータスが読めれば、それを理由にする。
+    _, p_status = readStatus(x_response.body)
+    if p_status is not None:
+        raiseIfError(p_status)
     raise FetchError(NOT_ZIP_REASON)
 
 
@@ -92,26 +88,30 @@ def isZip(x_body: bytes) -> bool:
         return False
 
 
-def readPayload(x_body: bytes) -> dict:
-    """JSON の本文。エラーを示す本文と、読めない本文は FetchError にする。"""
+def readStatus(x_body: bytes) -> tuple[dict | None, str | None]:
+    """JSON の本文と、そのステータス。どちらの形でもなければ (None, None)。"""
     try:
         p_payload = json.loads(x_body)
         # 鍵の誤りと呼び出し過多は、metadata のない StatusCode の形で返る。
         if "StatusCode" in p_payload:
-            p_status = str(p_payload["StatusCode"])
-        else:
-            p_status = str(p_payload["metadata"]["status"])
+            return p_payload, str(p_payload["StatusCode"])
+        return p_payload, str(p_payload["metadata"]["status"])
     except (ValueError, KeyError, TypeError):
-        raise FetchError(BAD_FORMAT_REASON) from None
-    if p_status != "200":
-        # 本文の message は外部の文なので、理由には入れない。
-        p_reason = f"EDINET のエラー（{p_status}）"
-        raise FetchError(p_reason, rate_limited=p_status == "429")
-    return p_payload
+        return None, None
+
+
+def raiseIfError(x_status: str) -> None:
+    """本文の message は外部の文なので、理由には入れない。"""
+    if x_status != "200":
+        p_reason = f"EDINET のエラー（{x_status}）"
+        raise FetchError(p_reason, rate_limited=x_status == "429")
 
 
 def parseList(x_body: bytes) -> list[DocumentRow]:
-    p_payload = readPayload(x_body)
+    p_payload, p_status = readStatus(x_body)
+    if p_status is None:
+        raise FetchError(BAD_FORMAT_REASON)
+    raiseIfError(p_status)
     try:
         p_records = p_payload["results"]
         if not isinstance(p_records, list):
