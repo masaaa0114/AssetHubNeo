@@ -4,6 +4,7 @@
 """
 
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -108,24 +109,20 @@ class ItemMap:
 
     def allConcepts(self) -> set[str]:
         """対応表に出てくる要素名のすべて。"""
-        p_concepts = set()
-        for entry in self.entries.values():
-            p_concepts |= entryConcepts(entry)
-        return p_concepts
+        return unionConcepts(self.entries.values())
 
     def companyConcepts(self) -> set[str]:
         """会社単位の記載の要素名。"""
-        p_concepts = set()
-        for entry in self.entries.values():
-            if entry.company:
-                p_concepts |= entryConcepts(entry)
-        return p_concepts
+        return unionConcepts(entry for entry in self.entries.values() if entry.company)
 
 
-def entryConcepts(x_entry: ItemEntry) -> set[str]:
-    p_lists = [*x_entry.concepts.values(), *x_entry.single.values()]
-    for slots in x_entry.parts.values():
-        p_lists.extend(slots)
+def unionConcepts(x_entries: Iterable[ItemEntry]) -> set[str]:
+    """項目の表に書かれた要素名を、まとめて返す。"""
+    p_lists = []
+    for entry in x_entries:
+        p_lists.extend([*entry.concepts.values(), *entry.single.values()])
+        for slots in entry.parts.values():
+            p_lists.extend(slots)
     return {concept for concepts in p_lists for concept in concepts}
 
 
