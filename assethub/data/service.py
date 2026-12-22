@@ -246,6 +246,8 @@ def updateFinancials(
 ) -> list[result.Failure]:
     """1社の、まだ保存していない年度の財務を保存し、失敗を返す。
 
+    対象は新しい順に10年度まで。保存済み、読めるデータがない、失敗した年度も数え、
+    前期の値がない年度は数えない（002-SPEC-05、002-SPEC-21）。
     年度ごとに、書類をすべてそろえて訂正を重ね、1回だけ保存する。
     """
     p_readFailures = []
@@ -254,9 +256,14 @@ def updateFinancials(
     # 使う年度のどれかが失敗した書類は、取得済みにしない。
     p_failedIds = set()
     p_prepared = []
+    p_yearCount = 0
     for plan in documents.plan_years(x_conn, x_code, False, x_startedAt):
-        # 保存済みの年度は変えない。
-        if plan.saved:
+        if p_yearCount == documents.YEARS:
+            break
+        p_yearCount += 1
+        # 保存済みの年度は変えない。読めるデータがない書類はダウンロードしない
+        # （注意は find_notices が出す）。
+        if plan.saved or not plan.base.has_xbrl:
             continue
         p_docIds = [row.doc_id for row in (plan.base, *plan.corrections)]
         try:
@@ -267,9 +274,12 @@ def updateFinancials(
                 result.Failure(x_code, p_err.reason, p_err.side, plan.period_end)
             )
             continue
-        if p_rows is not None:
-            p_derived = derive.derive_items(p_rows, x_itemMap)
-            p_prepared.append(PreparedYear(plan, p_docIds, p_rows, p_derived))
+        if p_rows is None:
+            # 前期の値がない年度は作らず、次に古い決算期で補う。
+            p_yearCount -= 1
+            continue
+        p_derived = derive.derive_items(p_rows, x_itemMap)
+        p_prepared.append(PreparedYear(plan, p_docIds, p_rows, p_derived))
 
     p_saveFailures = savePreparedYears(
         x_deps, x_dayLog, x_conn, x_code, p_prepared, p_failedIds
@@ -333,7 +343,10 @@ def readYear(
     x_itemMap: items.ItemMap,
     x_filings: dict,
 ) -> extract.YearRows | None:
-    """1年度の書類をそろえ、訂正を重ねた行を返す。元の書類に値がなければ None。"""
+    """1年度の書類をそろえ、訂正を重ねた行を返す。
+
+    元の書類に前期の値がなければ None。当期の値がなければ、読み取りの失敗にする。
+    """
     p_documents = [x_plan.base, *x_plan.corrections]
     p_read = [
         readDocument(x_deps, x_client, x_rawFiles, document.doc_id, x_filings)
@@ -348,6 +361,11 @@ def readYear(
         )
     p_merged, *p_corrections = p_years
     if p_merged is None:
+        if x_plan.value_kind == documents.CURRENT_VALUE:
+            raise DocumentError(
+                f"書類を読み取れない: 当期の値がない（書類 ID {x_plan.base.doc_id}）",
+                "EDINET",
+            )
         return None
     for correction in p_corrections:
         if correction is not None:
