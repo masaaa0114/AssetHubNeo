@@ -1,17 +1,40 @@
 """XBRL の読み取り結果から、1年度の行を取り出す。
 
-002-SPEC-07、002-SPEC-21。連結か単体、当期か前期の値を選ぶ。項目の値は決めない。
+002-SPEC-07、002-SPEC-21、002-SPEC-33。連結か単体、当期か前期の値を選ぶ。
+項目の値は決めない。
 """
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
-from assethub.data.items import ItemMap
-from assethub.data.xbrl import Fact, Filing, Period
+from assethub.data.items import ItemMap, normalizeName
+from assethub.data.xbrl import Fact, Filing, Period, readTables
 
 # 区分のない行の section。
 NO_SECTION = "-"
+# 株式の明細と社債の明細の行の section。
+SHARE_SECTION = "株式の明細"
+BOND_SECTION = "社債の明細"
+# 以下の要素名は、EDINET タクソノミの要素一覧（ESE140114 の「9」）で確かめた。
+_SHARE_AXIS = "jpcrp_cor:ClassesOfSharesAxis"
+_SHARE_CLASS = "jpcrp_cor:ClassIssuedSharesTotalNumberOfSharesEtc"
+# 株式の明細（発行済株式の表）の、種類ごとの値。
+_SHARE_SCHEDULE = (
+    _SHARE_CLASS,
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
+)
+# 社債明細表。キーは連結かどうか。
+_BOND_SCHEDULES = {
+    True: "jpcrp_cor:AnnexedConsolidatedDetailedScheduleOfCorporateBondsTextBlock",
+    False: (
+        "jpcrp_cor:AnnexedDetailedScheduleOfCorporateBondsFinancialStatementsTextBlock"
+    ),
+}
+# 社債明細表の、銘柄ではない行（合計と注記）。空白を除いた形で比べる。
+_NOT_BOND_NAME = re.compile(r"[-―—–‐]*|[小合]?計(\(注.*)?|\(?注.*")
 # 値の書かれていない行の written。
 DASH = "－"
 _STANDARDS = {"Japan GAAP": "日本基準", "IFRS": "IFRS", "US GAAP": "米国基準"}
@@ -79,8 +102,75 @@ def extract_year(x_filing: Filing, x_itemMap: ItemMap, x_which: str) -> YearRows
             row
             for fact in p_facts.values()
             for row in buildRows(x_filing, fact, p_sections, x_itemMap)
-        ],
+        ]
+        # 株式の明細は提出日の時点の記載なので、当期の年度だけに使う。
+        + buildScheduleRows(
+            SHARE_SECTION, readShareNames(x_filing) if x_which == "current" else []
+        )
+        + buildScheduleRows(BOND_SECTION, readBondNames(x_filing, p_period)),
     )
+
+
+def readShareNames(x_filing: Filing) -> list[str]:
+    """株式の明細の種類の名前。名前の分からない種類があれば、読み取れないので空。"""
+    p_names = {}
+    for fact in x_filing.facts:
+        p_members = fact.context.members
+        if (
+            fact.concept not in _SHARE_SCHEDULE
+            or len(p_members) != 1
+            or p_members[0][0] != _SHARE_AXIS
+        ):
+            continue
+        p_names.setdefault(p_members, "")
+        if fact.concept == _SHARE_CLASS:
+            p_names[p_members] = fact.value
+    return list(p_names.values()) if all(p_names.values()) else []
+
+
+def readBondNames(x_filing: Filing, x_period: Period) -> list[str]:
+    """その年度の社債明細表の銘柄名。読み取れなければ空。"""
+    p_concept = _BOND_SCHEDULES[x_filing.consolidated]
+    return [
+        name
+        for fact in x_filing.facts
+        if fact.concept == p_concept
+        and fact.context.end == x_period.end
+        and fact.context.members in ((), _SINGLE)
+        for table in readTables(fact.value)
+        for name in readNameColumn(table)
+    ]
+
+
+def readNameColumn(x_table: list[dict[int, tuple[str, int]]]) -> list[str]:
+    """表の「銘柄」の列の、合計と注記を除いた文字。列がなければ空。"""
+    for i, row in enumerate(x_table):
+        for column, (text, height) in row.items():
+            if normalizeName(text) in ("銘柄", "銘柄名"):
+                return [
+                    name
+                    for line in x_table[i + height :]
+                    for name, _ in [line.get(column, ("", 1))]
+                    if not _NOT_BOND_NAME.fullmatch(normalizeName(name))
+                ]
+    return []
+
+
+def buildScheduleRows(x_section: str, x_names: list[str]) -> list[Row]:
+    """明細の行。名前だけを持ち、値は持たない。"""
+    return [
+        Row(
+            section=x_section,
+            concept=str(number),
+            is_total=False,
+            row_name=name,
+            value=None,
+            written=None,
+            sign=1,
+            unit=1,
+        )
+        for number, name in enumerate(x_names, start=1)
+    ]
 
 
 def selectSections(x_filing: Filing) -> dict[str, dict[str, int]]:

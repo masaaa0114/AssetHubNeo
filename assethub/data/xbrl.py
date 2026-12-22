@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from html.parser import HTMLParser
 from xml.etree import ElementTree
 
 PUBLIC_DOC = "XBRL/PublicDoc/"
@@ -160,6 +161,84 @@ def readRowNames(
         if p_rowName:
             p_rowNames[p_key] = p_rowName
     return p_rowNames
+
+
+class TableReader(HTMLParser):
+    """HTML の表を、行ごとの {列の番号: (文字, 結合する行数)} にする。
+
+    結合されたセルは、始まりの行の左端の列にだけ入る。
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.tables = []
+        # 読んでいる表（入れ子は後ろに積む）。
+        self.openTables = []
+
+    def handle_starttag(self, x_tag, x_attrs):
+        if x_tag == "table":
+            p_table = {"rows": [], "cell": None, "column": 0, "spans": {}}
+            self.openTables.append(p_table)
+            self.tables.append(p_table)
+            return
+        if not self.openTables:
+            return
+        p_table = self.openTables[-1]
+        if x_tag == "tr":
+            p_table["rows"].append({})
+            p_table["cell"] = None
+            p_table["column"] = 0
+            # 前の行の結合が、あと何行続くか。
+            p_table["spans"] = {
+                column: left - 1
+                for column, left in p_table["spans"].items()
+                if left > 1
+            }
+        elif x_tag in ("td", "th") and p_table["rows"]:
+            p_attributes = dict(x_attrs)
+            p_height = readSpan(p_attributes.get("rowspan"))
+            while p_table["column"] in p_table["spans"]:
+                p_table["column"] += 1
+            p_table["cell"] = [[], p_height]
+            p_table["rows"][-1][p_table["column"]] = p_table["cell"]
+            for i in range(readSpan(p_attributes.get("colspan"))):
+                p_table["spans"][p_table["column"]] = p_height
+                p_table["column"] += 1
+
+    def handle_endtag(self, x_tag):
+        if not self.openTables:
+            return
+        if x_tag == "table":
+            self.openTables.pop()
+        elif x_tag in ("td", "th", "tr"):
+            self.openTables[-1]["cell"] = None
+
+    def handle_data(self, x_data):
+        if self.openTables and self.openTables[-1]["cell"] is not None:
+            self.openTables[-1]["cell"][0].append(x_data.strip())
+
+
+def readSpan(x_text: str | None) -> int:
+    """rowspan と colspan。読めない値は1。"""
+    p_isNumber = x_text is not None and x_text.isascii() and x_text.isdigit()
+    return max(int(x_text), 1) if p_isNumber else 1
+
+
+def readTables(x_html: str) -> list[list[dict[int, tuple[str, int]]]]:
+    """テキストブロックの中の表。"""
+    p_reader = TableReader()
+    p_reader.feed(x_html)
+    p_reader.close()
+    return [
+        [
+            {
+                column: ("".join(pieces), height)
+                for column, (pieces, height) in row.items()
+            }
+            for row in table["rows"]
+        ]
+        for table in p_reader.tables
+    ]
 
 
 def parseXml(x_content: bytes) -> ElementTree.Element:
