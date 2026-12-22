@@ -31,11 +31,11 @@ class ItemResult:
 def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     """45項目の名前ごとの結果。並びは ITEMS の順。"""
     # 「－」の行は、記載がないものと同じ。
-    p_written = [row for row in x_rows.rows if row.written != DASH]
+    p_recorded = [row for row in x_rows.rows if row.written != DASH]
     p_results = {}
     for item, definition in ITEMS.items():
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)
-        p_row = findRow(p_written, item, p_concepts, x_itemMap)
+        p_row = findRow(p_recorded, item, p_concepts, x_itemMap)
         p_results[item] = buildResult(p_row, definition.kind)
     return p_results
 
