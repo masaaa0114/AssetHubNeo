@@ -1068,6 +1068,23 @@ def test_002_AC_22_04_marks_no_subordinated_bonds_when_the_balance_is_zero():
     assert p_result.doc_id == "S100AAAA"
 
 
+@pytest.mark.parametrize("x_section", [extract.SHARE_SECTION, extract.BOND_SECTION])
+def test_002_AC_22_01_does_not_take_an_item_from_a_schedule_line(x_section):
+    # 明細の名前が項目の言い換えと同じでも、値のない行は項目の行にしない。
+    p_results = deriveRows(*buildScheduleRows(x_section, "コマーシャル・ペーパー"))
+    assertMissing(p_results["commercial_papers"])
+
+
+def test_002_AC_22_01_confirms_zero_beside_a_bond_named_like_an_item():
+    p_results = deriveRows(
+        *buildCurrent(),
+        *buildNoncurrent(),
+        *buildScheduleRows(extract.BOND_SECTION, "コマーシャル・ペーパー"),
+    )
+    assertZero(p_results["commercial_papers"])
+    assert p_results["has_subordinated_bonds"].value == "なし"
+
+
 def test_002_SPEC_33_records_the_document_of_the_schedule():
     p_results = deriveRows(
         *buildScheduleRows(extract.SHARE_SECTION, "普通株式", doc_id="S100BBBB"),
