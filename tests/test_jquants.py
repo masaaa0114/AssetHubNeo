@@ -1,0 +1,221 @@
+"""J-Quants の一覧と株価の取得（呼び出し先、続きの頁、値の読み方、範囲外）。"""
+
+import json
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from builders import buildBar, buildCompany, buildPage
+
+from assethub.integrations import http
+
+# isort: off
+from assethub.integrations import jquants
+
+# isort: on
+
+KEY = "test-jquants-key"
+BASE_URL = "https://api.jquants.com/v2"
+INVALID_KEY_MESSAGE = "The incoming api key is invalid or expired."
+
+
+@pytest.fixture
+def client(fakeClock, fakeOpener):
+    return http.HttpClient(
+        "J-Quants",
+        2,
+        (5, 15, 45),
+        65,
+        30,
+        fakeOpener,
+        fakeClock.sleep,
+        fakeClock.monotonic,
+    )
+
+
+def calledUrls(x_opener):
+    return [request.full_url for request in x_opener.requests]
+
+
+def replyError(x_opener, x_status, x_body, x_times=4):
+    for _ in range(x_times):
+        x_opener.reply(x_status, x_body)
+
+
+def messageBody(x_message):
+    return json.dumps({"message": x_message}).encode()
+
+
+def test_002_SPEC_01_fetch_companies_reads_rows_and_raw_body(client, fakeOpener):
+    p_body = buildPage([buildCompany("99990", "架空工業", "機械")])
+    fakeOpener.reply(200, p_body)
+
+    p_rows, p_bodies = jquants.fetch_companies(client, KEY)
+
+    assert p_rows == [jquants.CompanyRow("9999", "架空工業", "機械")]
+    assert p_bodies == [p_body]
+    assert calledUrls(fakeOpener) == [f"{BASE_URL}/equities/master"]
+    assert fakeOpener.requests[0].get_header("X-api-key") == KEY
+
+
+def test_002_SPEC_01_only_codes_ending_in_zero_are_used(client, fakeOpener):
+    p_records = [buildCompany(code) for code in ("99990", "99995", "130A0", "9999")]
+    fakeOpener.reply(200, buildPage(p_records))
+
+    p_rows, _ = jquants.fetch_companies(client, KEY)
+
+    assert [row.code for row in p_rows] == ["9999", "130A"]
+
+
+def test_002_SPEC_01_companies_follow_pagination_key(client, fakeClock, fakeOpener):
+    p_first = buildPage([buildCompany("99990")], "next/+=")
+    p_second = buildPage([buildCompany("99980")])
+    fakeOpener.reply(200, p_first)
+    fakeOpener.reply(200, p_second)
+
+    p_rows, p_bodies = jquants.fetch_companies(client, KEY)
+
+    assert [row.code for row in p_rows] == ["9999", "9998"]
+    assert p_bodies == [p_first, p_second]
+    assert calledUrls(fakeOpener) == [
+        f"{BASE_URL}/equities/master",
+        f"{BASE_URL}/equities/master?pagination_key=next%2F%2B%3D",
+    ]
+    assert fakeClock.waits == [2]
+
+
+def test_002_SPEC_22_fetch_prices_without_period_follows_pages(client, fakeOpener):
+    p_first = buildPage([buildBar("99990", "2026-12-18")], "k2")
+    p_second = buildPage([buildBar("99990", "2026-12-21")])
+    fakeOpener.reply(200, p_first)
+    fakeOpener.reply(200, p_second)
+
+    p_rows, p_bodies = jquants.fetch_prices(client, KEY, "9999")
+
+    assert [row.trade_date for row in p_rows] == [
+        date(2026, 12, 18),
+        date(2026, 12, 21),
+    ]
+    assert p_bodies == [p_first, p_second]
+    assert calledUrls(fakeOpener) == [
+        f"{BASE_URL}/equities/bars/daily?code=9999",
+        f"{BASE_URL}/equities/bars/daily?code=9999&pagination_key=k2",
+    ]
+
+
+def test_002_SPEC_22_prices_are_decimal_without_float(client, fakeOpener):
+    p_body = (
+        b'{"data": [{"Date": "2026-12-21", "Code": "99990",'
+        b' "C": 1234.10, "AdjFactor": 0.1, "AdjC": 617}]}'
+    )
+    fakeOpener.reply(200, p_body)
+
+    p_rows, _ = jquants.fetch_prices(client, KEY, "9999")
+
+    p_row = p_rows[0]
+    assert p_row == jquants.PriceRow(
+        date(2026, 12, 21), Decimal("1234.10"), Decimal(617), Decimal("0.1")
+    )
+    assert [
+        type(value) for value in (p_row.close, p_row.adj_close, p_row.adj_factor)
+    ] == [Decimal, Decimal, Decimal]
+    assert str(p_row.close) == "1234.10"
+
+
+def test_002_SPEC_22_other_share_classes_are_not_mixed_in(client, fakeOpener):
+    p_records = [
+        buildBar("99990", "2026-12-21", 1000),
+        buildBar("99995", "2026-12-21", 2000),
+    ]
+    fakeOpener.reply(200, buildPage(p_records))
+
+    p_rows, _ = jquants.fetch_prices(client, KEY, "9999")
+
+    assert [row.close for row in p_rows] == [Decimal(1000)]
+
+
+def test_002_SPEC_23_empty_values_stay_none(client, fakeOpener):
+    p_records = [buildBar("99990", "2026-12-21", None, None, 1)]
+    fakeOpener.reply(200, buildPage(p_records))
+
+    p_rows, _ = jquants.fetch_prices(client, KEY, "9999")
+
+    assert p_rows == [jquants.PriceRow(date(2026, 12, 21), None, None, Decimal(1))]
+
+
+def test_002_SPEC_22_no_data_returns_empty_list(client, fakeOpener):
+    fakeOpener.reply(200, buildPage([]))
+
+    p_rows, p_bodies = jquants.fetch_prices(client, KEY, "9999")
+
+    assert p_rows == []
+    assert p_bodies == [buildPage([])]
+
+
+@pytest.mark.parametrize(
+    "x_body",
+    [
+        b"<html>error</html>",
+        b"[]",
+        b'{"message": "no data key"}',
+        b'{"data": {}}',
+        b'{"data": [{"Code": "99990"}]}',
+        buildPage([buildBar("99990", "2026-12-21", "1000")]),
+        buildPage([buildBar("99990", "2026-12-21", float("nan"))]),
+        buildPage([buildBar("99990", "not a date")]),
+    ],
+)
+def test_002_SPEC_22_unexpected_body_is_retried_and_fails(client, fakeOpener, x_body):
+    replyError(fakeOpener, 200, x_body)
+
+    with pytest.raises(http.FetchError) as p_caught:
+        jquants.fetch_prices(client, KEY, "9999")
+
+    assert p_caught.value.reason == "応答の形が想定と違います"
+    assert len(fakeOpener.requests) == 4
+
+
+def test_002_SPEC_22_retry_success_returns_only_good_body(client, fakeOpener):
+    p_good = buildPage([buildBar("99990", "2026-12-21")])
+    fakeOpener.reply(200, b"broken")
+    fakeOpener.reply(200, p_good)
+
+    p_rows, p_bodies = jquants.fetch_prices(client, KEY, "9999")
+
+    assert len(p_rows) == 1
+    assert p_bodies == [p_good]
+
+
+@pytest.mark.parametrize("x_target", ["companies", "prices"])
+def test_002_AC_16_02_out_of_plan_becomes_the_reason(client, fakeOpener, x_target):
+    """002-SPEC-29: 再試行の後、理由「プランの範囲外」にする。"""
+    replyError(fakeOpener, 403, messageBody("架空の文言: 契約の対象外"))
+
+    with pytest.raises(http.FetchError) as p_caught:
+        if x_target == "companies":
+            jquants.fetch_companies(client, KEY)
+        else:
+            jquants.fetch_prices(client, KEY, "9999")
+
+    assert p_caught.value.reason == "プランの範囲外（HTTP 403）"
+    assert len(fakeOpener.requests) == 4
+
+
+@pytest.mark.parametrize(
+    ("x_status", "x_body"),
+    [
+        (403, messageBody(INVALID_KEY_MESSAGE)),
+        (403, b"<html>Forbidden</html>"),
+        (403, b"{}"),
+        (500, messageBody("架空の文言")),
+    ],
+)
+def test_002_AC_16_02_other_errors_are_not_out_of_plan(
+    client, fakeOpener, x_status, x_body
+):
+    replyError(fakeOpener, x_status, x_body)
+
+    with pytest.raises(http.FetchError) as p_caught:
+        jquants.fetch_companies(client, KEY)
+
+    assert p_caught.value.reason == f"HTTP {x_status}"
