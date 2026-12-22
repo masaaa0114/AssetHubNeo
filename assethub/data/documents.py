@@ -169,36 +169,37 @@ def plan_years(
     )
     p_priors = priorReports(p_reports)
     p_saved = loadSavedYears(x_conn, x_code)
+    p_fetchedIds = {docId for docId, (_, fetched) in p_documents.items() if fetched}
     p_plans = []
     for periodEnd in sorted({*p_reports, *p_priors, *p_saved}, reverse=True):
-        p_isSaved = periodEnd in p_saved
-        if p_isSaved and not x_refetch:
-            # 出どころは変えない。10年の範囲を過ぎた書類にも、訂正はつながる。
+        if periodEnd in p_saved and not x_refetch:
             p_valueKind, p_docId = p_saved[periodEnd]
             p_base = p_documents[p_docId][0]
             p_corrections = [
                 row
                 for row in correctionsOf(p_base, p_usable)
-                if not p_documents[row.doc_id][1]
+                if row.doc_id not in p_fetchedIds
             ]
+            # 10年の範囲を過ぎた年度は、新しい訂正があるときだけ。
             if p_base.submitted_at.date() < p_first and not p_corrections:
                 continue
         else:
+            # 当年の値で保存した年度は、前期の値に置き換えない。
+            p_keepsCurrent = p_saved.get(periodEnd, (None,))[0] == CURRENT_VALUE
             if periodEnd in p_reports:
                 p_valueKind, p_base = CURRENT_VALUE, p_reports[periodEnd]
-            elif periodEnd in p_priors:
-                # 当年の値で保存した年度は、前期の値に置き換えない。
-                if p_isSaved and p_saved[periodEnd][0] == CURRENT_VALUE:
-                    continue
+            elif periodEnd in p_priors and not p_keepsCurrent:
                 p_valueKind, p_base = PRIOR_VALUE, p_priors[periodEnd]
             else:
                 continue
             # 取得済みなのに保存がない年度は、取り直しのときだけ読み直す。
-            if not x_refetch and p_documents[p_base.doc_id][1]:
+            if not x_refetch and p_base.doc_id in p_fetchedIds:
                 continue
             p_corrections = correctionsOf(p_base, p_usable)
         p_plans.append(
-            YearPlan(periodEnd, p_valueKind, p_base, p_corrections, p_isSaved)
+            YearPlan(
+                periodEnd, p_valueKind, p_base, p_corrections, periodEnd in p_saved
+            )
         )
     return p_plans
 
@@ -295,6 +296,9 @@ def correctionsOf(
     x_base: edinet.DocumentRow, x_rows: list[edinet.DocumentRow]
 ) -> list[edinet.DocumentRow]:
     """x_base を元の書類にする、読めるデータのある訂正。提出の古い順。"""
+    # 元の書類が取り下げられたら、その訂正も使わない。
+    if x_base.withdrawn:
+        return []
     p_corrections = [
         row
         for row in x_rows
@@ -302,8 +306,7 @@ def correctionsOf(
         and row.parent_doc_id == x_base.doc_id
         and row.has_xbrl
     ]
-    # 元の書類が取り下げられたら、その訂正も使わない。
-    return [] if x_base.withdrawn else sorted(p_corrections, key=submittedOrder)
+    return sorted(p_corrections, key=submittedOrder)
 
 
 def loadSavedYears(
