@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from functools import partial
 from urllib.parse import urlencode
 
 from assethub.integrations.http import FetchError, HttpClient, Response
@@ -44,12 +45,9 @@ def fetch_prices(
     x_client: HttpClient, x_key: str, x_code: str
 ) -> tuple[list[PriceRow], list[bytes]]:
     """1社の日次の株価と、生の応答。期間は指定しない。"""
-
-    def parseRow(x_record: dict) -> PriceRow | None:
-        return parsePrice(x_record, x_code)
-
     p_params = {"code": x_code}
-    return fetchAll(x_client, x_key, "/equities/bars/daily", p_params, parseRow)
+    p_parse = partial(parsePrice, x_code=x_code)
+    return fetchAll(x_client, x_key, "/equities/bars/daily", p_params, p_parse)
 
 
 def fetchAll[T](
