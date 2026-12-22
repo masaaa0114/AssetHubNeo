@@ -27,7 +27,7 @@ class Settings:
             (EDINET_KEY_NAME, self.edinet_api_key),
             (JQUANTS_KEY_NAME, self.jquants_api_key),
         )
-        return [p_name for p_name, p_value in p_keys if p_value is None]
+        return [name for name, value in p_keys if value is None]
 
 
 def load_settings(x_envFile: Path, x_configFile: Path, x_dataDir: Path) -> Settings:
