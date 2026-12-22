@@ -1,0 +1,168 @@
+"""保存データ（SQLite の1ファイル）の接続、表の作成、取引。"""
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+# 数値は浮動小数点数を通さないように、文字列（TEXT）で持つ。印と符号だけ INTEGER。
+SCHEMA = (
+    """
+    CREATE TABLE company (
+        code TEXT NOT NULL PRIMARY KEY,
+        name TEXT,
+        sector33 TEXT,
+        source TEXT,
+        fetched_at TEXT
+    )
+    """,
+    """
+    CREATE TABLE edinet_document (
+        doc_id TEXT NOT NULL PRIMARY KEY,
+        edinet_code TEXT,
+        sec_code TEXT,
+        doc_type TEXT,
+        parent_doc_id TEXT,
+        period_start TEXT,
+        period_end TEXT,
+        submitted_at TEXT,
+        has_xbrl INTEGER,
+        withdrawn INTEGER,
+        available INTEGER,
+        fetched_at TEXT
+    )
+    """,
+    "CREATE INDEX edinet_document_edinet_code ON edinet_document (edinet_code)",
+    "CREATE INDEX edinet_document_sec_code ON edinet_document (sec_code)",
+    """
+    CREATE TABLE edinet_scan (
+        file_date TEXT NOT NULL PRIMARY KEY,
+        scanned_at TEXT
+    )
+    """,
+    """
+    CREATE TABLE fin_year (
+        code TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        period_start TEXT,
+        standard TEXT,
+        consolidated INTEGER,
+        value_kind TEXT,
+        doc_id TEXT,
+        submitted_at TEXT,
+        source TEXT,
+        fetched_at TEXT,
+        PRIMARY KEY (code, period_end)
+    )
+    """,
+    """
+    CREATE TABLE fin_value (
+        code TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        item TEXT NOT NULL,
+        value TEXT,
+        status TEXT,
+        reason TEXT,
+        unit TEXT,
+        row_name TEXT,
+        doc_id TEXT,
+        source TEXT,
+        fetched_at TEXT,
+        PRIMARY KEY (code, period_end, item)
+    )
+    """,
+    """
+    CREATE TABLE fin_row (
+        code TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        section TEXT NOT NULL,
+        concept TEXT NOT NULL,
+        is_total INTEGER,
+        row_name TEXT,
+        value TEXT,
+        written TEXT,
+        sign INTEGER,
+        unit TEXT,
+        merged_items TEXT,
+        doc_id TEXT,
+        source TEXT,
+        fetched_at TEXT,
+        PRIMARY KEY (code, period_end, section, concept)
+    )
+    """,
+    """
+    CREATE TABLE fin_basis (
+        code TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        item TEXT NOT NULL,
+        part TEXT NOT NULL,
+        section TEXT NOT NULL,
+        concept TEXT NOT NULL,
+        kind TEXT,
+        PRIMARY KEY (code, period_end, item, part, section, concept)
+    )
+    """,
+    """
+    CREATE TABLE price (
+        code TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        close TEXT,
+        adj_close TEXT,
+        adj_factor TEXT,
+        close_status TEXT,
+        close_reason TEXT,
+        adj_close_status TEXT,
+        adj_close_reason TEXT,
+        adj_factor_status TEXT,
+        adj_factor_reason TEXT,
+        source TEXT,
+        fetched_at TEXT,
+        PRIMARY KEY (code, trade_date)
+    )
+    """,
+    """
+    CREATE TABLE change_log (
+        id INTEGER PRIMARY KEY,
+        changed_at TEXT,
+        code TEXT,
+        item TEXT,
+        target TEXT,
+        origin TEXT,
+        old_value TEXT,
+        new_value TEXT
+    )
+    """,
+)
+
+
+def connect(x_path: Path) -> sqlite3.Connection:
+    """保存データを開く。表がなければ作る。"""
+    x_path.parent.mkdir(parents=True, exist_ok=True)
+    # 取引の開始と終了は transaction だけが行う（sqlite3 に任せない）。
+    p_conn = sqlite3.connect(x_path, isolation_level=None)
+    if p_conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        createTables(p_conn)
+    return p_conn
+
+
+def createTables(x_conn: sqlite3.Connection) -> None:
+    with transaction(x_conn):
+        for statement in SCHEMA:
+            x_conn.execute(statement)
+        x_conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+@contextmanager
+def transaction(x_conn: sqlite3.Connection) -> Iterator[None]:
+    """`with` の中の保存を、全部保存するか何も保存しないかにする。"""
+    x_conn.execute("BEGIN")
+    try:
+        yield
+        x_conn.execute("COMMIT")
+    except BaseException:
+        # 中断（Ctrl+C）でも戻す。SQLite が先に戻した場合は何もしない。
+        if x_conn.in_transaction:
+            x_conn.execute("ROLLBACK")
+        raise
