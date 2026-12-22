@@ -387,3 +387,241 @@ def test_002_SPEC_20_scanned_at_is_when_the_call_started(
 
     assert readScans(conn, TODAY)[0] == ("2026-12-22", "2026-12-23T23:59:59+09:00")
     assert TODAY in documents.days_to_scan(conn, fakeClock.now())
+
+
+# ここから年度の計画（plan_years）。
+
+CODE = "9999"
+CURRENT = "当年の値"
+PRIOR = "後の書類の前期の値"
+
+
+@pytest.fixture
+def index(conn, client, fakeClock, fakeOpener):
+    """書類一覧の行を、差分の取得を通して索引に入れる。"""
+
+    def addRecords(*x_records):
+        markPastAsFinished(conn, TODAY)
+        replyDays(fakeOpener, list(x_records))
+        scan(conn, client, fakeClock)
+
+    return addRecords
+
+
+def buildReport(x_docId, x_year, **x_overrides):
+    """x_year 年3月期の有価証券報告書。同じ年の6月に提出。"""
+    p_fields = {
+        "periodStart": f"{x_year - 1}-04-01",
+        "periodEnd": f"{x_year}-03-31",
+        "submitDateTime": f"{x_year}-06-25 15:00",
+    }
+    p_fields.update(x_overrides)
+    return buildDocument(x_docId, **p_fields)
+
+
+def buildCorrection(x_docId, x_parentDocId, x_submitted, **x_overrides):
+    return buildDocument(
+        x_docId,
+        docTypeCode="130",
+        parentDocID=x_parentDocId,
+        submitDateTime=x_submitted,
+        **x_overrides,
+    )
+
+
+def markSaved(x_conn, x_periodEnd, x_docId, x_valueKind=CURRENT):
+    x_conn.execute(
+        "INSERT INTO fin_year (code, period_end, value_kind, doc_id)"
+        " VALUES (?, ?, ?, ?)",
+        (CODE, x_periodEnd, x_valueKind, x_docId),
+    )
+
+
+def markFetched(x_conn, *x_docIds):
+    for docId in x_docIds:
+        x_conn.execute(
+            "UPDATE edinet_document SET fetched_at = '2026-12-01T10:00:00+09:00'"
+            " WHERE doc_id = ?",
+            (docId,),
+        )
+
+
+def planYears(x_conn, x_isRefetch=False):
+    p_plans = documents.plan_years(x_conn, CODE, x_isRefetch, jst(2026, 12, 22, 10, 0))
+    return [
+        (
+            plan.period_end.isoformat(),
+            plan.value_kind,
+            plan.base.doc_id,
+            [correction.doc_id for correction in plan.corrections],
+            plan.saved,
+        )
+        for plan in p_plans
+    ]
+
+
+def test_002_AC_04_02_two_reports_make_three_years(conn, index):
+    index(buildReport("S2025", 2025), buildReport("S2026", 2026))
+
+    assert planYears(conn) == [
+        ("2026-03-31", CURRENT, "S2026", [], False),
+        ("2025-03-31", CURRENT, "S2025", [], False),
+        ("2024-03-31", PRIOR, "S2025", [], False),
+    ]
+
+
+def test_002_AC_20_01_year_not_listed_uses_the_next_report(conn, index):
+    index(buildReport("S2024", 2024), buildReport("S2026", 2026))
+
+    assert planYears(conn) == [
+        ("2026-03-31", CURRENT, "S2026", [], False),
+        ("2025-03-31", PRIOR, "S2026", [], False),
+        ("2024-03-31", CURRENT, "S2024", [], False),
+        ("2023-03-31", PRIOR, "S2024", [], False),
+    ]
+
+
+def test_002_SPEC_06_no_report_of_the_company_makes_no_year(conn, index):
+    index(
+        buildReport("SOTHER", 2026, secCode="11110", edinetCode="E11111"),
+        buildCorrection("SCORR", "SNONE", "2026-07-01 10:00"),
+    )
+
+    assert planYears(conn) == []
+
+
+def test_002_SPEC_05_company_is_found_by_the_newest_edinet_code(conn, index):
+    index(
+        # 同じ証券コードを前に使っていた別の提出者。
+        buildReport("SFORMER", 2022, edinetCode="E00001"),
+        # 上場前の書類は証券コードが空。
+        buildReport("SUNLISTED", 2025, secCode=None),
+        buildReport("S2026", 2026),
+    )
+
+    assert [plan[2] for plan in planYears(conn)] == ["S2026", "SUNLISTED", "SUNLISTED"]
+
+
+def test_002_SPEC_05_newest_report_is_used_for_the_same_period(conn, index):
+    index(
+        buildReport("SFIRST", 2026),
+        buildReport("SSECOND", 2026, submitDateTime="2026-08-01 10:00"),
+    )
+
+    assert [plan[2] for plan in planYears(conn)] == ["SSECOND", "SSECOND"]
+
+
+def test_002_SPEC_20_corrections_are_in_submitted_order(conn, index):
+    index(
+        buildReport("S2026", 2026),
+        buildCorrection("SLATE", "S2026", "2026-09-01 10:00"),
+        buildCorrection("SSAMEB", "S2026", "2026-07-01 10:00"),
+        buildCorrection("SSAMEA", "S2026", "2026-07-01 10:00"),
+        buildCorrection("SNOXBRL", "S2026", "2026-07-02 10:00", xbrlFlag="0"),
+        buildCorrection("SHIDDEN", "S2026", "2026-07-03 10:00", disclosureStatus="2"),
+        buildCorrection("SGONE", "S2026", "2026-07-04 10:00"),
+        buildCorrection("SOTHER", "SNONE", "2026-07-05 10:00"),
+        buildWithdrawalNotice("SWDR", "SGONE"),
+    )
+    p_ids = ["SSAMEA", "SSAMEB", "SLATE"]
+
+    assert planYears(conn) == [
+        ("2026-03-31", CURRENT, "S2026", p_ids, False),
+        ("2025-03-31", PRIOR, "S2026", p_ids, False),
+    ]
+
+
+def test_002_SPEC_21_year_without_xbrl_is_not_filled_by_prior_values(conn, index):
+    index(buildReport("S2025", 2025, xbrlFlag="0"), buildReport("S2026", 2026))
+
+    p_plans = documents.plan_years(conn, CODE, False, jst(2026, 12, 22, 10, 0))
+
+    # 読めない年度も10年度に数えるので残す。その書類の前期の年度は作らない。
+    assert [(plan.base.doc_id, plan.base.has_xbrl) for plan in p_plans] == [
+        ("S2026", True),
+        ("S2025", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "x_records",
+    [
+        [buildReport("SOLD", 2025), buildWithdrawalNotice("SWDR", "SOLD")],
+        [buildReport("SOLD", 2025, disclosureStatus="2")],
+        # 提出日が10年の範囲より前。
+        [buildReport("SOLD", 2025, submitDateTime="2016-12-22 15:00")],
+    ],
+)
+def test_002_SPEC_21_unusable_report_counts_as_not_listed(conn, index, x_records):
+    index(buildReport("S2026", 2026), *x_records)
+
+    assert planYears(conn) == [
+        ("2026-03-31", CURRENT, "S2026", [], False),
+        ("2025-03-31", PRIOR, "S2026", [], False),
+    ]
+
+
+def test_002_SPEC_20_saved_year_keeps_its_source(conn, index):
+    index(
+        buildReport("SFIRST", 2026),
+        buildReport("SSECOND", 2026, submitDateTime="2026-08-01 10:00"),
+        buildCorrection("SDONE", "SFIRST", "2026-07-01 10:00"),
+        buildCorrection("SNEW", "SFIRST", "2026-09-01 10:00"),
+    )
+    markSaved(conn, "2026-03-31", "SFIRST")
+    markSaved(conn, "2025-03-31", "SFIRST", PRIOR)
+    markFetched(conn, "SFIRST", "SDONE")
+
+    # 保存済みの年度は、未取得の訂正だけを重ねる。
+    assert planYears(conn) == [
+        ("2026-03-31", CURRENT, "SFIRST", ["SNEW"], True),
+        ("2025-03-31", PRIOR, "SFIRST", ["SNEW"], True),
+    ]
+    # 取り直しは選び直し、訂正も全部重ね直す。
+    assert planYears(conn, True) == [
+        ("2026-03-31", CURRENT, "SSECOND", [], True),
+        ("2025-03-31", PRIOR, "SSECOND", [], True),
+    ]
+
+
+def test_002_SPEC_20_fetched_but_not_saved_year_is_left_out(conn, index):
+    index(buildReport("S2026", 2026))
+    markSaved(conn, "2026-03-31", "S2026")
+    # 前期の値がなかった年度は保存されず、書類は取得済みになる。
+    markFetched(conn, "S2026")
+
+    assert planYears(conn) == [("2026-03-31", CURRENT, "S2026", [], True)]
+    assert planYears(conn, True) == [
+        ("2026-03-31", CURRENT, "S2026", [], True),
+        ("2025-03-31", PRIOR, "S2026", [], False),
+    ]
+
+
+def test_002_SPEC_20_saved_year_past_the_range_needs_a_new_correction(conn, index):
+    index(
+        buildReport("SOLD", 2016),
+        buildReport("S2017", 2017),
+    )
+    markSaved(conn, "2016-03-31", "SOLD")
+    markFetched(conn, "SOLD")
+
+    assert [plan[0] for plan in planYears(conn)] == ["2017-03-31"]
+
+    index(buildCorrection("SCORR", "SOLD", "2026-12-22 09:00"))
+
+    assert planYears(conn)[1:] == [("2016-03-31", CURRENT, "SOLD", ["SCORR"], True)]
+    # 取り直しでは、翌年度の書類の前期の値に置き換えない。
+    assert [plan[0] for plan in planYears(conn, True)] == ["2017-03-31"]
+
+
+def test_002_SPEC_05_saved_year_of_a_withdrawn_report_is_not_replaced(conn, index):
+    index(
+        buildReport("S2025", 2025),
+        buildReport("S2026", 2026),
+        buildCorrection("SCORR", "S2025", "2025-07-01 10:00"),
+    )
+    markSaved(conn, "2025-03-31", "S2025")
+    index(buildWithdrawalNotice("SWDR", "S2025"))
+
+    assert planYears(conn)[1:] == [("2025-03-31", CURRENT, "S2025", [], True)]
+    assert [plan[0] for plan in planYears(conn, True)] == ["2026-03-31"]
