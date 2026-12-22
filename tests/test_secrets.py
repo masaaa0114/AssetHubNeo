@@ -2,19 +2,33 @@
 
 import socket
 import subprocess
-from datetime import timedelta
+from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
+from urllib.error import URLError
 from urllib.parse import quote, quote_plus
 
 import pytest
+from builders import buildCompany
 from conftest import ExternalConnectionBlocked
 
 from assethub import clock, config, masking
 
 # isort: off
-from test_cli_fetch import FAKE_KEY, buildDeps
+from test_cli_fetch import (
+    FAKE_KEY,
+    buildDeps,
+    buildJapanZip,
+    buildReport,
+    markScanned,
+    replyCompany,
+    replyDocumentLists,
+    replyList,
+    saveCompanies,
+)
 from assethub import __main__ as entry
-from assethub.data import cli
+from assethub.data import cli, service
+from assethub.integrations import jquants
 
 # isort: on
 
@@ -241,3 +255,87 @@ def test_002_SPEC_25_fake_clock_advances_without_waiting(fakeClock):
     assert fakeClock.now() - p_start == timedelta(seconds=65)
     assert fakeClock.monotonic() == 65
     assert fakeClock.waits == [65]
+
+
+# ここから命令の通し（002-T-34）。EDINET の鍵は URL に、J-Quants の鍵はヘッダーに載る。
+URL_EDINET_KEY = "fake edinet/+|key=0003"
+BOTH_KEYS = (URL_EDINET_KEY, FAKE_KEY)
+
+
+def buildBothKeyDeps(x_clock, x_opener, x_dataDir):
+    markScanned(x_dataDir, x_clock, date(2026, 12, 20))
+    p_deps = buildDeps(x_clock, x_opener, x_dataDir)
+    p_settings = replace(p_deps.settings, edinet_api_key=URL_EDINET_KEY)
+    return replace(p_deps, settings=p_settings)
+
+
+def assertNoKeys(x_dataDir, x_captured):
+    """結果ファイル、ログ、画面に、鍵がそのままでも URL 用の形でも出ない。"""
+    p_paths = [*x_dataDir.glob("results/*.md"), *x_dataDir.glob("logs/*.log")]
+    assert p_paths
+    p_texts = [path.read_text(encoding="utf-8") for path in p_paths]
+    p_texts += [x_captured.out, x_captured.err]
+    for key in BOTH_KEYS:
+        for form in (key, quote(key), quote(key, safe=""), quote_plus(key)):
+            assert not [text for text in p_texts if form in text]
+
+
+def test_002_AC_14_01_successful_fetch_shows_no_keys(
+    fakeClock, fakeOpener, dataDir, capsys
+):
+    p_deps = buildBothKeyDeps(fakeClock, fakeOpener, dataDir)
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyCompany(fakeOpener, "1301", buildJapanZip())
+
+    p_code = cli.main(["fetch", "1301"], p_deps)
+
+    assert p_code == 0
+    # 鍵は実際に使われている。
+    p_urls = [request.full_url for request in fakeOpener.requests]
+    assert any(quote_plus(URL_EDINET_KEY) in url for url in p_urls)
+    assertNoKeys(dataDir, capsys.readouterr())
+
+
+def failWithUrl(x_opener):
+    """URL と両方の鍵を含む文の通信エラーを、再試行の分まで登録する。"""
+    p_url = f"https://example.invalid/?Subscription-Key={quote_plus(URL_EDINET_KEY)}"
+    for _ in range(4):
+        x_opener.fail(URLError(OSError(f"{p_url} {URL_EDINET_KEY} {FAKE_KEY}")))
+
+
+@pytest.mark.parametrize("x_failsList", [True, False])
+def test_002_AC_14_02_failed_calls_show_no_keys(
+    fakeClock, fakeOpener, dataDir, capsys, x_failsList
+):
+    p_deps = buildBothKeyDeps(fakeClock, fakeOpener, dataDir)
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    # 一覧、書類一覧か書類、株価の順にすべて失敗する。
+    failWithUrl(fakeOpener)
+    if not x_failsList:
+        replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    failWithUrl(fakeOpener)
+    failWithUrl(fakeOpener)
+
+    p_run = service.run_fetch(p_deps, ["1301"], False)
+
+    assert {failure.side for failure in p_run.failures} == {"EDINET", "J-Quants"}
+    p_reasons = " ".join(failure.reason for failure in p_run.failures)
+    assert "fake" not in p_reasons
+    assertNoKeys(dataDir, capsys.readouterr())
+
+
+def test_002_AC_14_02_unexpected_error_of_an_edinet_call_shows_no_keys(
+    fakeClock, fakeOpener, dataDir, capsys
+):
+    p_deps = buildBothKeyDeps(fakeClock, fakeOpener, dataDir)
+    replyList(fakeOpener, buildCompany("13010"))
+    p_url = f"https://example.invalid/?Subscription-Key={quote_plus(URL_EDINET_KEY)}"
+    fakeOpener.fail(RuntimeError(f"壊れた {p_url} {URL_EDINET_KEY} {FAKE_KEY}"))
+
+    p_code = cli.main(["fetch", "1301"], p_deps)
+
+    assert p_code == 1
+    p_captured = capsys.readouterr()
+    assert "予想外のエラー: RuntimeError" in p_captured.err
+    assertNoKeys(dataDir, p_captured)

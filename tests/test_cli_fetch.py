@@ -19,6 +19,7 @@ from builders import (
     buildPage,
     buildXbrlZip,
 )
+from conftest import FakeResponse
 
 from assethub import config, db
 from assethub.clock import JST
@@ -56,6 +57,49 @@ def buildDeps(x_clock, x_opener, x_dataDir, x_jquantsKey=FAKE_KEY):
 @pytest.fixture
 def deps(fakeClock, fakeOpener, dataDir):
     return buildDeps(fakeClock, fakeOpener, dataDir)
+
+
+class NoNewDocumentsOpener:
+    """EDINET の書類一覧には0件で答え、ほかの呼び出しは x_opener に渡す。"""
+
+    def __init__(self, x_opener):
+        self.opener = x_opener
+
+    def open(self, x_request, timeout=None):
+        if x_request.full_url.startswith(f"{edinet.BASE_URL}/documents.json"):
+            return FakeResponse(200, buildDocumentList([]), "application/json")
+        return self.opener.open(x_request, timeout=timeout)
+
+
+@pytest.fixture
+def priceDeps(fakeClock, fakeOpener, dataDir):
+    """株価を確かめる命令の部品。
+
+    1301 と 8035 の有価証券報告書は取得済みで、EDINET の呼び出しは記録しない。
+    """
+    markScanned(dataDir, fakeClock, date(2026, 12, 20))
+    seedReports(
+        dataDir,
+        fakeClock,
+        buildDocumentRow("SEED1301", "1301", date(2026, 3, 31)),
+        buildDocumentRow("SEED8035", "8035", date(2026, 3, 31)),
+    )
+    p_deps = buildDeps(fakeClock, NoNewDocumentsOpener(fakeOpener), dataDir)
+    # J-Quants の間隔を確かめるテストのために、EDINET の呼び出しでは時計を進めない。
+    p_settings = replace(p_deps.settings, edinet_api_key=EDINET_KEY, edinet_interval=0)
+    return replace(p_deps, settings=p_settings)
+
+
+def seedReports(x_dataDir, x_clock, *x_reports):
+    """前の実行で索引に入り、取得済みになった書類を作る。"""
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    documents.saveDay(p_conn, date(2026, 12, 20), list(x_reports), x_clock.now())
+    with db.transaction(p_conn):
+        p_conn.executemany(
+            "UPDATE edinet_document SET fetched_at = ? WHERE doc_id = ?",
+            [(x_clock.now().isoformat(), report.doc_id) for report in x_reports],
+        )
+    p_conn.close()
 
 
 def saveCompanies(x_dataDir, x_clock, x_companies):
@@ -399,14 +443,14 @@ def loadPrices(x_dataDir, x_code):
 
 
 def test_002_AC_01_03_fetch_updates_the_list_first(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
     fakeClock.advance(60)
     replyList(fakeOpener, buildCompany("13010", "架空水産", "食料品"))
     replyPrices(fakeOpener, "1301", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301"], False)
+    p_run = service.run_fetch(priceDeps, ["1301"], False)
 
     assert loadCompanies(dataDir)["1301"].sector33 == "食料品"
     assert [request.full_url for request in fakeOpener.requests] == [
@@ -420,12 +464,12 @@ def test_002_AC_01_03_fetch_updates_the_list_first(
 
 
 def test_002_AC_02_02_unknown_code_fails_and_the_other_company_is_saved(
-    deps, fakeClock, fakeOpener, dataDir, capsys
+    priceDeps, fakeClock, fakeOpener, dataDir, capsys
 ):
     replyList(fakeOpener, buildCompany("13010"))
     replyPrices(fakeOpener, "1301", "2026-12-21")
 
-    p_code = entry.main(["data", "fetch", "9999", "1301"], deps)
+    p_code = entry.main(["data", "fetch", "9999", "1301"], priceDeps)
 
     assert p_code == 1
     assert [price.trade_date for price in loadPrices(dataDir, "1301")] == [
@@ -443,12 +487,12 @@ def test_002_AC_02_02_unknown_code_fails_and_the_other_company_is_saved(
 
 
 def test_002_AC_02_03_fetch_one_company_shows_its_result(
-    deps, fakeClock, fakeOpener, dataDir, capsys
+    priceDeps, fakeClock, fakeOpener, dataDir, capsys
 ):
     replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
     replyPrices(fakeOpener, "1301", "2026-12-18", "2026-12-21")
 
-    p_code = entry.main(["data", "fetch", "1301"], deps)
+    p_code = entry.main(["data", "fetch", "1301"], priceDeps)
 
     assert p_code == 0
     p_sections = readResult(dataDir)
@@ -467,19 +511,21 @@ def test_002_AC_02_03_fetch_one_company_shows_its_result(
     assert readLog(dataDir, fakeClock) == [
         ("情報", "data fetch", "始め"),
         ("情報", "企業の一覧", "成功 2社"),
+        ("情報", "書類一覧", "成功 2日 0件"),
+        ("情報", "1301", "財務 成功 書類0件 0年度"),
         ("情報", "1301", "株価 成功 2日"),
         ("情報", "data fetch", "終わり: 成功1件、失敗0件"),
     ]
 
 
 def test_002_SPEC_03_companies_are_fetched_in_order_and_only_once(
-    deps, fakeOpener, dataDir, capsys
+    priceDeps, fakeOpener, dataDir, capsys
 ):
     replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
     replyPrices(fakeOpener, "8035", "2026-12-21")
     replyPrices(fakeOpener, "1301", "2026-12-21")
 
-    p_code = cli.main(["fetch", "8035", "1301", "8035"], deps)
+    p_code = cli.main(["fetch", "8035", "1301", "8035"], priceDeps)
 
     assert p_code == 0
     assert [request.full_url for request in fakeOpener.requests[1:]] == [
@@ -496,11 +542,11 @@ def test_002_SPEC_03_companies_are_fetched_in_order_and_only_once(
 
 
 def test_002_AC_10_01_second_fetch_gets_prices_again(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     replyList(fakeOpener, buildCompany("13010"))
     replyPrices(fakeOpener, "1301", "2026-12-21")
-    service.run_fetch(deps, ["1301"], False)
+    service.run_fetch(priceDeps, ["1301"], False)
     fakeClock.advance(24 * 60 * 60)
     replyList(fakeOpener, buildCompany("13010"))
     p_bars = [
@@ -509,7 +555,7 @@ def test_002_AC_10_01_second_fetch_gets_prices_again(
     ]
     fakeOpener.reply(200, buildPage(p_bars))
 
-    p_run = service.run_fetch(deps, ["1301"], False)
+    p_run = service.run_fetch(priceDeps, ["1301"], False)
 
     assert fakeOpener.requests[-1].full_url == f"{PRICES_URL}?code=1301"
     p_latest = loadPrices(dataDir, "1301")[-1]
@@ -743,13 +789,13 @@ def test_002_AC_24_01_no_saved_list_and_list_error_fails_all_companies(
 
 
 def test_002_AC_24_02_saved_list_is_used_when_list_fetch_fails(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
     replyFourTimes(fakeOpener)
     replyPrices(fakeOpener, "1301", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301"], False)
+    p_run = service.run_fetch(priceDeps, ["1301"], False)
 
     assert fakeOpener.requests[-1].full_url == f"{PRICES_URL}?code=1301"
     assert [price.trade_date for price in loadPrices(dataDir, "1301")] == [
@@ -762,20 +808,20 @@ def test_002_AC_24_02_saved_list_is_used_when_list_fetch_fails(
 
 
 def test_002_SPEC_01_company_only_in_the_saved_list_is_fetched(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
     replyList(fakeOpener, buildCompany("80350"))
     replyPrices(fakeOpener, "1301", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301"], False)
+    p_run = service.run_fetch(priceDeps, ["1301"], False)
 
     assert p_run.failures == []
     assert len(loadPrices(dataDir, "1301")) == 1
 
 
 def test_002_AC_10_02_price_error_keeps_saved_prices_and_shows_latest_date(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     savePrices(dataDir, fakeClock, "1301", date(2026, 12, 18))
     p_saved = loadPrices(dataDir, "1301")
@@ -783,7 +829,7 @@ def test_002_AC_10_02_price_error_keeps_saved_prices_and_shows_latest_date(
     replyList(fakeOpener, buildCompany("13010"))
     replyFourTimes(fakeOpener)
 
-    p_run = service.run_fetch(deps, ["1301"], False)
+    p_run = service.run_fetch(priceDeps, ["1301"], False)
 
     p_reason = "J-Quants の取得に失敗: HTTP 500"
     assert loadPrices(dataDir, "1301") == p_saved
@@ -795,13 +841,13 @@ def test_002_AC_10_02_price_error_keeps_saved_prices_and_shows_latest_date(
 
 
 def test_002_AC_13_02_price_fetch_stops_after_four_calls_and_next_company_runs(
-    deps, fakeOpener, dataDir
+    priceDeps, fakeOpener, dataDir
 ):
     replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
     replyFourTimes(fakeOpener)
     replyPrices(fakeOpener, "8035", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+    p_run = service.run_fetch(priceDeps, ["1301", "8035"], False)
 
     assert [request.full_url for request in fakeOpener.requests[1:]] == [
         *[f"{PRICES_URL}?code=1301"] * 4,
@@ -819,14 +865,14 @@ def test_002_AC_13_02_price_fetch_stops_after_four_calls_and_next_company_runs(
 
 
 def test_002_AC_16_02_out_of_plan_is_reported_and_processing_continues(
-    deps, fakeOpener, dataDir
+    priceDeps, fakeOpener, dataDir
 ):
     replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
     p_body = b'{"message": "This API is not available on your subscription."}'
     replyFourTimes(fakeOpener, 403, p_body)
     replyPrices(fakeOpener, "8035", "2026-12-21")
 
-    service.run_fetch(deps, ["1301", "8035"], False)
+    service.run_fetch(priceDeps, ["1301", "8035"], False)
 
     p_sections = readResult(dataDir)
     assert p_sections["失敗"][2:] == [
@@ -836,7 +882,7 @@ def test_002_AC_16_02_out_of_plan_is_reported_and_processing_continues(
 
 
 def test_002_SPEC_26_price_save_error_fails_only_that_company(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     savePrices(dataDir, fakeClock, "1301", date(2026, 12, 18))
     p_saved = loadPrices(dataDir, "1301")
@@ -850,7 +896,7 @@ def test_002_SPEC_26_price_save_error_fails_only_that_company(
     replyPrices(fakeOpener, "1301", "2026-12-21")
     replyPrices(fakeOpener, "8035", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+    p_run = service.run_fetch(priceDeps, ["1301", "8035"], False)
 
     assert loadPrices(dataDir, "1301") == p_saved
     assert len(loadPrices(dataDir, "8035")) == 1
@@ -864,7 +910,7 @@ def test_002_SPEC_26_price_save_error_fails_only_that_company(
 
 
 def test_002_SPEC_04_raw_file_error_fails_only_that_company(
-    deps, fakeOpener, dataDir, monkeypatch
+    priceDeps, fakeOpener, dataDir, monkeypatch
 ):
     p_save = RawFiles.saveResponse
 
@@ -878,7 +924,7 @@ def test_002_SPEC_04_raw_file_error_fails_only_that_company(
     replyPrices(fakeOpener, "1301", "2026-12-21")
     replyPrices(fakeOpener, "8035", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+    p_run = service.run_fetch(priceDeps, ["1301", "8035"], False)
 
     assert p_run.failures == [
         result.Failure("1301", "保存に失敗: PermissionError", "保存")
@@ -888,10 +934,11 @@ def test_002_SPEC_04_raw_file_error_fails_only_that_company(
 
 
 def test_002_AC_14_03_fetch_without_jquants_key_calls_nothing(
-    fakeClock, fakeOpener, dataDir, capsys
+    priceDeps, fakeClock, fakeOpener, dataDir, capsys
 ):
     saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
-    p_deps = buildDeps(fakeClock, fakeOpener, dataDir, x_jquantsKey=None)
+    p_settings = replace(priceDeps.settings, jquants_api_key=None)
+    p_deps = replace(priceDeps, settings=p_settings)
 
     p_code = cli.main(["fetch", "1301", "9999"], p_deps)
 
@@ -967,7 +1014,7 @@ def buildFinYear(x_clock, x_periodEnd, x_items):
 
 
 def test_002_AC_02_01_result_file_shows_success_and_saved_years_of_two_companies(
-    deps, fakeClock, fakeOpener, dataDir
+    priceDeps, fakeClock, fakeOpener, dataDir
 ):
     for periodEnd in (date(2025, 3, 31), date(2026, 3, 31)):
         saveYear(dataDir, fakeClock, "1301", periodEnd, {})
@@ -978,11 +1025,19 @@ def test_002_AC_02_01_result_file_shows_success_and_saved_years_of_two_companies
         date(2026, 3, 31),
         {"operating_income": derive.notWritten()},
     )
+    # 保存済みの年度の出どころは、本物と同じく書類の索引にある。
+    seedReports(
+        dataDir,
+        fakeClock,
+        buildDocumentRow("S13012025", "1301", date(2025, 3, 31)),
+        buildDocumentRow("S13012026", "1301", date(2026, 3, 31)),
+        buildDocumentRow("S80352026", "8035", date(2026, 3, 31)),
+    )
     replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
     replyPrices(fakeOpener, "1301", "2026-12-21")
     replyPrices(fakeOpener, "8035", "2026-12-21")
 
-    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+    p_run = service.run_fetch(priceDeps, ["1301", "8035"], False)
 
     p_sections = readSections(p_run.resultPath)
     assert p_sections["企業ごと"][2:] == [
@@ -1099,16 +1154,17 @@ def test_002_SPEC_17_four_notices_are_shown_with_period_and_document(
 
 
 def test_002_SPEC_05_notice_of_a_report_without_xbrl_does_not_fail_the_company(
-    deps, fakeClock, fakeOpener, dataDir, capsys
+    finDeps, fakeClock, fakeOpener, dataDir, capsys
 ):
     p_report = buildDocumentRow("S100AAAA", "1301", date(2026, 3, 31), False)
     p_conn = db.connect(dataDir / "assethub.db")
     documents.saveDay(p_conn, date(2026, 12, 21), [p_report], fakeClock.now())
     p_conn.close()
     replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
     replyPrices(fakeOpener, "1301", "2026-12-21")
 
-    p_code = cli.main(["fetch", "1301"], deps)
+    p_code = cli.main(["fetch", "1301"], finDeps)
 
     assert p_code == 0
     assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗0件"
@@ -1728,3 +1784,227 @@ def test_002_AC_20_02_download_error_does_not_fall_back_to_the_prior_value(
         result.Failure("1301", p_reason, "EDINET", date(2025, 3, 31)) in p_run.failures
     )
     assert f"| 1301 | EDINET | 2025-03-31 | {p_reason} |" in readResult(dataDir)["失敗"]
+
+
+# ここから失敗の扱いと片方の失敗（002-T-34）。
+NO_REPORT_REASON = "有価証券報告書がない"
+MISSING_EDINET_REASON = "足りない設定：ASSETHUB_EDINET_API_KEY"
+
+
+def test_002_AC_23_01_company_without_any_report_fails_and_the_other_is_saved(
+    finDeps, fakeClock, fakeOpener, dataDir, capsys
+):
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyDocumentLists(fakeOpener, buildReport("S100IFRS", "8035"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    replyCompany(fakeOpener, "8035", buildIfrsZip())
+
+    p_code = cli.main(["fetch", "1301", "8035"], finDeps)
+
+    assert p_code == 1
+    assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗1件"
+    p_sections = readResult(dataDir)
+    assert p_sections["失敗"][2:] == [f"| 1301 | EDINET | - | {NO_REPORT_REASON} |"]
+    assert p_sections["企業ごと"][2:] == [
+        "| 1301 | 失敗 | 保存なし | 2026-12-21 | - |",
+        "| 8035 | 成功 | 2026-03-31 2025-03-31 | 2026-12-21 | - |",
+    ]
+    assert loadYears(dataDir, "1301") == []
+    p_log = readLog(dataDir, fakeClock)
+    assert ("エラー", "1301", NO_REPORT_REASON) in p_log
+    assert not [line for line in p_log if line[1] == "1301" and "財務" in line[2]]
+
+
+def test_002_AC_23_02_company_with_one_report_does_not_fail(
+    finDeps, fakeOpener, dataDir
+):
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025)
+
+
+def test_002_SPEC_06_company_with_only_a_withdrawn_report_has_no_report(
+    finDeps, fakeOpener, dataDir
+):
+    p_withdrawal = buildDocument(
+        "S100WDRW",
+        ordinanceCode=None,
+        docTypeCode=None,
+        withdrawalStatus="1",
+        parentDocID="S1002026",
+    )
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildYearReport(2026), p_withdrawal)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == [result.Failure("1301", NO_REPORT_REASON, "EDINET")]
+    assert documentUrls(fakeOpener) == []
+
+
+def test_002_SPEC_06_saved_company_whose_report_is_withdrawn_does_not_fail(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    saveYear(dataDir, fakeClock, "1301", CURRENT_END, {})
+    p_report = buildDocumentRow("S13012026", "1301", CURRENT_END)
+    seedReports(dataDir, fakeClock, p_report)
+    p_conn = db.connect(dataDir / "assethub.db")
+    with db.transaction(p_conn):
+        documents.markWithdrawn(p_conn, p_report.doc_id)
+    p_conn.close()
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+
+
+def test_002_AC_03_02_document_error_of_the_second_company_keeps_the_others(
+    finDeps, fakeOpener, dataDir
+):
+    p_codes = ["1301", "8035", "9433"]
+    replyList(fakeOpener, *[buildCompany(f"{code}0") for code in p_codes])
+    replyDocumentLists(
+        fakeOpener, *[buildReport(f"S100{code}", code) for code in p_codes]
+    )
+    replyCompany(fakeOpener, "1301", buildJapanZip())
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+    replyCompany(fakeOpener, "9433", buildJapanZip())
+
+    service.run_fetch(finDeps, p_codes, False)
+
+    assert [len(loadYears(dataDir, code)) for code in p_codes] == [2, 0, 2]
+    p_reason = "EDINET の取得に失敗: HTTP 500（書類 ID S1008035）"
+    assert readResult(dataDir)["失敗"][2:] == [
+        f"| 8035 | EDINET | 2026-03-31 | {p_reason} |",
+        f"| 8035 | EDINET | 2025-03-31 | {p_reason} |",
+    ]
+
+
+def test_002_AC_15_02_edinet_error_saves_prices_and_shows_the_reason(
+    finDeps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    service.run_fetch(finDeps, ["1301"], False)
+
+    assert len(loadPrices(dataDir, "1301")) == 1
+    assert readResult(dataDir)["失敗"][2:] == [
+        "| 1301 | EDINET | - | EDINET の取得に失敗: HTTP 500 |"
+    ]
+
+
+def test_002_AC_15_03_price_error_keeps_the_saved_financials(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyZip(fakeOpener, buildJapanZip())
+    replyFourTimes(fakeOpener)
+
+    service.run_fetch(finDeps, ["1301"], False)
+
+    assert len(loadYears(dataDir, "1301")) == 2
+    assert readResult(dataDir)["失敗"][2:] == [
+        "| 1301 | J-Quants | - | J-Quants の取得に失敗: HTTP 500 |"
+    ]
+
+
+def test_002_SPEC_28_fetch_without_edinet_key_saves_prices_and_shows_the_setting(
+    deps, fakeClock, fakeOpener, dataDir, capsys
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_code = cli.main(["fetch", "1301", "9999"], deps)
+
+    assert p_code == 1
+    assert [request.full_url for request in fakeOpener.requests] == [
+        MASTER_URL,
+        f"{PRICES_URL}?code=1301",
+    ]
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        MISSING_EDINET_REASON,
+        "成功0件、失敗2件",
+    ]
+    assert len(loadPrices(dataDir, "1301")) == 1
+    p_sections = readResult(dataDir)
+    assert p_sections["足りない設定"][2:] == ["| ASSETHUB_EDINET_API_KEY |"]
+    assert p_sections["失敗"][2:] == [
+        f"| 1301 | EDINET | - | {MISSING_EDINET_REASON} |",
+        "| 9999 | - | - | 一覧にない |",
+    ]
+    assert ("エラー", "1301", MISSING_EDINET_REASON) in readLog(dataDir, fakeClock)
+
+
+def test_002_SPEC_05_document_list_is_not_read_when_no_code_is_listed(
+    finDeps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+
+    p_run = service.run_fetch(finDeps, ["9999", "8888"], False)
+
+    assert [request.full_url for request in fakeOpener.requests] == [MASTER_URL]
+    assert p_run.failures == [
+        result.Failure("9999", "一覧にない"),
+        result.Failure("8888", "一覧にない"),
+    ]
+
+
+def test_002_AC_05_02_fetch_reports_a_value_without_document_id_and_continues(
+    finDeps, fakeClock, fakeOpener, dataDir, monkeypatch
+):
+    p_derive = derive.derive_items
+
+    def dropDocumentId(x_rows, x_itemMap):
+        p_items = p_derive(x_rows, x_itemMap)
+        if x_rows.period_end == CURRENT_END:
+            p_items["net_sales"] = replace(p_items["net_sales"], doc_id=None)
+        return p_items
+
+    monkeypatch.setattr(derive, "derive_items", dropDocumentId)
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    p_reason = "書類 ID がない: 売上高"
+    assert p_run.failures == [result.Failure("1301", p_reason, "保存", CURRENT_END)]
+    assert savedPeriods(dataDir) == marchEnds(2025)
+    assert loadFetchedIds(dataDir) == []
+    assert len(loadPrices(dataDir, "1301")) == 1
+    assert readResult(dataDir)["失敗"][2:] == [
+        f"| 1301 | 保存 | 2026-03-31 | {p_reason} |"
+    ]
+    assert ("エラー", "1301", f"決算期 2026-03-31 {p_reason}") in readLog(
+        dataDir, fakeClock
+    )
+
+
+def test_002_SPEC_05_four_notices_are_logged_as_warnings(
+    finDeps, fakeClock, fakeOpener, dataDir, monkeypatch
+):
+    p_notices = [
+        documents.Notice(documents.NO_XBRL_REPORT, CURRENT_END, "S100AAAA"),
+        documents.Notice(documents.NO_XBRL_CORRECTION, CURRENT_END, "S100BBBB"),
+        documents.Notice(documents.WITHDRAWN_SOURCE, CURRENT_END, "S100CCCC"),
+        documents.Notice(documents.UNKNOWN_PARENT, None, "S100DDDD"),
+    ]
+    monkeypatch.setattr(documents, "find_notices", lambda x_conn, x_code: p_notices)
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert [line for line in readLog(dataDir, fakeClock) if line[0] == "注意"] == [
+        ("注意", "1301", result.noticeText(notice)) for notice in p_notices
+    ]
