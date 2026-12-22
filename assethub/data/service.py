@@ -1,6 +1,7 @@
 """命令の全体の流れ（取得、保存、結果ファイル、ログ）。"""
 
 import sqlite3
+import traceback
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -20,6 +21,7 @@ MISSING_JQUANTS_KEY_REASON = f"足りない設定：{config.JQUANTS_KEY_NAME}"
 MISSING_EDINET_KEY_REASON = f"足りない設定：{config.EDINET_KEY_NAME}"
 NO_REPORT_REASON = "有価証券報告書がない"
 ITEM_MAP_PATH = Path(__file__).with_name("item_map.toml")
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -306,17 +308,24 @@ def updateFinancials(
         p_docIds = [row.doc_id for row in (plan.base, *plan.corrections)]
         try:
             p_rows = readYear(x_deps, x_client, x_rawFiles, plan, x_itemMap, p_filings)
+            if p_rows is None:
+                # 前期の値がない年度は作らず、次に古い決算期で補う。
+                p_yearCount -= 1
+                continue
+            p_derived = derive.derive_items(p_rows, x_itemMap)
         except DocumentError as p_err:
             p_failedIds.update(p_docIds)
             p_readFailures.append(
                 result.Failure(x_code, p_err.reason, p_err.side, plan.period_end)
             )
             continue
-        if p_rows is None:
-            # 前期の値がない年度は作らず、次に古い決算期で補う。
-            p_yearCount -= 1
+        except Exception as p_err:  # noqa: BLE001 その年度だけの失敗（002-SPEC-04）
+            p_failedIds.update(p_docIds)
+            p_reason = unexpectedReason(p_err, p_docIds)
+            p_readFailures.append(
+                result.Failure(x_code, p_reason, "EDINET", plan.period_end)
+            )
             continue
-        p_derived = derive.derive_items(p_rows, x_itemMap)
         p_prepared.append(PreparedYear(plan, p_docIds, p_rows, p_derived))
 
     p_saveFailures = savePreparedYears(
@@ -369,6 +378,13 @@ def savePreparedYears(
         except store.MissingDocumentId as p_err:
             p_failedIds.update(year.docIds)
             p_failures.append(result.missingIdFailure(p_err, year.plan.period_end))
+            continue
+        except Exception as p_err:  # noqa: BLE001 その年度だけの失敗（002-SPEC-04）
+            p_failedIds.update(year.docIds)
+            p_reason = unexpectedReason(p_err, year.docIds)
+            p_failures.append(
+                result.Failure(x_code, p_reason, "保存", year.plan.period_end)
+            )
             continue
         p_savedCount += 1
         p_savedIds.update(year.docIds)
@@ -447,10 +463,36 @@ def readDocument(
             x_filings[x_docId] = DocumentError(
                 f"保存に失敗: {type(p_err).__name__}（書類 ID {x_docId}）", "保存"
             )
+        except Exception as p_err:  # noqa: BLE001 使う年度だけの失敗（002-SPEC-04）
+            x_filings[x_docId] = DocumentError(
+                unexpectedReason(p_err, [x_docId]), "EDINET"
+            )
     p_read = x_filings[x_docId]
     if isinstance(p_read, DocumentError):
         raise p_read
     return p_read
+
+
+def unexpectedReason(x_error: Exception, x_docIds: Sequence[str]) -> str:
+    """想定外の例外の理由。種類名、書類 ID、起きた場所（ファイル名と行番号）。
+
+    例外の文は、鍵や書類の中身が入りうるので出さない。
+    """
+    p_frames = traceback.extract_tb(x_error.__traceback__)
+    # 捕まえた場所がこのファイルなので、自分のコードの行は必ず1つ以上ある。
+    p_own = [
+        frame
+        for frame in p_frames
+        if Path(frame.filename).resolve().is_relative_to(PACKAGE_DIR)
+    ][-1]
+    p_path = Path(p_own.filename).resolve().relative_to(PACKAGE_DIR.parent)
+    p_place = f"{p_path.as_posix()}:{p_own.lineno}"
+    # 例外が部品の中で起きたときは、その場所も出す。
+    p_last = p_frames[-1]
+    if (p_last.filename, p_last.lineno) != (p_own.filename, p_own.lineno):
+        p_place += f"、発生元 {Path(p_last.filename).name}:{p_last.lineno}"
+    p_ids = "、".join(x_docIds)
+    return f"予想外のエラー: {type(x_error).__name__}（書類 ID {p_ids}、{p_place}）"
 
 
 def addOrigin(
