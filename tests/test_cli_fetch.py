@@ -13,11 +13,15 @@ from pathlib import Path
 import pytest
 from builders import (
     buildBar,
+    buildBondSchedule,
     buildCompany,
     buildDocument,
     buildDocumentList,
     buildFact,
     buildPage,
+    buildScheduleTable,
+    buildShareClass,
+    buildWithdrawalNotice,
     buildXbrlZip,
 )
 from conftest import FakeResponse
@@ -2272,3 +2276,486 @@ def test_002_AC_12_01_after_91_days_raw_file_is_deleted_and_values_remain(
         ("S1002026", [10**9]),
         ("S1002026", [9 * 10**8]),
     ]
+
+
+# ここから訂正の通し（002-T-36、002-SPEC-17、002-SPEC-19）。
+def buildCorrection(x_docId, x_submitted="2026-08-25 15:00", **x_overrides):
+    """S1002026 の訂正報告書。"""
+    p_record = buildReport(x_docId, "1301", x_parentId="S1002026")
+    p_record.update(submitDateTime=x_submitted, **x_overrides)
+    return p_record
+
+
+def buildCorrectionFacts(x_current=None, x_prior=None):
+    """訂正に書かれた値 {要素名: 百万円}。当期の列と前期の列。"""
+    p_facts = []
+    for column, values in (("CurrentYear", x_current), ("Prior1Year", x_prior)):
+        for name, value in (values or {}).items():
+            p_period = "Instant" if name == "Assets" else "Duration"
+            p_context = f"{column}{p_period}"
+            p_facts.append(buildFact(f"jppfs_cor:{name}", value * 1_000_000, p_context))
+    return p_facts
+
+
+def buildCorrectionZip(x_current=None, x_prior=None):
+    return buildXbrlZip(buildCorrectionFacts(x_current, x_prior))
+
+
+def runFirst(x_deps, x_clock, x_opener, x_reports, x_zips):
+    """1回目の実行。後の呼び出しだけを確かめられるようにする。"""
+    replyReports(x_opener, x_reports, x_zips)
+    p_run = service.run_fetch(x_deps, ["1301"], False)
+    x_clock.advance(60)
+    x_opener.requests.clear()
+    return p_run
+
+
+def runAgain(x_deps, x_opener, x_newDocuments=(), x_zips=()):
+    """もう一度の実行。前日の一覧に x_newDocuments が出る。"""
+    replyRerun(x_opener, [x_newDocuments, []], x_zips)
+    return service.run_fetch(x_deps, ["1301"], False)
+
+
+def savedValues(x_dataDir, *x_names):
+    """決算期の年ごとの値。"""
+    return {
+        year.rows.period_end.year: valuesOf(year, *x_names)
+        for year in loadYears(x_dataDir, "1301")
+    }
+
+
+def loadChanges(x_dataDir):
+    """項目の履歴の (項目, 決算期, 書類 ID, 前の値, 後の値)。行の履歴は除く。"""
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_rows = p_conn.execute(
+        "SELECT item, target, origin, old_value, new_value FROM change_log"
+        " WHERE item NOT LIKE '行:%' ORDER BY target DESC, item"
+    ).fetchall()
+    p_conn.close()
+    return p_rows
+
+
+def countChanges(x_dataDir):
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_count = p_conn.execute("SELECT COUNT(*) FROM change_log").fetchone()[0]
+    p_conn.close()
+    return p_count
+
+
+def test_002_AC_09_03_correction_replaces_the_saved_sales_and_leaves_history(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+    p_before = fakeClock.now()
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip({"NetSales": 2500})],
+    )
+
+    assert p_run.failures == []
+    # 元の書類は取り直さない。
+    assert documentUrls(fakeOpener) == ["S100COR1"]
+    assert savedValues(dataDir, "net_sales", "total_assets") == {
+        2026: [25 * 10**8, 10**9],
+        2025: [18 * 10**8, 9 * 10**8],
+    }
+    p_current = loadYears(dataDir, "1301")[0]
+    assert p_current.items["net_sales"].doc_id == "S100COR1"
+    assert p_current.doc_id == "S1002026"
+    assert loadChanges(dataDir) == [
+        ("net_sales", "2026-03-31", "S100COR1", "2000000000", "2500000000")
+    ]
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_times = [row[0] for row in p_conn.execute("SELECT changed_at FROM change_log")]
+    p_conn.close()
+    assert p_times
+    for time in p_times:
+        assert p_before <= datetime.fromisoformat(time) <= fakeClock.now()
+    assert loadFetchedIds(dataDir) == ["S1002026", "S100COR1"]
+
+
+def test_002_AC_09_04_next_reports_prior_value_does_not_replace_a_saved_year(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2025)], [buildYearZip(2025)]
+    )
+    p_saved = loadYears(dataDir, "1301")
+
+    # 2026年の書類の前期の値は1400で、保存済みの2025年の1000と違う。
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildYearZip(2026, x_base=1500)],
+    )
+
+    assert p_run.failures == []
+    assert loadYears(dataDir, "1301")[1:] == p_saved
+    assert countChanges(dataDir) == 0
+
+
+def test_002_SPEC_17_two_corrections_of_a_new_year_are_applied_without_history(
+    finDeps, fakeOpener, dataDir
+):
+    replyReports(
+        fakeOpener,
+        [
+            buildYearReport(2026),
+            buildCorrection("S100COR2"),
+            buildCorrection("S100COR1", "2026-07-25 15:00"),
+        ],
+        [
+            buildYearZip(2026),
+            buildCorrectionZip({"Assets": 1100, "NetSales": 2200}),
+            buildCorrectionZip({"NetSales": 2300}),
+        ],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S1002026", "S100COR1", "S100COR2"]
+    assert savedValues(dataDir, "total_assets", "net_sales")[2026] == [
+        11 * 10**8,
+        23 * 10**8,
+    ]
+    assert countChanges(dataDir) == 0
+
+
+def test_002_SPEC_17_new_year_is_not_saved_until_its_correction_is_downloaded(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildYearReport(2026), buildCorrection("S100COR1"))
+    replyZip(fakeOpener, buildYearZip(2026))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_first = service.run_fetch(finDeps, ["1301"], False)
+
+    p_reason = "EDINET の取得に失敗: HTTP 500（書類 ID S100COR1）"
+    assert p_first.failures == [
+        result.Failure("1301", p_reason, "EDINET", CURRENT_END),
+        result.Failure("1301", p_reason, "EDINET", PRIOR_END),
+    ]
+    assert loadYears(dataDir, "1301") == []
+    fakeClock.advance(60)
+    fakeOpener.requests.clear()
+
+    p_run = runAgain(
+        finDeps, fakeOpener, x_zips=[buildCorrectionZip({"NetSales": 2500})]
+    )
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S100COR1"]
+    assert savedValues(dataDir, "net_sales")[2026] == [25 * 10**8]
+    assert countChanges(dataDir) == 0
+
+
+def test_002_SPEC_17_failed_older_correction_keeps_the_saved_values(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+    p_saved = loadYears(dataDir, "1301")
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(
+        fakeOpener,
+        buildCorrection("S100COR1", "2026-07-25 15:00"),
+        buildCorrection("S100COR2"),
+    )
+    # 古い訂正は失敗し、新しい訂正は取れる。
+    replyFourTimes(fakeOpener)
+    replyZip(fakeOpener, buildCorrectionZip({"NetSales": 2300}))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_failed = service.run_fetch(finDeps, ["1301"], False)
+
+    p_reason = "EDINET の取得に失敗: HTTP 500（書類 ID S100COR1）"
+    assert p_failed.failures == [
+        result.Failure("1301", p_reason, "EDINET", CURRENT_END),
+        result.Failure("1301", p_reason, "EDINET", PRIOR_END),
+    ]
+    assert documentUrls(fakeOpener) == ["S100COR1"] * 4 + ["S100COR2"]
+    assert loadYears(dataDir, "1301") == p_saved
+    assert countChanges(dataDir) == 0
+    assert loadFetchedIds(dataDir) == ["S1002026"]
+    fakeClock.advance(60)
+    fakeOpener.requests.clear()
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        x_zips=[buildCorrectionZip({"Assets": 1100, "NetSales": 2200})],
+    )
+
+    assert p_run.failures == []
+    # 取れていた訂正は、生ファイルから読む。
+    assert documentUrls(fakeOpener) == ["S100COR1"]
+    assert savedValues(dataDir, "total_assets", "net_sales")[2026] == [
+        11 * 10**8,
+        23 * 10**8,
+    ]
+    assert loadFetchedIds(dataDir) == ["S1002026", "S100COR1", "S100COR2"]
+
+
+def test_002_SPEC_17_older_correction_found_later_keeps_the_newer_lines(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026), buildCorrection("S100COR2")],
+        [buildYearZip(2026), buildCorrectionZip({"NetSales": 2300})],
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1", "2026-07-25 15:00")],
+        [buildCorrectionZip({"Assets": 1100, "NetSales": 2200})],
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, "total_assets", "net_sales")[2026] == [
+        11 * 10**8,
+        23 * 10**8,
+    ]
+    assert loadChanges(dataDir) == [
+        ("total_assets", "2026-03-31", "S100COR1", "1000000000", "1100000000")
+    ]
+
+
+def test_002_SPEC_17_year_saved_from_prior_value_uses_the_prior_column(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip({"NetSales": 2500}, {"NetSales": 1700})],
+    )
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S100COR1"]
+    assert savedValues(dataDir, "net_sales") == {
+        2026: [25 * 10**8],
+        2025: [17 * 10**8],
+    }
+    assert originsOf(dataDir)[1] == (2025, documents.PRIOR_VALUE, "S1002026")
+
+
+def test_002_SPEC_19_correction_of_the_next_report_keeps_a_year_with_its_own_report(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026), buildYearReport(2025)],
+        [buildYearZip(2026), buildYearZip(2025)],
+    )
+    p_saved = loadYears(dataDir, "1301")
+
+    # 訂正は前期の列だけ。2026年の年度には重ねる値がない。
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip(x_prior={"NetSales": 1700})],
+    )
+
+    assert p_run.failures == []
+    assert loadYears(dataDir, "1301") == p_saved
+    assert countChanges(dataDir) == 0
+    # 値は変わらなくても、訂正は取得済みになる。
+    assert loadFetchedIds(dataDir) == ["S1002025", "S1002026", "S100COR1"]
+
+
+def test_002_SPEC_17_correction_stays_unfetched_until_every_year_is_saved(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_change BEFORE INSERT ON change_log"
+        " WHEN NEW.target = '2025-03-31'"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+
+    p_failed = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip({"NetSales": 2500}, {"NetSales": 1700})],
+    )
+
+    assert p_failed.failures == [
+        result.Failure("1301", "保存に失敗: IntegrityError", "保存", PRIOR_END)
+    ]
+    assert savedValues(dataDir, "net_sales") == {
+        2026: [25 * 10**8],
+        2025: [18 * 10**8],
+    }
+    assert loadFetchedIds(dataDir) == ["S1002026"]
+    p_conn.execute("DROP TRIGGER block_change")
+    p_conn.close()
+    fakeClock.advance(60)
+    fakeOpener.requests.clear()
+
+    p_run = runAgain(finDeps, fakeOpener)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == []
+    assert savedValues(dataDir, "net_sales") == {
+        2026: [25 * 10**8],
+        2025: [17 * 10**8],
+    }
+    # 保存できていた年度は、重ね直しても履歴が増えない。
+    assert [row[1] for row in loadChanges(dataDir)] == ["2026-03-31", "2025-03-31"]
+    assert loadFetchedIds(dataDir) == ["S1002026", "S100COR1"]
+
+
+FLAGS = ("has_preferred_shares", "has_subordinated_bonds")
+
+
+def buildScheduleZip(x_bondName, x_hasShares, x_netSales=2000):
+    """社債明細表のある書類。x_hasShares なら株式の明細もある。"""
+    p_table = buildScheduleTable([("会社名", "銘柄"), ("架空商事", x_bondName)])
+    p_facts = buildCorrectionFacts({"NetSales": x_netSales})
+    p_facts.append(buildBondSchedule(p_table))
+    if x_hasShares:
+        p_facts.append(buildShareClass("OrdinaryShareMember", "普通株式"))
+    return buildXbrlZip(p_facts)
+
+
+def test_002_SPEC_17_correction_of_the_bond_schedule_changes_the_flag(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildScheduleZip("第1回無担保社債", True)],
+    )
+    assert savedValues(dataDir, *FLAGS)[2026] == ["なし", "なし"]
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildScheduleZip("第2回劣後特約付社債", False)],
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, *FLAGS)[2026] == ["なし", "あり"]
+    assert loadChanges(dataDir) == [
+        ("has_subordinated_bonds", "2026-03-31", "S100COR1", "なし", "あり")
+    ]
+
+
+def test_002_SPEC_17_correction_after_raw_file_deletion_keeps_the_schedule_flags(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildScheduleZip("第1回劣後特約付社債", True)],
+    )
+    fakeClock.advance(91 * 24 * 60 * 60)
+    p_dayLists = [[] for _ in range(93)]
+    p_dayLists[1] = [buildCorrection("S100COR1")]
+    replyRerun(fakeOpener, p_dayLists, [buildCorrectionZip({"NetSales": 2500})])
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S100COR1"]
+    assert savedValues(dataDir, "net_sales", *FLAGS)[2026] == [
+        25 * 10**8,
+        "なし",
+        "あり",
+    ]
+    assert [row[0] for row in loadChanges(dataDir)] == ["net_sales"]
+
+
+def test_002_SPEC_17_withdrawn_source_keeps_values_and_shows_a_notice_every_run(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+    p_saved = loadYears(dataDir, "1301")
+    p_notices = [
+        f"元の書類が取り下げられた（決算期 {end}、書類 ID S1002026）"
+        for end in ("2025-03-31", "2026-03-31")
+    ]
+    p_newDocuments = [
+        buildWithdrawalNotice("S100WDRW", "S1002026"),
+        buildCorrection("S100COR1"),
+    ]
+
+    p_runs = [runAgain(finDeps, fakeOpener, p_newDocuments)]
+    fakeClock.advance(60)
+    p_runs.append(runAgain(finDeps, fakeOpener))
+
+    for run in p_runs:
+        assert run.failures == []
+        assert run.successCount == 1
+        [p_company] = run.companies
+        assert sorted(map(result.noticeText, p_company.notices)) == p_notices
+    assert documentUrls(fakeOpener) == []
+    assert loadYears(dataDir, "1301") == p_saved
+    assert countChanges(dataDir) == 0
+
+
+@pytest.mark.parametrize(
+    ("x_overrides", "x_notice"),
+    [
+        (
+            {"parentDocID": None, "periodStart": None, "periodEnd": None},
+            "訂正の元の書類が分からない（書類 ID S100COR1）",
+        ),
+        (
+            {"xbrlFlag": "0"},
+            "訂正報告書に読めるデータがない（決算期 2026-03-31、書類 ID S100COR1）",
+        ),
+    ],
+)
+def test_002_SPEC_17_correction_that_cannot_be_applied_only_shows_a_notice(
+    finDeps, fakeClock, fakeOpener, dataDir, x_overrides, x_notice
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+    p_saved = loadYears(dataDir, "1301")
+
+    p_newDocuments = [buildCorrection("S100COR1", **x_overrides)]
+    p_runs = [runAgain(finDeps, fakeOpener, p_newDocuments)]
+    fakeClock.advance(60)
+    p_runs.append(runAgain(finDeps, fakeOpener))
+
+    for run in p_runs:
+        assert run.failures == []
+        [p_company] = run.companies
+        assert list(map(result.noticeText, p_company.notices)) == [x_notice]
+    assert documentUrls(fakeOpener) == []
+    assert loadYears(dataDir, "1301") == p_saved
+    assert countChanges(dataDir) == 0
