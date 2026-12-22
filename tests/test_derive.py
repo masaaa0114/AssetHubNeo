@@ -1034,11 +1034,11 @@ def test_002_AC_22_02_marks_preferred_shares_and_subordinated_bonds():
 
 def test_002_AC_22_02_keeps_a_redeemed_subordinated_bond_when_the_balance_is_zero():
     p_results = deriveRows(
-        buildRow("jppfs_cor:BondsPayable", 0),
-        buildRow("jppfs_cor:CurrentPortionOfBonds", 0),
+        *buildCurrent(),
+        *buildNoncurrent(),
         *buildScheduleRows(extract.BOND_SECTION, "第1回劣後特約付社債"),
     )
-    assert p_results["bonds"].value == 0
+    assertZero(p_results["bonds"])
     assert p_results["has_subordinated_bonds"].value == "あり"
 
 

@@ -1,13 +1,14 @@
 """年度の行から、45項目の値・状態・理由・根拠を作る。入出力はしない。
 
 002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-14、
-002-SPEC-15、002-SPEC-16、002-SPEC-32。
+002-SPEC-15、002-SPEC-16、002-SPEC-32、002-SPEC-33。
 """
 
+import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-from assethub.data.extract import DASH, Row, YearRows
+from assethub.data.extract import BOND_SECTION, DASH, SHARE_SECTION, Row, YearRows
 from assethub.data.items import ITEMS, ItemMap, normalizeName
 
 # 状態の値。保存も表示もこの文字。
@@ -23,6 +24,9 @@ UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"
 UNCONFIRMED_PART = "足す行を確かめられない"
 # 後ろに、書類の科目名を続ける。
 IN_MERGED_LINE = "まとめた科目に含まれる："
+UNREADABLE_SCHEDULE = "明細を読み取れない"
+# 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
+_SHARE_NOTE = re.compile(r"\(?[注※*].*")
 
 # 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
 _DEBT_ITEMS = (
@@ -96,8 +100,44 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
             p_results[item] = ItemResult(None, MISSING, p_reason)
         else:
             p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
+    # 有無の2項目は科目の行がないので、明細の行から判定し直す。
+    p_results["has_preferred_shares"] = judgePreferredShares(p_recorded)
+    p_results["has_subordinated_bonds"] = judgeSubordinatedBonds(
+        p_recorded, p_results["bonds"]
+    )
     checkFormulas(p_results)
     return p_results
+
+
+def judgePreferredShares(x_rows: list[Row]) -> ItemResult:
+    """株式の明細が普通株式だけなら「なし」、他の種類があれば「あり」。"""
+    p_lines = [row for row in x_rows if row.section == SHARE_SECTION]
+    if not p_lines:
+        return ItemResult(None, MISSING, UNREADABLE_SCHEDULE)
+    p_hasOther = any(
+        _SHARE_NOTE.sub("", normalizeName(row.row_name)) != "普通株式"
+        for row in p_lines
+    )
+    return buildFlag(p_hasOther, newestDocId(p_lines))
+
+
+def judgeSubordinatedBonds(x_rows: list[Row], x_bonds: ItemResult) -> ItemResult:
+    """社債の明細の銘柄名に「劣後」があれば「あり」、なければ「なし」。
+
+    明細が読めなくても、社債の残高が0と確かめられれば「なし」。
+    """
+    p_lines = [row for row in x_rows if row.section == BOND_SECTION]
+    if p_lines:
+        p_exists = any("劣後" in normalizeName(row.row_name) for row in p_lines)
+        return buildFlag(p_exists, newestDocId(p_lines))
+    if x_bonds.value == 0:
+        return buildFlag(False, x_bonds.doc_id)
+    return ItemResult(None, MISSING, UNREADABLE_SCHEDULE)
+
+
+def buildFlag(x_exists: bool, x_docId: str | None) -> ItemResult:
+    """有無の項目の値。"""
+    return ItemResult("あり" if x_exists else "なし", HAS_VALUE, doc_id=x_docId)
 
 
 def checkFormulas(x_results: dict[str, ItemResult]) -> None:
