@@ -867,3 +867,105 @@ def test_002_SPEC_32_adds_a_line_with_an_unlisted_subject_as_a_part():
     p_result = p_results["finished_goods"]
     assert p_result.value == 30 * OKU
     assert ("足した行", extract.NO_SECTION, p_concept) in listBasis(p_result)
+
+
+# ここから、合計の確認（002-SPEC-16）。
+
+ASSET_FORMULA = ("total_assets", "total_liabilities", "net_assets")
+PROFIT_FORMULA = ("net_sales", "cost_of_sales", "gross_profit")
+ASSET_REASON = "合計が合わない：資産合計＝負債合計＋純資産合計"
+PROFIT_REASON = "合計が合わない：売上高−売上原価＝売上総利益"
+
+
+def buildFormulaRows(x_assetGap=0, x_profitGap=0):
+    """2つの式の6行。左辺を、それぞれの差の分だけ大きくする。"""
+    return [
+        buildRow("jppfs_cor:Assets", 500 * OKU + x_assetGap),
+        buildRow("jppfs_cor:Liabilities", 300 * OKU),
+        buildRow("jppfs_cor:NetAssets", 200 * OKU),
+        buildRow("jppfs_cor:NetSales", 1000 * OKU + x_profitGap),
+        buildRow("jppfs_cor:CostOfSales", 600 * OKU),
+        buildRow("jppfs_cor:GrossProfit", 400 * OKU),
+    ]
+
+
+def listReviewed(x_results):
+    """「要確認」が付いた項目の名前。"""
+    return [
+        x_item for x_item, x_result in x_results.items() if x_result.status == "要確認"
+    ]
+
+
+def assertMismatch(x_results, x_items, x_values, x_reason):
+    """式の3つの値は書類の値のまま、「要確認」と理由が付く。"""
+    assert [
+        (x_results[item].value, x_results[item].status, x_results[item].reason)
+        for item in x_items
+    ] == [(value, "要確認", x_reason) for value in x_values]
+
+
+def test_002_AC_07_01_marks_nothing_when_both_formulas_hold():
+    p_results = deriveRows(*buildFormulaRows())
+    assert listReviewed(p_results) == []
+    assert p_results["total_assets"].value == 500 * OKU
+    assert p_results["gross_profit"].value == 400 * OKU
+
+
+def test_002_AC_07_02_marks_the_three_balance_values_and_keeps_them():
+    p_results = deriveRows(*buildFormulaRows(x_assetGap=100 * OKU))
+    assertMismatch(
+        p_results, ASSET_FORMULA, (600 * OKU, 300 * OKU, 200 * OKU), ASSET_REASON
+    )
+    assert set(listReviewed(p_results)) == set(ASSET_FORMULA)
+    p_result = p_results["total_assets"]
+    assert (p_result.doc_id, p_result.unit) == ("S100AAAA", 1_000_000)
+
+
+def test_002_AC_07_03_marks_the_three_profit_values_and_keeps_them():
+    p_results = deriveRows(*buildFormulaRows(x_profitGap=100 * OKU))
+    assertMismatch(
+        p_results, PROFIT_FORMULA, (1100 * OKU, 600 * OKU, 400 * OKU), PROFIT_REASON
+    )
+    assert set(listReviewed(p_results)) == set(PROFIT_FORMULA)
+
+
+@pytest.mark.parametrize("x_gap", [2_000_000, -2_000_000])
+def test_002_AC_07_04_accepts_a_gap_of_twice_the_unit(x_gap):
+    p_results = deriveRows(*buildFormulaRows(x_assetGap=x_gap, x_profitGap=x_gap))
+    assert listReviewed(p_results) == []
+
+
+@pytest.mark.parametrize("x_gap", [3_000_000, -3_000_000])
+def test_002_AC_07_05_marks_a_gap_over_twice_the_unit(x_gap):
+    p_results = deriveRows(*buildFormulaRows(x_assetGap=x_gap, x_profitGap=x_gap))
+    assert set(listReviewed(p_results)) == set(ASSET_FORMULA + PROFIT_FORMULA)
+
+
+@pytest.mark.parametrize(("x_index", "x_unit"), [(0, 1_000), (1, 1_000), (2, 1_000)])
+def test_002_SPEC_16_uses_the_largest_unit_of_the_three_values(x_index, x_unit):
+    p_rows = buildFormulaRows(x_assetGap=2_000_000)
+    p_rows[x_index] = replace(p_rows[x_index], unit=x_unit)
+    assert listReviewed(deriveRows(*p_rows)) == []
+
+
+@pytest.mark.parametrize("x_written", [None, "abc"])
+@pytest.mark.parametrize("x_index", range(6))
+def test_002_SPEC_16_does_not_compare_a_formula_with_a_value_that_is_not_a_number(
+    x_index, x_written
+):
+    p_rows = buildFormulaRows(x_assetGap=100 * OKU, x_profitGap=100 * OKU)
+    # x_written が None なら行がなく、文字列なら読めない値。
+    if x_written is None:
+        del p_rows[x_index]
+    else:
+        p_rows[x_index] = replace(p_rows[x_index], value=None, written=x_written)
+    p_results = deriveRows(*p_rows)
+    p_compared, p_skipped = (
+        (PROFIT_FORMULA, ASSET_FORMULA)
+        if x_index < 3
+        else (ASSET_FORMULA, PROFIT_FORMULA)
+    )
+    for item in p_compared:
+        assert p_results[item].status == "要確認"
+    for item in p_skipped:
+        assert not (p_results[item].reason or "").startswith("合計が合わない")
