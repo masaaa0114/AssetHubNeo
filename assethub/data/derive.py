@@ -1,10 +1,10 @@
 """年度の行から、45項目の値・状態・理由・根拠を作る。入出力はしない。
 
 002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-14、
-002-SPEC-15、002-SPEC-32。
+002-SPEC-15、002-SPEC-16、002-SPEC-32。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from assethub.data.extract import DASH, Row, YearRows
@@ -33,6 +33,20 @@ _DEBT_ITEMS = (
     "lease_obligations",
 )
 _DEBT_WORDS = ("借入", "社債", "リース")
+
+# 合計の確認の式。(名前, 左辺 {項目: 符号}, 右辺の項目)。
+_FORMULAS = (
+    (
+        "資産合計＝負債合計＋純資産合計",
+        {"total_liabilities": 1, "net_assets": 1},
+        "total_assets",
+    ),
+    (
+        "売上高−売上原価＝売上総利益",
+        {"net_sales": 1, "cost_of_sales": -1},
+        "gross_profit",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -82,7 +96,25 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
             p_results[item] = ItemResult(None, MISSING, p_reason)
         else:
             p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
+    checkFormulas(p_results)
     return p_results
+
+
+def checkFormulas(x_results: dict[str, ItemResult]) -> None:
+    """合計が合わない式の3つの値を、値は変えずに「要確認」にする。"""
+    for name, terms, total in _FORMULAS:
+        p_items = [*terms, total]
+        p_results = [x_results[item] for item in p_items]
+        if any(result.value is None for result in p_results):
+            continue
+        p_sum = sum(x_results[item].value * sign for item, sign in terms.items())
+        p_allowed = max(result.unit for result in p_results) * 2
+        if abs(x_results[total].value - p_sum) <= p_allowed:
+            continue
+        for item in p_items:
+            x_results[item] = replace(
+                x_results[item], status=NEEDS_REVIEW, reason=f"合計が合わない：{name}"
+            )
 
 
 def addParts(
