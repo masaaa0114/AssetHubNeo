@@ -166,19 +166,28 @@ def updatePrices(
     try:
         p_prices, p_bodies = jquants.fetch_prices(x_client, p_key, x_code)
     except FetchError as p_err:
-        p_reason = f"J-Quants の取得に失敗: {p_err.reason}"
-        return result.Failure(x_code, p_reason, "J-Quants")
+        return fetchFailure(x_code, p_err.reason)
 
     try:
         for page, body in enumerate(p_bodies, start=1):
             x_rawFiles.saveResponse("prices", x_code, page, body)
         store.save_prices(x_conn, x_code, p_prices, x_deps.clock.now())
     except (OSError, sqlite3.Error) as p_err:
-        p_reason = f"保存に失敗: {type(p_err).__name__}"
-        return result.Failure(x_code, p_reason, "保存")
+        return saveFailure(x_code, p_err)
 
     x_dayLog.info(x_code, f"株価 成功 {len(p_prices)}日")
     return None
+
+
+def fetchFailure(x_target: str, x_detail: str) -> result.Failure:
+    """J-Quants の取得の失敗。"""
+    return result.Failure(x_target, f"J-Quants の取得に失敗: {x_detail}", "J-Quants")
+
+
+def saveFailure(x_target: str, x_error: Exception) -> result.Failure:
+    """生ファイルか保存データに書けない失敗。例外の文は出さず、種類だけを出す。"""
+    p_reason = f"保存に失敗: {type(x_error).__name__}"
+    return result.Failure(x_target, p_reason, "保存")
 
 
 def findMissingSettings(x_settings: config.Settings) -> list[str]:
@@ -198,20 +207,17 @@ def updateCompanies(
             x_client, p_settings.jquants_api_key
         )
     except FetchError as p_err:
-        p_reason = f"J-Quants の取得に失敗: {p_err.reason}"
-        return result.Failure(result.LIST_TARGET, p_reason, "J-Quants")
+        return fetchFailure(result.LIST_TARGET, p_err.reason)
 
     try:
         for page, body in enumerate(p_bodies, start=1):
             x_rawFiles.saveResponse("master", "all", page, body)
         if not p_companies:
-            p_reason = "J-Quants の取得に失敗: 一覧が0件"
-            return result.Failure(result.LIST_TARGET, p_reason, "J-Quants")
+            return fetchFailure(result.LIST_TARGET, "一覧が0件")
         with closing(db.connect(p_settings.data_dir / "assethub.db")) as p_conn:
             store.save_companies(p_conn, p_companies, x_deps.clock.now())
     except (OSError, sqlite3.Error) as p_err:
-        p_reason = f"保存に失敗: {type(p_err).__name__}"
-        return result.Failure(result.LIST_TARGET, p_reason, "保存")
+        return saveFailure(result.LIST_TARGET, p_err)
 
     x_dayLog.info(result.LIST_TARGET, f"成功 {len(p_companies)}社")
     return None
