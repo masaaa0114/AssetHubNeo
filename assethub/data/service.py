@@ -14,6 +14,8 @@ from assethub.integrations import jquants
 from assethub.integrations.http import FetchError, HttpClient
 from assethub.logs import DayLog
 
+MISSING_KEY_REASON = f"足りない設定：{config.JQUANTS_KEY_NAME}"
+
 
 @dataclass(frozen=True)
 class Deps:
@@ -33,14 +35,7 @@ def run_list(x_deps: Deps) -> result.RunResult:
 
     p_client = createClient(x_deps)
     p_failures = []
-    p_missingSettings = []
-    if x_deps.settings.jquants_api_key is None:
-        p_missingSettings.append(config.JQUANTS_KEY_NAME)
-        p_reason = f"足りない設定：{config.JQUANTS_KEY_NAME}"
-        p_failure = result.Failure(result.LIST_TARGET, p_reason, "J-Quants")
-    else:
-        p_failure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
-
+    p_failure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
     if p_failure is not None:
         addFailure(p_failures, p_dayLog, p_failure)
     p_run = result.RunResult(
@@ -49,7 +44,7 @@ def run_list(x_deps: Deps) -> result.RunResult:
         codes=[],
         companies=[],
         failures=p_failures,
-        missingSettings=p_missingSettings,
+        missingSettings=findMissingSettings(x_deps.settings),
     )
     return finishRun(x_deps, p_run, p_dayLog)
 
@@ -75,21 +70,27 @@ def run_fetch(
     with closing(db.connect(x_deps.settings.data_dir / "assethub.db")) as p_conn:
         p_listed = store.load_companies(p_conn)
         for code in p_codes:
-            p_isListed = code in p_listed
-            if p_isListed:
-                updatePrices(x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code)
-            else:
+            # 一覧が空なのは、今回の取得に失敗し、保存済みもないとき（002-SPEC-02）。
+            if not p_listed:
+                p_failure = result.Failure(code, "企業の一覧がない")
+            elif code not in p_listed:
                 p_failure = result.Failure(code, "一覧にない")
+            else:
+                p_failure = updatePrices(
+                    x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
+                )
+            if p_failure is not None:
                 addFailure(p_failures, p_dayLog, p_failure)
             p_prices = store.load_prices(p_conn, code)
-            p_companies.append(result.CompanyResult(code, p_isListed, p_prices))
+            p_succeeded = p_failure is None
+            p_companies.append(result.CompanyResult(code, p_succeeded, p_prices))
     p_run = result.RunResult(
         startedAt=p_startedAt,
         command="fetch",
         codes=p_codes,
         companies=p_companies,
         failures=p_failures,
-        missingSettings=[],
+        missingSettings=findMissingSettings(x_deps.settings),
     )
     return finishRun(x_deps, p_run, p_dayLog)
 
@@ -154,15 +155,35 @@ def updatePrices(
     x_dayLog: DayLog,
     x_conn: sqlite3.Connection,
     x_code: str,
-) -> None:
-    """1社の株価を取り直して保存する（002-SPEC-22）。"""
-    p_prices, p_bodies = jquants.fetch_prices(
-        x_client, x_deps.settings.jquants_api_key, x_code
-    )
-    for page, body in enumerate(p_bodies, start=1):
-        x_rawFiles.saveResponse("prices", x_code, page, body)
-    store.save_prices(x_conn, x_code, p_prices, x_deps.clock.now())
+) -> result.Failure | None:
+    """1社の株価を取り直して保存する（002-SPEC-22）。
+
+    失敗のときは保存済みの株価を変えずに返す。
+    """
+    p_key = x_deps.settings.jquants_api_key
+    if p_key is None:
+        return result.Failure(x_code, MISSING_KEY_REASON, "J-Quants")
+    try:
+        p_prices, p_bodies = jquants.fetch_prices(x_client, p_key, x_code)
+    except FetchError as p_err:
+        p_reason = f"J-Quants の取得に失敗: {p_err.reason}"
+        return result.Failure(x_code, p_reason, "J-Quants")
+
+    try:
+        for page, body in enumerate(p_bodies, start=1):
+            x_rawFiles.saveResponse("prices", x_code, page, body)
+        store.save_prices(x_conn, x_code, p_prices, x_deps.clock.now())
+    except (OSError, sqlite3.Error) as p_err:
+        p_reason = f"保存に失敗: {type(p_err).__name__}"
+        return result.Failure(x_code, p_reason, "保存")
+
     x_dayLog.info(x_code, f"株価 成功 {len(p_prices)}日")
+    return None
+
+
+def findMissingSettings(x_settings: config.Settings) -> list[str]:
+    """呼び出す連携先のうち、`.env` に鍵がないものの項目名。"""
+    return [config.JQUANTS_KEY_NAME] if x_settings.jquants_api_key is None else []
 
 
 def updateCompanies(
@@ -170,6 +191,8 @@ def updateCompanies(
 ) -> result.Failure | None:
     """一覧を取得して保存する。失敗のときは保存済みの一覧を変えずに返す。"""
     p_settings = x_deps.settings
+    if p_settings.jquants_api_key is None:
+        return result.Failure(result.LIST_TARGET, MISSING_KEY_REASON, "J-Quants")
     try:
         p_companies, p_bodies = jquants.fetch_companies(
             x_client, p_settings.jquants_api_key
