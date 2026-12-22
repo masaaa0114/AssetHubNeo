@@ -1,11 +1,212 @@
 """命令から結果ファイルまでの通し。"""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
+import pytest
+from builders import buildCompany, buildPage
+
+from assethub import config, db
 from assethub.data import result, store
+from assethub.integrations import jquants
+
+# isort: off
+from assethub.data import service
+
+# isort: on
 
 FAKE_KEY = "fake key/+|1"
+MASTER_URL = "https://api.jquants.com/v2/equities/master"
+
+
+def buildDeps(x_clock, x_opener, x_dataDir, x_jquantsKey=FAKE_KEY):
+    """偽の時計と通信を使う、命令の部品一式。EDINET の鍵は持たない。"""
+    p_settings = config.Settings(
+        edinet_api_key=None,
+        jquants_api_key=x_jquantsKey,
+        edinet_interval=3,
+        jquants_interval=2,
+        retry_waits=(5, 15, 45),
+        rate_limit_wait=65,
+        timeout=30,
+        data_dir=x_dataDir,
+    )
+    return service.Deps(p_settings, x_clock, x_opener, x_clock.sleep, x_clock.monotonic)
+
+
+@pytest.fixture
+def deps(fakeClock, fakeOpener, dataDir):
+    return buildDeps(fakeClock, fakeOpener, dataDir)
+
+
+def saveCompanies(x_dataDir, x_clock, x_companies):
+    """前の実行で保存した一覧を作る。"""
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    store.save_companies(p_conn, x_companies, x_clock.now())
+    p_conn.close()
+
+
+def loadCompanies(x_dataDir):
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_companies = store.load_companies(p_conn)
+    p_conn.close()
+    return p_companies
+
+
+def readResult(x_dataDir):
+    """1回の実行で作られた結果ファイルの中身。"""
+    [p_path] = (x_dataDir / "results").iterdir()
+    return readSections(p_path)
+
+
+def readLog(x_dataDir, x_clock):
+    """今日のログの、行ごとの（重さ, 場所, 内容）。"""
+    p_path = x_dataDir / "logs" / f"{x_clock.now().date().isoformat()}.log"
+    p_lines = p_path.read_text(encoding="utf-8").splitlines()
+    return [tuple(line.split("\t")[1:]) for line in p_lines]
+
+
+def test_002_AC_01_01_list_saves_companies_with_source_and_time(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    p_first = buildPage(
+        [
+            buildCompany("13010", "架空水産", "水産・農林業"),
+            buildCompany("80350", "架空電子", "電気機器"),
+        ],
+        "next",
+    )
+    p_second = buildPage([buildCompany("99990", "架空工業", "機械")])
+    fakeOpener.reply(200, p_first)
+    fakeOpener.reply(200, p_second)
+
+    p_run = service.run_list(deps)
+
+    p_companies = loadCompanies(dataDir)
+    assert {
+        code: (company.name, company.sector33, company.source)
+        for code, company in p_companies.items()
+    } == {
+        "1301": ("架空水産", "水産・農林業", "J-Quants"),
+        "8035": ("架空電子", "電気機器", "J-Quants"),
+        "9999": ("架空工業", "機械", "J-Quants"),
+    }
+    assert all(c.fetched_at == fakeClock.now() for c in p_companies.values())
+    assert p_run.command == "list"
+    assert p_run.failures == []
+    assert p_run.missingSettings == []
+    assert [request.full_url for request in fakeOpener.requests] == [
+        MASTER_URL,
+        f"{MASTER_URL}?pagination_key=next",
+    ]
+    p_rawPaths = sorted((dataDir / "raw" / "jquants").iterdir())
+    assert [path.name.split("_", 1)[1] for path in p_rawPaths] == [
+        "master_all_1.json",
+        "master_all_2.json",
+    ]
+    assert [path.read_bytes() for path in p_rawPaths] == [p_first, p_second]
+    assert readResult(dataDir)["一覧の取得"][2:] == ["| 成功 | - |"]
+    assert readLog(dataDir, fakeClock) == [
+        ("情報", "data list", "始め"),
+        ("情報", "企業の一覧", "成功 3社"),
+        ("情報", "data list", "終わり: 成功1件、失敗0件"),
+    ]
+
+
+def test_002_AC_01_02_fetch_error_keeps_saved_list_and_reports_reason(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    p_saved = loadCompanies(dataDir)
+    fakeClock.advance(60)
+    for _ in range(4):
+        fakeOpener.reply(500, b"{}")
+
+    p_run = service.run_list(deps)
+
+    p_reason = "J-Quants の取得に失敗: HTTP 500"
+    assert loadCompanies(dataDir) == p_saved
+    assert p_run.failures == [result.Failure(result.LIST_TARGET, p_reason, "J-Quants")]
+    p_sections = readResult(dataDir)
+    assert p_sections["一覧の取得"][2:] == [f"| 失敗 | {p_reason} |"]
+    assert p_sections["失敗"][2:] == [f"| 企業の一覧 | J-Quants | {p_reason} |"]
+    assert readLog(dataDir, fakeClock) == [
+        ("情報", "data list", "始め"),
+        ("エラー", "企業の一覧", p_reason),
+        ("情報", "data list", "終わり: 成功0件、失敗1件"),
+    ]
+    assert not (dataDir / "raw" / "jquants").exists()
+
+
+def test_002_SPEC_01_empty_list_keeps_saved_companies(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    p_saved = loadCompanies(dataDir)
+    fakeClock.advance(60)
+    fakeOpener.reply(200, buildPage([]))
+
+    service.run_list(deps)
+
+    assert loadCompanies(dataDir) == p_saved
+
+
+def test_002_SPEC_26_save_error_is_reported_as_save_failure(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    p_saved = loadCompanies(dataDir)
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_company BEFORE INSERT ON company"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    p_conn.close()
+    fakeOpener.reply(200, buildPage([buildCompany("99990")]))
+
+    p_run = service.run_list(deps)
+
+    assert loadCompanies(dataDir) == p_saved
+    [p_failure] = p_run.failures
+    assert (p_failure.target, p_failure.side) == (result.LIST_TARGET, "保存")
+    assert p_failure.reason.startswith("保存に失敗")
+    assert readResult(dataDir)["一覧の取得"][2].startswith("| 失敗 | 保存に失敗")
+
+
+def test_002_SPEC_27_missing_jquants_key_calls_nothing(fakeClock, fakeOpener, dataDir):
+    p_deps = buildDeps(fakeClock, fakeOpener, dataDir, x_jquantsKey=None)
+
+    p_run = service.run_list(p_deps)
+
+    assert fakeOpener.requests == []
+    assert p_run.missingSettings == ["ASSETHUB_JQUANTS_API_KEY"]
+    assert p_run.failures == [
+        result.Failure(
+            result.LIST_TARGET,
+            "足りない設定：ASSETHUB_JQUANTS_API_KEY",
+            "J-Quants",
+        )
+    ]
+    assert readResult(dataDir)["足りない設定"][2:] == ["| ASSETHUB_JQUANTS_API_KEY |"]
+
+
+def test_002_SPEC_24_run_deletes_old_raw_files_and_logs_first(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    p_old = fakeClock.now() - timedelta(days=92)
+    p_oldRaw = dataDir / "raw" / "jquants" / f"{p_old:%Y%m%dT%H%M%S}_master_all_1.json"
+    p_oldLog = dataDir / "logs" / f"{p_old.date().isoformat()}.log"
+    for path in (p_oldRaw, p_oldLog):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"{}")
+    # 取得に失敗する実行でも、始めの削除は行う。
+    for _ in range(4):
+        fakeOpener.reply(500, b"{}")
+
+    service.run_list(deps)
+
+    assert not p_oldRaw.exists()
+    assert not p_oldLog.exists()
 
 
 def buildPrice(x_clock, x_tradeDate, x_close=Decimal(1000), x_adjClose=Decimal(500)):
