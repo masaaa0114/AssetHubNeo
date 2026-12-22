@@ -508,7 +508,13 @@ def test_002_SPEC_20_saved_source_of_a_former_edinet_code_is_kept(conn, index):
     markFetched(conn, "SFORMER")
     index(
         buildReport("S2026", 2026),
-        buildCorrection("SCORR", "SFORMER", "2026-12-22 09:00", edinetCode="E00001"),
+        buildCorrection(
+            "SCORR",
+            "SFORMER",
+            "2026-12-22 09:00",
+            edinetCode="E00001",
+            secCode=None,
+        ),
     )
 
     assert planYears(conn)[1] == ("2025-03-31", CURRENT, "SFORMER", ["SCORR"], True)
