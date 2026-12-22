@@ -1,6 +1,10 @@
-"""EDINET の書類一覧の差分と、書類の索引への反映（002-SPEC-05、002-SPEC-20）。"""
+"""EDINET の書類一覧の差分、書類の索引への反映、年度の計画。
+
+002-SPEC-05、002-SPEC-06、002-SPEC-20、002-SPEC-21。
+"""
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 from assethub import db
@@ -11,6 +15,25 @@ from assethub.integrations.http import HttpClient
 YEARS = 10
 # 前日の一覧が確定する時刻は分からないので、翌々日の0時まで待つ。
 FINISHED_AFTER = timedelta(days=2)
+# 書類種別（有価証券報告書と、その訂正）。
+REPORT_TYPE, CORRECTION_TYPE = edinet.DOC_TYPES
+# 年度の値の区分。
+CURRENT_VALUE = "当年の値"
+PRIOR_VALUE = "後の書類の前期の値"
+
+
+@dataclass(frozen=True)
+class YearPlan:
+    """1つの決算期に使う書類。"""
+
+    period_end: date
+    # CURRENT_VALUE か PRIOR_VALUE。
+    value_kind: str
+    # 元の書類。PRIOR_VALUE では翌年度の有価証券報告書。
+    base: edinet.DocumentRow
+    # 提出の古い順。
+    corrections: list[edinet.DocumentRow]
+    saved: bool
 
 
 def days_to_scan(x_conn: sqlite3.Connection, x_now: datetime) -> list[date]:
@@ -123,3 +146,167 @@ def saveDocument(x_conn: sqlite3.Connection, x_row: edinet.DocumentRow) -> None:
 
 def toText(x_day: date | None) -> str | None:
     return None if x_day is None else x_day.isoformat()
+
+
+def plan_years(
+    x_conn: sqlite3.Connection, x_code: str, x_refetch: bool, x_now: datetime
+) -> list[YearPlan]:
+    """対象になり得る決算期の計画。決算期の新しい順。
+
+    10件で止めるのは呼ぶ側（前期の値がない年度は数えないため）。
+    保存済みで取り直しでない年度の corrections は、未取得の訂正だけ。
+    """
+    p_edinetCode = findEdinetCode(x_conn, x_code)
+    p_documents = loadDocuments(x_conn, p_edinetCode)
+    p_first = firstDay(x_now.astimezone(JST).date())
+    p_usable = [
+        row
+        for row, _ in p_documents.values()
+        if not row.withdrawn and row.available and row.submitted_at.date() >= p_first
+    ]
+    p_reports = newestReports(p_usable)
+    p_priors = priorReports(p_reports)
+    p_saved = loadSavedYears(x_conn, x_code)
+    p_plans = []
+    for periodEnd in sorted({*p_reports, *p_priors, *p_saved}, reverse=True):
+        p_isSaved = periodEnd in p_saved
+        if p_isSaved and not x_refetch:
+            # 出どころは変えない。10年の範囲を過ぎた書類にも、訂正はつながる。
+            p_valueKind, p_docId = p_saved[periodEnd]
+            p_base = p_documents[p_docId][0]
+            p_corrections = [
+                row
+                for row in correctionsOf(p_base, p_usable)
+                if not p_documents[row.doc_id][1]
+            ]
+            if p_base.submitted_at.date() < p_first and not p_corrections:
+                continue
+        else:
+            if periodEnd in p_reports:
+                p_valueKind, p_base = CURRENT_VALUE, p_reports[periodEnd]
+            elif periodEnd in p_priors:
+                # 当年の値で保存した年度は、前期の値に置き換えない。
+                if p_isSaved and p_saved[periodEnd][0] == CURRENT_VALUE:
+                    continue
+                p_valueKind, p_base = PRIOR_VALUE, p_priors[periodEnd]
+            else:
+                continue
+            # 取得済みなのに保存がない年度は、取り直しのときだけ読み直す。
+            if not x_refetch and p_documents[p_base.doc_id][1]:
+                continue
+            p_corrections = correctionsOf(p_base, p_usable)
+        p_plans.append(
+            YearPlan(periodEnd, p_valueKind, p_base, p_corrections, p_isSaved)
+        )
+    return p_plans
+
+
+def findEdinetCode(x_conn: sqlite3.Connection, x_code: str) -> str | None:
+    """証券コードから EDINET コード。複数あれば、提出が最も新しい書類のもの。"""
+    # 書類一覧の証券コードは、後ろに 0 が付いた5桁。
+    p_row = x_conn.execute(
+        "SELECT edinet_code FROM edinet_document WHERE sec_code = ?"
+        " ORDER BY submitted_at DESC LIMIT 1",
+        (f"{x_code}0",),
+    ).fetchone()
+    return None if p_row is None else p_row[0]
+
+
+def loadDocuments(
+    x_conn: sqlite3.Connection, x_edinetCode: str | None
+) -> dict[str, tuple[edinet.DocumentRow, bool]]:
+    """その提出者の書類。書類 ID から、(書類, 取得済みか)。"""
+    p_rows = x_conn.execute(
+        "SELECT doc_id, edinet_code, sec_code, doc_type, parent_doc_id,"
+        " period_start, period_end, submitted_at, has_xbrl, withdrawn, available,"
+        " fetched_at FROM edinet_document WHERE edinet_code = ?",
+        (x_edinetCode,),
+    )
+    p_documents = {}
+    for (
+        docId,
+        edinetCode,
+        secCode,
+        docType,
+        parentDocId,
+        periodStart,
+        periodEnd,
+        submittedAt,
+        hasXbrl,
+        withdrawn,
+        available,
+        fetchedAt,
+    ) in p_rows:
+        p_row = edinet.DocumentRow(
+            docId,
+            edinetCode,
+            secCode,
+            docType,
+            parentDocId,
+            toDate(periodStart),
+            toDate(periodEnd),
+            datetime.fromisoformat(submittedAt),
+            bool(hasXbrl),
+            bool(withdrawn),
+            bool(available),
+        )
+        p_documents[docId] = (p_row, fetchedAt is not None)
+    return p_documents
+
+
+def toDate(x_text: str | None) -> date | None:
+    return None if x_text is None else date.fromisoformat(x_text)
+
+
+def submittedOrder(x_row: edinet.DocumentRow) -> tuple[datetime, str]:
+    return x_row.submitted_at, x_row.doc_id
+
+
+def newestReports(
+    x_rows: list[edinet.DocumentRow],
+) -> dict[date, edinet.DocumentRow]:
+    """決算期ごとの有価証券報告書。2件以上あれば、提出の新しいもの。"""
+    p_reports = [
+        row for row in x_rows if row.doc_type == REPORT_TYPE and row.period_end
+    ]
+    return {row.period_end: row for row in sorted(p_reports, key=submittedOrder)}
+
+
+def priorReports(
+    x_reports: dict[date, edinet.DocumentRow],
+) -> dict[date, edinet.DocumentRow]:
+    """前期の決算期ごとの、翌年度の有価証券報告書（読めるデータがあるもの）。"""
+    return {
+        row.period_start - timedelta(days=1): row
+        for row in x_reports.values()
+        if row.has_xbrl and row.period_start
+    }
+
+
+def correctionsOf(
+    x_base: edinet.DocumentRow, x_rows: list[edinet.DocumentRow]
+) -> list[edinet.DocumentRow]:
+    """x_base を元の書類にする、読めるデータのある訂正。提出の古い順。"""
+    p_corrections = [
+        row
+        for row in x_rows
+        if row.doc_type == CORRECTION_TYPE
+        and row.parent_doc_id == x_base.doc_id
+        and row.has_xbrl
+    ]
+    # 元の書類が取り下げられたら、その訂正も使わない。
+    return [] if x_base.withdrawn else sorted(p_corrections, key=submittedOrder)
+
+
+def loadSavedYears(
+    x_conn: sqlite3.Connection, x_code: str
+) -> dict[date, tuple[str, str]]:
+    """保存済みの決算期から、(値の区分, 出どころの書類 ID)。"""
+    p_rows = x_conn.execute(
+        "SELECT period_end, value_kind, doc_id FROM fin_year WHERE code = ?",
+        (x_code,),
+    )
+    return {
+        date.fromisoformat(periodEnd): (valueKind, docId)
+        for periodEnd, valueKind, docId in p_rows
+    }
