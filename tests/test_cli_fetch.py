@@ -13,6 +13,7 @@ from builders import buildBar, buildCompany, buildPage
 
 from assethub import config, db
 from assethub.data import result, store
+from assethub.data.raw_files import RawFiles
 from assethub.integrations import jquants
 
 # isort: off
@@ -686,3 +687,220 @@ def test_002_SPEC_27_result_file_hides_keys_and_keeps_table_shape(fakeClock, dat
     assert p_sections["実行"][2].endswith("| *** |")
     assert p_sections["失敗"][2:] == [r"| 1301 | J-Quants | 失敗 *** *** a\|b |"]
     assert "fake" not in p_path.read_text(encoding="utf-8")
+
+
+MISSING_KEY_REASON = "足りない設定：ASSETHUB_JQUANTS_API_KEY"
+
+
+def replyFourTimes(x_opener, x_status=500, x_body=b"{}"):
+    """1回の呼び出しと再試行3回の、すべてを失敗にする。"""
+    for _ in range(4):
+        x_opener.reply(x_status, x_body)
+
+
+def savePrices(x_dataDir, x_clock, x_code, x_tradeDate):
+    """前の実行で保存した株価を作る。"""
+    p_row = jquants.PriceRow(x_tradeDate, Decimal(1000), Decimal(500), Decimal(1))
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    store.save_prices(p_conn, x_code, [p_row], x_clock.now())
+    p_conn.close()
+
+
+def test_002_AC_24_01_no_saved_list_and_list_error_fails_all_companies(
+    deps, fakeClock, fakeOpener, dataDir, capsys
+):
+    replyFourTimes(fakeOpener)
+
+    p_code = cli.main(["fetch", "1301", "8035"], deps)
+
+    assert p_code == 1
+    assert [request.full_url for request in fakeOpener.requests] == [MASTER_URL] * 4
+    p_sections = readResult(dataDir)
+    p_listReason = "J-Quants の取得に失敗: HTTP 500"
+    assert p_sections["一覧の取得"][2:] == [f"| 失敗 | {p_listReason} |"]
+    assert p_sections["企業ごと"][2:] == [
+        "| 1301 | 失敗 | 保存なし |",
+        "| 8035 | 失敗 | 保存なし |",
+    ]
+    assert p_sections["失敗"][2:] == [
+        f"| 企業の一覧 | J-Quants | {p_listReason} |",
+        "| 1301 | - | 企業の一覧がない |",
+        "| 8035 | - | 企業の一覧がない |",
+    ]
+    assert capsys.readouterr().out.splitlines()[0] == "成功0件、失敗3件"
+    assert ("エラー", "8035", "企業の一覧がない") in readLog(dataDir, fakeClock)
+
+
+def test_002_AC_24_02_saved_list_is_used_when_list_fetch_fails(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301"], False)
+
+    assert fakeOpener.requests[-1].full_url == f"{PRICES_URL}?code=1301"
+    assert [price.trade_date for price in loadPrices(dataDir, "1301")] == [
+        date(2026, 12, 21)
+    ]
+    assert [failure.target for failure in p_run.failures] == [result.LIST_TARGET]
+    assert readResult(dataDir)["企業ごと"][2:] == ["| 1301 | 成功 | 2026-12-21 |"]
+
+
+def test_002_SPEC_01_company_only_in_the_saved_list_is_fetched(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    replyList(fakeOpener, buildCompany("80350"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert len(loadPrices(dataDir, "1301")) == 1
+
+
+def test_002_AC_10_02_price_error_keeps_saved_prices_and_shows_latest_date(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    savePrices(dataDir, fakeClock, "1301", date(2026, 12, 18))
+    p_saved = loadPrices(dataDir, "1301")
+    fakeClock.advance(60)
+    replyList(fakeOpener, buildCompany("13010"))
+    replyFourTimes(fakeOpener)
+
+    p_run = service.run_fetch(deps, ["1301"], False)
+
+    p_reason = "J-Quants の取得に失敗: HTTP 500"
+    assert loadPrices(dataDir, "1301") == p_saved
+    assert p_run.failures == [result.Failure("1301", p_reason, "J-Quants")]
+    p_sections = readResult(dataDir)
+    assert p_sections["企業ごと"][2:] == ["| 1301 | 失敗 | 2026-12-18 |"]
+    assert p_sections["失敗"][2:] == [f"| 1301 | J-Quants | {p_reason} |"]
+    assert ("エラー", "1301", p_reason) in readLog(dataDir, fakeClock)
+
+
+def test_002_AC_13_02_price_fetch_stops_after_four_calls_and_next_company_runs(
+    deps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+
+    assert [request.full_url for request in fakeOpener.requests[1:]] == [
+        *[f"{PRICES_URL}?code=1301"] * 4,
+        f"{PRICES_URL}?code=8035",
+    ]
+    p_sections = readResult(dataDir)
+    assert p_sections["企業ごと"][2:] == [
+        "| 1301 | 失敗 | 保存なし |",
+        "| 8035 | 成功 | 2026-12-21 |",
+    ]
+    assert p_sections["失敗"][2:] == [
+        "| 1301 | J-Quants | J-Quants の取得に失敗: HTTP 500 |"
+    ]
+    assert p_run.successCount == 1
+
+
+def test_002_AC_16_02_out_of_plan_is_reported_and_processing_continues(
+    deps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    p_body = b'{"message": "This API is not available on your subscription."}'
+    replyFourTimes(fakeOpener, 403, p_body)
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+
+    service.run_fetch(deps, ["1301", "8035"], False)
+
+    p_sections = readResult(dataDir)
+    assert p_sections["失敗"][2:] == [
+        "| 1301 | J-Quants | J-Quants の取得に失敗: プランの範囲外（HTTP 403） |"
+    ]
+    assert p_sections["企業ごと"][-1] == "| 8035 | 成功 | 2026-12-21 |"
+
+
+def test_002_SPEC_26_price_save_error_fails_only_that_company(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    savePrices(dataDir, fakeClock, "1301", date(2026, 12, 18))
+    p_saved = loadPrices(dataDir, "1301")
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_price BEFORE INSERT ON price WHEN NEW.code = '1301'"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    p_conn.close()
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+
+    assert loadPrices(dataDir, "1301") == p_saved
+    assert len(loadPrices(dataDir, "8035")) == 1
+    assert p_run.failures == [
+        result.Failure("1301", "保存に失敗: IntegrityError", "保存")
+    ]
+    assert readResult(dataDir)["企業ごと"][2:] == [
+        "| 1301 | 失敗 | 2026-12-18 |",
+        "| 8035 | 成功 | 2026-12-21 |",
+    ]
+
+
+def test_002_SPEC_04_raw_file_error_fails_only_that_company(
+    deps, fakeOpener, dataDir, monkeypatch
+):
+    p_save = RawFiles.saveResponse
+
+    def failFor1301(self, x_kind, x_code, x_page, x_content):
+        if x_code == "1301":
+            raise PermissionError("書けない")
+        return p_save(self, x_kind, x_code, x_page, x_content)
+
+    monkeypatch.setattr(RawFiles, "saveResponse", failFor1301)
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+
+    assert p_run.failures == [
+        result.Failure("1301", "保存に失敗: PermissionError", "保存")
+    ]
+    assert loadPrices(dataDir, "1301") == []
+    assert len(loadPrices(dataDir, "8035")) == 1
+
+
+def test_002_AC_14_03_fetch_without_jquants_key_calls_nothing(
+    fakeClock, fakeOpener, dataDir, capsys
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    p_deps = buildDeps(fakeClock, fakeOpener, dataDir, x_jquantsKey=None)
+
+    p_code = cli.main(["fetch", "1301", "9999"], p_deps)
+
+    assert p_code == 1
+    assert fakeOpener.requests == []
+    assert capsys.readouterr().out.splitlines()[0] == MISSING_KEY_REASON
+    p_sections = readResult(dataDir)
+    assert p_sections["足りない設定"][2:] == ["| ASSETHUB_JQUANTS_API_KEY |"]
+    assert p_sections["一覧の取得"][2:] == [f"| 失敗 | {MISSING_KEY_REASON} |"]
+    assert p_sections["失敗"][2:] == [
+        f"| 企業の一覧 | J-Quants | {MISSING_KEY_REASON} |",
+        f"| 1301 | J-Quants | {MISSING_KEY_REASON} |",
+        "| 9999 | - | 一覧にない |",
+    ]
+
+
+def test_002_SPEC_02_missing_key_without_saved_list_fails_all_companies(
+    fakeClock, fakeOpener, dataDir
+):
+    p_deps = buildDeps(fakeClock, fakeOpener, dataDir, x_jquantsKey=None)
+
+    p_run = service.run_fetch(p_deps, ["1301"], False)
+
+    assert fakeOpener.requests == []
+    assert p_run.failures[1:] == [result.Failure("1301", "企業の一覧がない")]
