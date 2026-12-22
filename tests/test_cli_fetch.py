@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -12,9 +12,10 @@ import pytest
 from builders import buildBar, buildCompany, buildPage
 
 from assethub import config, db
-from assethub.data import result, store
+from assethub.clock import JST
+from assethub.data import derive, documents, extract, result, store
 from assethub.data.raw_files import RawFiles
-from assethub.integrations import jquants
+from assethub.integrations import edinet, jquants
 
 # isort: off
 from assethub import __main__ as entry
@@ -137,7 +138,7 @@ def test_002_AC_01_02_fetch_error_keeps_saved_list_and_reports_reason(
     assert p_run.failures == [result.Failure(result.LIST_TARGET, p_reason, "J-Quants")]
     p_sections = readResult(dataDir)
     assert p_sections["一覧の取得"][2:] == [f"| 失敗 | {p_reason} |"]
-    assert p_sections["失敗"][2:] == [f"| 企業の一覧 | J-Quants | {p_reason} |"]
+    assert p_sections["失敗"][2:] == [f"| 企業の一覧 | J-Quants | - | {p_reason} |"]
     assert readLog(dataDir, fakeClock) == [
         ("情報", "data list", "始め"),
         ("エラー", "企業の一覧", p_reason),
@@ -423,10 +424,10 @@ def test_002_AC_02_02_unknown_code_fails_and_the_other_company_is_saved(
     assert len(fakeOpener.requests) == 2
     p_sections = readResult(dataDir)
     assert p_sections["企業ごと"][2:] == [
-        "| 9999 | 失敗 | 保存なし |",
-        "| 1301 | 成功 | 2026-12-21 |",
+        "| 9999 | 失敗 | 保存なし | 保存なし | - |",
+        "| 1301 | 成功 | 保存なし | 2026-12-21 | - |",
     ]
-    assert p_sections["失敗"][2:] == ["| 9999 | - | 一覧にない |"]
+    assert p_sections["失敗"][2:] == ["| 9999 | - | - | 一覧にない |"]
     assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗1件"
     assert ("エラー", "9999", "一覧にない") in readLog(dataDir, fakeClock)
 
@@ -442,7 +443,7 @@ def test_002_AC_02_03_fetch_one_company_shows_its_result(
     assert p_code == 0
     p_sections = readResult(dataDir)
     assert p_sections["実行"][2].endswith("| 取得 | 1301 |")
-    assert p_sections["企業ごと"][2:] == ["| 1301 | 成功 | 2026-12-21 |"]
+    assert p_sections["企業ごと"][2:] == ["| 1301 | 成功 | 保存なし | 2026-12-21 | - |"]
     [p_path] = (dataDir / "results").iterdir()
     assert capsys.readouterr().out.splitlines() == [
         "成功1件、失敗0件",
@@ -516,7 +517,7 @@ def test_002_AC_10_01_second_fetch_gets_prices_again(
         fakeClock.now().date(),
     )
     assert readSections(p_run.resultPath)["企業ごと"][2:] == [
-        "| 1301 | 成功 | 2026-12-22 |"
+        "| 1301 | 成功 | 保存なし | 2026-12-22 | - |"
     ]
 
 
@@ -601,9 +602,9 @@ def test_002_AC_02_03_one_company_appears_in_result_file(fakeClock, dataDir):
             "| 成功 | - |",
         ],
         "企業ごと": [
-            "| 証券コード | 成否 | 株価の最新の取引日 |",
-            "| --- | --- | --- |",
-            "| 1301 | 成功 | 2026-12-21 |",
+            "| 証券コード | 成否 | 保存されている年度 | 株価の最新の取引日 | 注意 |",
+            "| --- | --- | --- | --- | --- |",
+            "| 1301 | 成功 | 保存なし | 2026-12-21 | - |",
         ],
         "失敗": ["なし"],
         "データ不足・要確認": ["なし"],
@@ -635,14 +636,14 @@ def test_002_SPEC_31_failures_and_missing_items_are_listed(fakeClock, dataDir):
     assert p_sections["実行"][2].endswith("| 取り直し | 1301 9999 |")
     assert p_sections["一覧の取得"][2:] == ["| 失敗 | J-Quants の取得に失敗 |"]
     assert p_sections["企業ごと"][2:] == [
-        "| 1301 | 失敗 | 2026-12-18 |",
-        "| 9999 | 失敗 | 保存なし |",
+        "| 1301 | 失敗 | 保存なし | 2026-12-18 | - |",
+        "| 9999 | 失敗 | 保存なし | 保存なし | - |",
     ]
     assert p_sections["失敗"] == [
-        "| 対象 | 失敗した側 | 理由 |",
-        "| --- | --- | --- |",
-        "| 企業の一覧 | J-Quants | J-Quants の取得に失敗 |",
-        "| 9999 | - | 一覧にない |",
+        "| 対象 | 失敗した側 | 失敗した年度 | 理由 |",
+        "| --- | --- | --- | --- |",
+        "| 企業の一覧 | J-Quants | - | J-Quants の取得に失敗 |",
+        "| 9999 | - | - | 一覧にない |",
     ]
     assert p_sections["データ不足・要確認"] == [
         "| 証券コード | 決算期または取引日 | 項目 | 状態 | 理由 |",
@@ -685,7 +686,7 @@ def test_002_SPEC_27_result_file_hides_keys_and_keeps_table_shape(fakeClock, dat
 
     p_sections = readSections(p_path)
     assert p_sections["実行"][2].endswith("| *** |")
-    assert p_sections["失敗"][2:] == [r"| 1301 | J-Quants | 失敗 *** *** a\|b |"]
+    assert p_sections["失敗"][2:] == [r"| 1301 | J-Quants | - | 失敗 *** *** a\|b |"]
     assert "fake" not in p_path.read_text(encoding="utf-8")
 
 
@@ -719,13 +720,13 @@ def test_002_AC_24_01_no_saved_list_and_list_error_fails_all_companies(
     p_listReason = "J-Quants の取得に失敗: HTTP 500"
     assert p_sections["一覧の取得"][2:] == [f"| 失敗 | {p_listReason} |"]
     assert p_sections["企業ごと"][2:] == [
-        "| 1301 | 失敗 | 保存なし |",
-        "| 8035 | 失敗 | 保存なし |",
+        "| 1301 | 失敗 | 保存なし | 保存なし | - |",
+        "| 8035 | 失敗 | 保存なし | 保存なし | - |",
     ]
     assert p_sections["失敗"][2:] == [
-        f"| 企業の一覧 | J-Quants | {p_listReason} |",
-        "| 1301 | - | 企業の一覧がない |",
-        "| 8035 | - | 企業の一覧がない |",
+        f"| 企業の一覧 | J-Quants | - | {p_listReason} |",
+        "| 1301 | - | - | 企業の一覧がない |",
+        "| 8035 | - | - | 企業の一覧がない |",
     ]
     assert capsys.readouterr().out.splitlines()[0] == "成功0件、失敗3件"
     assert ("エラー", "8035", "企業の一覧がない") in readLog(dataDir, fakeClock)
@@ -745,7 +746,9 @@ def test_002_AC_24_02_saved_list_is_used_when_list_fetch_fails(
         date(2026, 12, 21)
     ]
     assert [failure.target for failure in p_run.failures] == [result.LIST_TARGET]
-    assert readResult(dataDir)["企業ごと"][2:] == ["| 1301 | 成功 | 2026-12-21 |"]
+    assert readResult(dataDir)["企業ごと"][2:] == [
+        "| 1301 | 成功 | 保存なし | 2026-12-21 | - |"
+    ]
 
 
 def test_002_SPEC_01_company_only_in_the_saved_list_is_fetched(
@@ -776,8 +779,8 @@ def test_002_AC_10_02_price_error_keeps_saved_prices_and_shows_latest_date(
     assert loadPrices(dataDir, "1301") == p_saved
     assert p_run.failures == [result.Failure("1301", p_reason, "J-Quants")]
     p_sections = readResult(dataDir)
-    assert p_sections["企業ごと"][2:] == ["| 1301 | 失敗 | 2026-12-18 |"]
-    assert p_sections["失敗"][2:] == [f"| 1301 | J-Quants | {p_reason} |"]
+    assert p_sections["企業ごと"][2:] == ["| 1301 | 失敗 | 保存なし | 2026-12-18 | - |"]
+    assert p_sections["失敗"][2:] == [f"| 1301 | J-Quants | - | {p_reason} |"]
     assert ("エラー", "1301", p_reason) in readLog(dataDir, fakeClock)
 
 
@@ -796,11 +799,11 @@ def test_002_AC_13_02_price_fetch_stops_after_four_calls_and_next_company_runs(
     ]
     p_sections = readResult(dataDir)
     assert p_sections["企業ごと"][2:] == [
-        "| 1301 | 失敗 | 保存なし |",
-        "| 8035 | 成功 | 2026-12-21 |",
+        "| 1301 | 失敗 | 保存なし | 保存なし | - |",
+        "| 8035 | 成功 | 保存なし | 2026-12-21 | - |",
     ]
     assert p_sections["失敗"][2:] == [
-        "| 1301 | J-Quants | J-Quants の取得に失敗: HTTP 500 |"
+        "| 1301 | J-Quants | - | J-Quants の取得に失敗: HTTP 500 |"
     ]
     assert p_run.successCount == 1
 
@@ -817,9 +820,9 @@ def test_002_AC_16_02_out_of_plan_is_reported_and_processing_continues(
 
     p_sections = readResult(dataDir)
     assert p_sections["失敗"][2:] == [
-        "| 1301 | J-Quants | J-Quants の取得に失敗: プランの範囲外（HTTP 403） |"
+        "| 1301 | J-Quants | - | J-Quants の取得に失敗: プランの範囲外（HTTP 403） |"
     ]
-    assert p_sections["企業ごと"][-1] == "| 8035 | 成功 | 2026-12-21 |"
+    assert p_sections["企業ごと"][-1] == "| 8035 | 成功 | 保存なし | 2026-12-21 | - |"
 
 
 def test_002_SPEC_26_price_save_error_fails_only_that_company(
@@ -845,8 +848,8 @@ def test_002_SPEC_26_price_save_error_fails_only_that_company(
         result.Failure("1301", "保存に失敗: IntegrityError", "保存")
     ]
     assert readResult(dataDir)["企業ごと"][2:] == [
-        "| 1301 | 失敗 | 2026-12-18 |",
-        "| 8035 | 成功 | 2026-12-21 |",
+        "| 1301 | 失敗 | 保存なし | 2026-12-18 | - |",
+        "| 8035 | 成功 | 保存なし | 2026-12-21 | - |",
     ]
 
 
@@ -889,9 +892,9 @@ def test_002_AC_14_03_fetch_without_jquants_key_calls_nothing(
     assert p_sections["足りない設定"][2:] == ["| ASSETHUB_JQUANTS_API_KEY |"]
     assert p_sections["一覧の取得"][2:] == [f"| 失敗 | {MISSING_KEY_REASON} |"]
     assert p_sections["失敗"][2:] == [
-        f"| 企業の一覧 | J-Quants | {MISSING_KEY_REASON} |",
-        f"| 1301 | J-Quants | {MISSING_KEY_REASON} |",
-        "| 9999 | - | 一覧にない |",
+        f"| 企業の一覧 | J-Quants | - | {MISSING_KEY_REASON} |",
+        f"| 1301 | J-Quants | - | {MISSING_KEY_REASON} |",
+        "| 9999 | - | - | 一覧にない |",
     ]
 
 
@@ -904,3 +907,204 @@ def test_002_SPEC_02_missing_key_without_saved_list_fails_all_companies(
 
     assert fakeOpener.requests == []
     assert p_run.failures[1:] == [result.Failure("1301", "企業の一覧がない")]
+
+
+def buildDocumentRow(x_docId, x_code, x_periodEnd, x_hasXbrl=True):
+    """書類一覧の有価証券報告書の1行。"""
+    return edinet.DocumentRow(
+        x_docId,
+        f"E{x_code}0",
+        f"{x_code}0",
+        "120",
+        None,
+        date(x_periodEnd.year - 1, 4, 1),
+        x_periodEnd,
+        datetime(x_periodEnd.year, 6, 25, 10, 0, tzinfo=JST),
+        x_hasXbrl,
+        False,
+        True,
+    )
+
+
+def buildYearRows(x_periodEnd, x_rows=()):
+    p_start = date(x_periodEnd.year - 1, 4, 1)
+    return extract.YearRows(p_start, x_periodEnd, "日本基準", True, list(x_rows))
+
+
+def saveYear(x_dataDir, x_clock, x_code, x_periodEnd, x_items):
+    """前の実行で保存した年度を作る。値のある項目は入れない。"""
+    p_report = buildDocumentRow(f"S{x_code}{x_periodEnd.year}", x_code, x_periodEnd)
+    p_plan = documents.YearPlan(
+        x_periodEnd, documents.CURRENT_VALUE, p_report, [], False
+    )
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    store.save_year(
+        p_conn, x_code, p_plan, buildYearRows(x_periodEnd), x_items, x_clock.now()
+    )
+    p_conn.close()
+
+
+def buildFinYear(x_clock, x_periodEnd, x_items):
+    return store.FinYear(
+        buildYearRows(x_periodEnd),
+        x_items,
+        documents.CURRENT_VALUE,
+        "S100TEST",
+        x_clock.now(),
+        store.EDINET_SOURCE,
+        x_clock.now(),
+    )
+
+
+def test_002_AC_02_01_result_file_shows_success_and_saved_years_of_two_companies(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    for periodEnd in (date(2025, 3, 31), date(2026, 3, 31)):
+        saveYear(dataDir, fakeClock, "1301", periodEnd, {})
+    saveYear(
+        dataDir,
+        fakeClock,
+        "8035",
+        date(2026, 3, 31),
+        {"operating_income": derive.notWritten()},
+    )
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301", "8035"], False)
+
+    p_sections = readSections(p_run.resultPath)
+    assert p_sections["企業ごと"][2:] == [
+        "| 1301 | 成功 | 2026-03-31 2025-03-31 | 2026-12-21 | - |",
+        "| 8035 | 成功 | 2026-03-31 | 2026-12-21 | - |",
+    ]
+    assert p_sections["データ不足・要確認"][2:] == [
+        "| 8035 | 2026-03-31 | 営業利益 | データ不足 | 書類に記載がない |"
+    ]
+
+
+def test_002_SPEC_31_all_missing_and_review_items_of_saved_years_are_listed(
+    fakeClock, dataDir
+):
+    p_newItems = {
+        "operating_income": derive.ItemResult(
+            None, derive.NEEDS_REVIEW, "数値として読めない：1,000"
+        ),
+        "net_sales": derive.ItemResult(100, derive.HAS_VALUE),
+        "cash_and_deposits": derive.notWritten(),
+    }
+    p_years = [
+        buildFinYear(fakeClock, date(2026, 3, 31), p_newItems),
+        buildFinYear(fakeClock, date(2014, 3, 31), {"eps": derive.notWritten()}),
+    ]
+    p_prices = [buildPrice(fakeClock, date(2026, 12, 21), x_close=None)]
+    p_company = result.CompanyResult("1301", True, p_prices, p_years)
+    p_run = buildRun(fakeClock, codes=["1301"], companies=[p_company])
+
+    p_sections = readSections(result.writeResult(p_run, dataDir, []))
+
+    assert p_sections["データ不足・要確認"][2:] == [
+        "| 1301 | 2026-03-31 | 現金及び預金 | データ不足 | 書類に記載がない |",
+        "| 1301 | 2026-03-31 | 営業利益 | 要確認 | 数値として読めない：1,000 |",
+        "| 1301 | 2014-03-31 | 1株あたり利益 | データ不足 | 書類に記載がない |",
+        "| 1301 | 2026-12-21 | 終値 | データ不足 | 値が空 |",
+    ]
+
+
+def test_002_SPEC_05_failure_shows_the_side_and_the_failed_year(fakeClock, dataDir):
+    p_failure = result.Failure(
+        "1301", "EDINET の取得に失敗: HTTP 500", "EDINET", date(2025, 3, 31)
+    )
+    p_run = buildRun(fakeClock, failures=[p_failure])
+
+    p_sections = readSections(result.writeResult(p_run, dataDir, []))
+
+    assert p_sections["失敗"][2:] == [
+        "| 1301 | EDINET | 2025-03-31 | EDINET の取得に失敗: HTTP 500 |"
+    ]
+
+
+def test_002_AC_05_02_value_without_document_id_is_not_saved_and_reason_is_shown(
+    fakeClock, dataDir
+):
+    p_periodEnd = date(2026, 3, 31)
+    p_row = extract.Row(
+        extract.NO_SECTION, "c:NetSales", False, "売上高", 100, None, 1, 1
+    )
+    p_report = buildDocumentRow("S100TEST", "1301", p_periodEnd)
+    p_plan = documents.YearPlan(
+        p_periodEnd, documents.CURRENT_VALUE, p_report, [], False
+    )
+    p_items = {"net_sales": derive.ItemResult(100, derive.HAS_VALUE)}
+    p_conn = db.connect(dataDir / "assethub.db")
+
+    with pytest.raises(store.MissingDocumentId) as p_info:
+        store.save_year(
+            p_conn,
+            "1301",
+            p_plan,
+            buildYearRows(p_periodEnd, [p_row]),
+            p_items,
+            fakeClock.now(),
+        )
+
+    assert store.load_years(p_conn, "1301") == []
+    p_conn.close()
+    p_failure = result.missingIdFailure(p_info.value, p_periodEnd)
+    p_company = result.CompanyResult("1301", False, [])
+    p_run = buildRun(fakeClock, companies=[p_company], failures=[p_failure])
+    p_sections = readSections(result.writeResult(p_run, dataDir, []))
+    assert p_sections["失敗"][2:] == [
+        "| 1301 | 保存 | 2026-03-31 | 書類 ID がない: 売上高, 行:売上高 |"
+    ]
+
+
+def test_002_SPEC_17_four_notices_are_shown_with_period_and_document(
+    fakeClock, dataDir
+):
+    p_periodEnd = date(2026, 3, 31)
+    p_notices = [
+        documents.Notice(documents.NO_XBRL_REPORT, p_periodEnd, "S100AAAA"),
+        documents.Notice(documents.NO_XBRL_CORRECTION, p_periodEnd, "S100BBBB"),
+        documents.Notice(documents.WITHDRAWN_SOURCE, p_periodEnd, "S100CCCC"),
+        documents.Notice(documents.UNKNOWN_PARENT, None, "S100DDDD"),
+    ]
+    p_company = result.CompanyResult("1301", True, [], notices=p_notices)
+    p_run = buildRun(fakeClock, companies=[p_company])
+
+    p_sections = readSections(result.writeResult(p_run, dataDir, []))
+
+    p_texts = [
+        "有価証券報告書に読めるデータがない（決算期 2026-03-31、書類 ID S100AAAA）",
+        "訂正報告書に読めるデータがない（決算期 2026-03-31、書類 ID S100BBBB）",
+        "元の書類が取り下げられた（決算期 2026-03-31、書類 ID S100CCCC）",
+        "訂正の元の書類が分からない（書類 ID S100DDDD）",
+    ]
+    p_cell = " / ".join(p_texts)
+    assert p_sections["企業ごと"][2:] == [
+        f"| 1301 | 成功 | 保存なし | 保存なし | {p_cell} |"
+    ]
+    assert p_run.successCount == 1
+
+
+def test_002_SPEC_05_notice_of_a_report_without_xbrl_does_not_fail_the_company(
+    deps, fakeClock, fakeOpener, dataDir, capsys
+):
+    p_report = buildDocumentRow("S100AAAA", "1301", date(2026, 3, 31), False)
+    p_conn = db.connect(dataDir / "assethub.db")
+    documents.saveDay(p_conn, date(2026, 12, 21), [p_report], fakeClock.now())
+    p_conn.close()
+    replyList(fakeOpener, buildCompany("13010"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_code = cli.main(["fetch", "1301"], deps)
+
+    assert p_code == 0
+    assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗0件"
+    p_notice = (
+        "有価証券報告書に読めるデータがない（決算期 2026-03-31、書類 ID S100AAAA）"
+    )
+    assert readResult(dataDir)["企業ごと"][2:] == [
+        f"| 1301 | 成功 | 保存なし | 2026-12-21 | {p_notice} |"
+    ]
