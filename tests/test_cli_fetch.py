@@ -1,6 +1,7 @@
 """命令から結果ファイルまでの通し。"""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from conftest import FakeResponse
 
 from assethub import config, db
 from assethub.clock import JST
-from assethub.data import derive, documents, extract, items, result, store
+from assethub.data import derive, documents, extract, items, result, store, xbrl
 from assethub.data.raw_files import RawFiles
 from assethub.integrations import edinet, jquants
 from assethub.logs import DayLog
@@ -2008,3 +2009,144 @@ def test_002_SPEC_05_four_notices_are_logged_as_warnings(
     assert [line for line in readLog(dataDir, fakeClock) if line[0] == "注意"] == [
         ("注意", "1301", result.noticeText(notice)) for notice in p_notices
     ]
+
+
+# ここから想定外の例外は、その年度だけの失敗にする（002-F-05、002-SPEC-04）。
+UNEXPECTED_PLACE = r"assethub/data/service\.py:\d+、発生元 test_cli_fetch\.py:\d+"
+
+
+def failFirstCall(x_monkeypatch, x_module, x_name, x_error):
+    """x_module.x_name の最初の呼び出しだけを、x_error にする。"""
+    p_original = getattr(x_module, x_name)
+    p_calls = []
+
+    def failOnce(*x_args, **x_options):
+        p_calls.append(x_args)
+        if len(p_calls) == 1:
+            raise x_error
+        return p_original(*x_args, **x_options)
+
+    x_monkeypatch.setattr(x_module, x_name, failOnce)
+    return p_calls
+
+
+def replyCorrectedAndOtherCompany(x_opener):
+    """訂正がある 1301 と、IFRS の 8035。"""
+    replyList(x_opener, buildCompany("13010"), buildCompany("80350"))
+    replyDocumentLists(
+        x_opener,
+        buildReport("S100JPAA", "1301"),
+        buildReport("S100JPBB", "1301", x_parentId="S100JPAA"),
+        buildReport("S100IFRS", "8035"),
+    )
+    replyCompany(x_opener, "1301", buildJapanZip(), buildJapanZip(1500))
+    replyCompany(x_opener, "8035", buildIfrsZip())
+
+
+@pytest.mark.parametrize(
+    ("x_module", "x_name", "x_side"),
+    [
+        (extract, "extract_year", "EDINET"),
+        (derive, "overlay", "EDINET"),
+        (derive, "derive_items", "EDINET"),
+        (store, "save_year", "保存"),
+    ],
+)
+def test_002_AC_23_02_unexpected_error_fails_only_that_year(
+    finDeps,
+    fakeClock,
+    fakeOpener,
+    dataDir,
+    capsys,
+    monkeypatch,
+    x_module,
+    x_name,
+    x_side,
+):
+    replyCorrectedAndOtherCompany(fakeOpener)
+    p_error = RuntimeError(f"壊れた {EDINET_KEY} {FAKE_KEY}")
+    failFirstCall(monkeypatch, x_module, x_name, p_error)
+
+    p_code = cli.main(["fetch", "1301", "8035"], finDeps)
+
+    assert p_code == 1
+    p_screen = capsys.readouterr()
+    assert p_screen.out.splitlines()[0] == "成功1件、失敗1件"
+    assert savedPeriods(dataDir) == [PRIOR_END]
+    assert len(loadYears(dataDir, "8035")) == 2
+    assert len(loadPrices(dataDir, "1301")) == 1
+    # 失敗した年度で使う書類は、取得済みにしない。
+    assert loadFetchedIds(dataDir) == ["S100IFRS"]
+    [p_failure] = readResult(dataDir)["失敗"][2:]
+    p_pattern = (
+        rf"\| 1301 \| {x_side} \| 2026-03-31 \| (予想外のエラー: RuntimeError"
+        rf"（書類 ID S100JPAA、S100JPBB、{UNEXPECTED_PLACE}）) \|"
+    )
+    p_match = re.fullmatch(p_pattern, p_failure)
+    assert p_match, p_failure
+    p_log = readLog(dataDir, fakeClock)
+    assert ("エラー", "1301", f"決算期 2026-03-31 {p_match[1]}") in p_log
+    p_outputs = p_screen.out + p_screen.err + str(p_log) + str(readResult(dataDir))
+    assert EDINET_KEY not in p_outputs
+    assert FAKE_KEY not in p_outputs
+
+
+def test_002_SPEC_04_unexpected_read_error_fails_the_years_of_that_document(
+    finDeps, fakeOpener, dataDir, monkeypatch
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(
+        fakeOpener,
+        buildReport("S100JPAA", "1301"),
+        buildReport("S100OLD1", "1301", 2024),
+    )
+    replyCompany(fakeOpener, "1301", buildJapanZip(), buildYearZip(2024))
+    p_calls = failFirstCall(monkeypatch, xbrl, "read_filing", KeyError("壊れた"))
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert [(row.side, row.period_end) for row in p_run.failures] == [
+        ("EDINET", CURRENT_END),
+        ("EDINET", PRIOR_END),
+    ]
+    p_pattern = rf"予想外のエラー: KeyError（書類 ID S100JPAA、{UNEXPECTED_PLACE}）"
+    assert all(re.fullmatch(p_pattern, row.reason) for row in p_run.failures)
+    assert savedPeriods(dataDir) == marchEnds(2024, 2023)
+    assert loadFetchedIds(dataDir) == ["S100OLD1"]
+    # 失敗した書類は、1回の実行で読み直さない（書類2件で2回）。
+    assert len(p_calls) == 2
+    assert p_run.resultPath.exists()
+
+
+def test_002_SPEC_04_reason_shows_the_file_and_line_of_the_product_code(
+    finDeps, fakeOpener, dataDir, monkeypatch
+):
+    p_derive = derive.derive_items
+    # 対応表がないと、計算の中で例外になる。
+    monkeypatch.setattr(
+        derive, "derive_items", lambda x_rows, x_itemMap: p_derive(x_rows, None)
+    )
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    p_pattern = (
+        r"予想外のエラー: AttributeError"
+        r"（書類 ID S1002026、assethub/data/derive\.py:\d+）"
+    )
+    assert len(p_run.failures) == 2
+    assert all(re.fullmatch(p_pattern, row.reason) for row in p_run.failures)
+
+
+@pytest.mark.parametrize(
+    ("x_module", "x_name"),
+    [(xbrl, "read_filing"), (derive, "derive_items"), (store, "save_year")],
+)
+def test_002_SPEC_04_interrupt_is_not_turned_into_a_year_failure(
+    finDeps, fakeOpener, dataDir, monkeypatch, x_module, x_name
+):
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+    failFirstCall(monkeypatch, x_module, x_name, KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        service.run_fetch(finDeps, ["1301"], False)
