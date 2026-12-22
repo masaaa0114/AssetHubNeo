@@ -1,4 +1,4 @@
-"""保存の土台。表の作成と、全部保存するか何も保存しないかの取引（002-SPEC-26）。"""
+"""保存の土台と保存の単位（002-SPEC-26）、企業の一覧の保存と読み出し。"""
 
 import sqlite3
 from contextlib import closing
@@ -6,6 +6,8 @@ from contextlib import closing
 import pytest
 
 from assethub import db
+from assethub.data import store
+from assethub.integrations.jquants import CompanyRow
 
 # plan §3 の表。表の名前: (主キーの列, 主キーでない列)
 PLAN_TABLES = {
@@ -191,3 +193,76 @@ def test_002_SPEC_26_original_error_remains_when_sqlite_already_rolled_back(data
             )
 
         assert readYears(p_conn) == [("2025-03-31", "100")]
+
+
+THREE_COMPANIES = [
+    CompanyRow("1301", "架空水産", "水産・農林業"),
+    CompanyRow("5713", "架空鉱山", "非鉄金属"),
+    CompanyRow("8035", "架空商事", "卸売業"),
+]
+
+
+def buildSaved(x_row, x_fetchedAt):
+    """保存した1行を読み出したときの形。"""
+    return store.Company(
+        x_row.code, x_row.name, x_row.sector33, "J-Quants", x_fetchedAt
+    )
+
+
+def test_002_AC_01_01_companies_are_saved_with_source_and_time(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        assert store.load_companies(p_conn) == {}
+        store.save_companies(p_conn, THREE_COMPANIES, fakeClock.now())
+
+    with openDb(dataDir) as p_conn:
+        assert store.load_companies(p_conn) == {
+            row.code: buildSaved(row, fakeClock.now()) for row in THREE_COMPANIES
+        }
+
+
+def test_002_AC_01_03_new_sector_and_name_replace_saved_ones(dataDir, fakeClock):
+    p_changed = CompanyRow("8035", "架空ホールディングス", "情報・通信業")
+    with openDb(dataDir) as p_conn:
+        store.save_companies(p_conn, THREE_COMPANIES, fakeClock.now())
+        fakeClock.advance(86400)
+
+        store.save_companies(p_conn, [*THREE_COMPANIES[:2], p_changed], fakeClock.now())
+
+        p_saved = store.load_companies(p_conn)
+        assert len(p_saved) == 3
+        assert p_saved["8035"] == buildSaved(p_changed, fakeClock.now())
+
+
+def test_002_SPEC_01_company_missing_from_new_response_is_kept(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        p_firstTime = fakeClock.now()
+        store.save_companies(p_conn, THREE_COMPANIES, p_firstTime)
+        fakeClock.advance(86400)
+
+        store.save_companies(p_conn, THREE_COMPANIES[:1], fakeClock.now())
+
+        assert store.load_companies(p_conn) == {
+            "1301": buildSaved(THREE_COMPANIES[0], fakeClock.now()),
+            "5713": buildSaved(THREE_COMPANIES[1], p_firstTime),
+            "8035": buildSaved(THREE_COMPANIES[2], p_firstTime),
+        }
+
+
+def test_002_SPEC_26_failed_save_of_companies_keeps_previous_list(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        p_firstTime = fakeClock.now()
+        store.save_companies(p_conn, THREE_COMPANIES, p_firstTime)
+        fakeClock.advance(86400)
+        # 1行目と2行目は保存でき、3行目で失敗する（コードがない行は表が受け付けない）。
+        p_rows = [
+            CompanyRow("1301", "新しい名前", "鉱業"),
+            CompanyRow("9433", "架空通信", "情報・通信業"),
+            CompanyRow(None, "コードなし", "卸売業"),
+        ]
+
+        with pytest.raises(sqlite3.IntegrityError):
+            store.save_companies(p_conn, p_rows, fakeClock.now())
+
+        assert store.load_companies(p_conn) == {
+            row.code: buildSaved(row, p_firstTime) for row in THREE_COMPANIES
+        }
