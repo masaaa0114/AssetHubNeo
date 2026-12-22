@@ -42,6 +42,9 @@ class RunResult:
     companies: Sequence[CompanyResult]
     failures: Sequence[Failure]
     missingSettings: Sequence[str]
+    # 結果ファイルを書いた後に、どちらかを入れる。
+    resultPath: Path | None = None
+    resultError: str | None = None
 
 
 def writeResult(

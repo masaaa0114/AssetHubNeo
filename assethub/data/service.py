@@ -3,7 +3,7 @@
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.request import OpenerDirector
 
 from assethub import config, db
@@ -61,8 +61,14 @@ def run_list(x_deps: Deps) -> result.RunResult:
         failures=p_failures,
         missingSettings=p_missingSettings,
     )
-    result.writeResult(p_run, p_settings.data_dir, p_secrets)
-    return p_run
+    try:
+        p_path = result.writeResult(p_run, p_settings.data_dir, p_secrets)
+    except OSError as p_err:
+        # 保存済みのデータは残し、理由を返して画面に出させる（002-SPEC-31）。
+        p_reason = f"結果ファイルを書けない: {type(p_err).__name__}"
+        p_dayLog.error("結果ファイル", p_reason)
+        return replace(p_run, resultError=p_reason)
+    return replace(p_run, resultPath=p_path)
 
 
 def updateCompanies(
@@ -91,6 +97,9 @@ def updateCompanies(
     try:
         for page, body in enumerate(p_bodies, start=1):
             x_rawFiles.saveResponse("master", "all", page, body)
+        if not p_companies:
+            p_reason = "J-Quants の取得に失敗: 一覧が0件"
+            return result.Failure(result.LIST_TARGET, p_reason, "J-Quants")
         with closing(db.connect(p_settings.data_dir / "assethub.db")) as p_conn:
             store.save_companies(p_conn, p_companies, x_deps.clock.now())
     except (OSError, sqlite3.Error) as p_err:

@@ -1,0 +1,93 @@
+# AssetHubNeo
+
+日本株の企業の一覧、財務、株価を自分の PC に取り込む道具です。今使える命令は、上場企業の一覧の取り直し（`data list`）だけです。
+
+## 環境の作り方
+
+Python 3.12 を使います。リポジトリの直下で、次を実行します（PowerShell）。
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+テストと書き方の検査もする場合は、`requirements.txt` の代わりに `requirements-dev.txt` を使います。
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest
+python -m ruff check . --extend-exclude docs/backup
+```
+
+## `.env` の作り方
+
+`.env.example` を `.env` という名前でコピーして、`=` の後ろに API キーを書きます。
+
+| 項目の名前 | 中身 | `data list` で要るか |
+| --- | --- | --- |
+| `ASSETHUB_EDINET_API_KEY` | EDINET API の API キー | 要らない |
+| `ASSETHUB_JQUANTS_API_KEY` | J-Quants API V2 の API キー | 要る |
+
+`.env` は Git に入れません。鍵は他の場所に書かず、人に見せないでください。
+
+## 命令
+
+リポジトリの直下で実行します。
+
+```powershell
+python -m assethub data list
+```
+
+上場企業の一覧を J-Quants から取り直して保存します。画面には、成功と失敗の件数と、結果ファイルのパスが出ます。
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 失敗が0件 |
+| 1 | 失敗が1件以上（取得や保存の失敗、足りない設定、結果ファイルを書けない、予想外のエラー） |
+| 2 | 命令の書き方の誤り。何も実行しません |
+
+取り込んだものは `data/` に置きます（Git に入れません）。
+
+| 置くもの | 場所 |
+| --- | --- |
+| 保存データ | `data/assethub.db` |
+| 生ファイル（受け取った応答） | `data/raw/`（90日で削除） |
+| 結果ファイル | `data/results/`（実行ごとに新しく作る） |
+| ログ | `data/logs/`（90日で削除） |
+
+## 1つずつ動かす
+
+命令は1つずつ動かしてください。同時に2つ動かすことは想定しておらず、止める仕組みもありません。
+
+## 保存データを手でコピーして残す・戻す
+
+自動のバックアップはありません。次の作業の前には、必ず `data/assethub.db` をコピーしてください。
+
+- 書類の取り直し
+- 多くの企業を足す取り込み
+- このプログラムの版の更新
+
+残すとき（命令が動いていないときに行います）
+
+```powershell
+Copy-Item data\assethub.db data\assethub-backup.db
+```
+
+`data\assethub.db-journal` というファイルがある場合は、前の命令が保存の途中で止まっています。先に命令をもう一度実行して、このファイルがなくなってからコピーしてください。
+
+戻すとき（命令が動いていないときに行います。今の保存データは上書きされます）
+
+```powershell
+Remove-Item data\assethub.db-journal -ErrorAction SilentlyContinue
+Copy-Item data\assethub-backup.db data\assethub.db -Force
+```
+
+## 使う外部サービス
+
+| サービス | 使うもの | 使う命令 |
+| --- | --- | --- |
+| J-Quants API V2（`https://api.jquants.com/v2`） | 上場企業の一覧（株価は今後の版で使う） | `data list` |
+| EDINET API v2（`https://api.edinet-fsa.go.jp/api/v2`） | 有価証券報告書（今後の版で使う） | まだない |
+
+呼び出しの間隔と再試行の秒数は `config/data.toml` にあります。
