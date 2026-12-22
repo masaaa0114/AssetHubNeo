@@ -1190,3 +1190,91 @@ def test_rejects_an_unknown_item_name_in_a_merged_line(tmp_path):
 
     with pytest.raises(ValueError, match="borrowing"):
         items.load_item_map(p_path)
+
+
+# ここから、発行済株式数の提出日時点の値（【発行済株式】の表は提出日の文脈）。
+SHARES_AT_YEAR_END = (
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc"
+)
+SHARES_AT_FILING = (
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc"
+)
+SHARES_SUMMARY = "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults"
+
+
+def shareFact(x_concept, x_value, x_context="FilingDateInstant"):
+    return builders.buildFact(x_concept, x_value, x_context, x_decimals="0")
+
+
+@pytest.mark.parametrize("x_concept", [SHARES_AT_YEAR_END, SHARES_AT_FILING])
+def test_002_AC_22_01_takes_the_issued_shares_tagged_at_the_filing_date(x_concept):
+    p_facts = [
+        *balanceFacts(),
+        # 種類ごとの値は、会社全体の値にしない。
+        shareFact(x_concept, "900", "FilingDateInstant_OrdinaryShareMember"),
+        shareFact(x_concept, "1000"),
+    ]
+
+    assert itemValue(extractYear(p_facts), "shares_issued") == 1000
+
+
+@pytest.mark.parametrize(
+    ("x_concept", "x_context"),
+    [
+        (SHARES_AT_YEAR_END, "CurrentYearInstant"),
+        (SHARES_SUMMARY, "CurrentYearInstant_NonConsolidatedMember"),
+    ],
+)
+def test_002_AC_22_01_prefers_the_issued_shares_at_the_year_end(x_concept, x_context):
+    p_facts = [
+        *balanceFacts(),
+        shareFact(SHARES_AT_FILING, "1200"),
+        shareFact(x_concept, "1000", x_context),
+    ]
+
+    assert itemValue(extractYear(p_facts), "shares_issued") == 1000
+
+
+def test_002_AC_22_01_prefers_the_year_end_context_of_the_same_element():
+    p_facts = [
+        *balanceFacts(),
+        shareFact(SHARES_AT_YEAR_END, "1200"),
+        shareFact(SHARES_AT_YEAR_END, "1000", "CurrentYearInstant"),
+    ]
+
+    assert itemValue(extractYear(p_facts), "shares_issued") == 1000
+
+
+def test_002_AC_22_01_does_not_take_the_shares_of_a_class_as_the_company_total():
+    p_facts = [
+        *balanceFacts(),
+        shareFact(SHARES_AT_YEAR_END, "900", "FilingDateInstant_OrdinaryShareMember"),
+        shareFact(
+            SHARES_AT_FILING, "100", "FilingDateInstant_ClassAPreferredSharesMember"
+        ),
+    ]
+
+    assert itemValue(extractYear(p_facts), "shares_issued") is None
+
+
+def test_002_AC_22_01_does_not_use_the_filing_date_shares_for_the_prior_year():
+    p_facts = [
+        *balanceFacts(),
+        shareFact(SHARES_AT_YEAR_END, "1000"),
+        shareFact(SHARES_AT_FILING, "1200"),
+    ]
+
+    assert itemValue(extractYear(p_facts, "prior"), "shares_issued") is None
+
+
+def test_002_AC_22_01_does_not_take_other_items_at_the_filing_date():
+    p_facts = [
+        *balanceFacts(),
+        builders.buildFact("jppfs_cor:TreasuryStock", "5", "FilingDateInstant"),
+        shareFact(SHARES_SUMMARY, "1000"),
+    ]
+
+    p_rows = extractYear(p_facts)
+
+    assert itemValue(p_rows, "treasury_shares") is None
+    assert itemValue(p_rows, "shares_issued") is None
