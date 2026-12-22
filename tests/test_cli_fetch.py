@@ -1313,6 +1313,7 @@ def test_002_AC_03_01_three_companies_all_succeed(finDeps, fakeOpener, dataDir, 
     assert p_code == 0
     assert capsys.readouterr().out.splitlines()[0] == "成功3件、失敗0件"
     assert readResult(dataDir)["失敗"] == ["なし"]
+    assert [len(loadYears(dataDir, code)) for code in p_codes] == [2, 2, 2]
 
 
 def test_002_AC_05_01_every_saved_number_has_source_time_and_document(
@@ -1357,6 +1358,7 @@ def test_002_AC_17_01_all_numbers_of_successful_years_can_be_read(
 
     p_run = service.run_fetch(finDeps, ["1301", "8035"], False)
 
+    assert [len(company.years) for company in p_run.companies] == [2, 2]
     for company in p_run.companies:
         assert loadYears(dataDir, company.code) == list(company.years)
         for year in company.years:
