@@ -14,21 +14,34 @@ from assethub.masking import mask
 
 # `.env`、config/、data/ はリポジトリの直下（どこから実行しても同じ場所）。
 ROOT = Path(__file__).resolve().parents[2]
-USAGE = "使い方: python -m assethub data list"
+USAGE = (
+    "使い方: python -m assethub data list\n"
+    "        python -m assethub data fetch <証券コード>..."
+)
 
 
 def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
     """`data` より後ろの語を受け取り、終了コードを返す。"""
-    if x_argv != ["list"]:
+    p_command, p_codes = x_argv[:1], x_argv[1:]
+    p_isList = p_command == ["list"] and not p_codes
+    p_isFetch = (
+        p_command == ["fetch"]
+        and bool(p_codes)
+        and not any(code.startswith("-") for code in p_codes)
+    )
+    if not (p_isList or p_isFetch):
         # 書き方の誤りは、設定も読まず、何も呼ばず、何も作らない（002-SPEC-03）。
         print(USAGE, file=sys.stderr)
         return 2
     p_deps = buildDeps() if x_deps is None else x_deps
     try:
-        p_run = service.run_list(p_deps)
+        if p_isList:
+            p_run = service.run_list(p_deps)
+        else:
+            p_run = service.run_fetch(p_deps, p_codes, False)
         return showResult(p_run)
     except Exception as p_err:  # noqa: BLE001 予想外の例外も1行にする（plan §1.9）
-        reportUnexpected(p_err, p_deps)
+        reportUnexpected(p_err, p_deps, f"data {x_argv[0]}")
         return 1
 
 
@@ -54,7 +67,7 @@ def showResult(x_run: result.RunResult) -> int:
     return 1 if x_run.failures else 0
 
 
-def reportUnexpected(x_error: Exception, x_deps: service.Deps) -> None:
+def reportUnexpected(x_error: Exception, x_deps: service.Deps, x_place: str) -> None:
     """予想外の例外を、鍵を伏せた1行にして画面とログに出す（002-SPEC-27）。"""
     p_settings = x_deps.settings
     p_secrets = p_settings.secrets()
@@ -65,4 +78,4 @@ def reportUnexpected(x_error: Exception, x_deps: service.Deps) -> None:
     # ログを書けないことが原因の場合もあるので、書けなければ画面だけにする。
     with suppress(OSError):
         p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
-        p_dayLog.error("data list", p_message)
+        p_dayLog.error(x_place, p_message)

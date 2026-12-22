@@ -48,8 +48,10 @@ class RunResult:
 
     @property
     def successCount(self) -> int:
-        """画面とログに出す成功の件数。一覧の取得は、全体で1件。"""
-        return 0 if self.failures else 1
+        """画面とログに出す成功の件数。一覧の取得は全体で1件、ほかは企業ごと。"""
+        if self.command == "list":
+            return 0 if self.failures else 1
+        return sum(company.succeeded for company in self.companies)
 
 
 def writeResult(

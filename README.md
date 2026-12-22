@@ -1,6 +1,6 @@
 # AssetHubNeo
 
-日本株の企業の一覧、財務、株価を自分の PC に取り込む道具です。今使える命令は、上場企業の一覧の取り直し（`data list`）だけです。
+日本株の企業の一覧、財務、株価を自分の PC に取り込む道具です。今使える命令は、上場企業の一覧の取り直し（`data list`）と、指定した企業の株価の取り込み（`data fetch`）です。財務の取り込みは今後の版で足します。
 
 ## 環境の作り方
 
@@ -24,7 +24,7 @@ python -m ruff check . --extend-exclude docs/backup
 
 `.env.example` を `.env` という名前でコピーして、`=` の後ろに API キーを書きます。
 
-| 項目の名前 | 中身 | `data list` で要るか |
+| 項目の名前 | 中身 | `data list`・`data fetch` で要るか |
 | --- | --- | --- |
 | `ASSETHUB_EDINET_API_KEY` | EDINET API の API キー | 要らない |
 | `ASSETHUB_JQUANTS_API_KEY` | J-Quants API V2 の API キー | 要る |
@@ -37,9 +37,15 @@ python -m ruff check . --extend-exclude docs/backup
 
 ```powershell
 python -m assethub data list
+python -m assethub data fetch 1301 8035
 ```
 
-上場企業の一覧を J-Quants から取り直して保存します。画面には、成功と失敗の件数と、結果ファイルのパスが出ます。
+| 命令 | すること |
+| --- | --- |
+| `data list` | 上場企業の一覧を J-Quants から取り直して保存します |
+| `data fetch <証券コード>...` | 一覧を取り直してから、指定した企業の株価を指定の順に取り込みます。証券コードは空白で区切ります。同じコードは1社として扱います。一覧にないコードは失敗になります |
+
+画面には、成功と失敗の件数と、結果ファイルのパスが出ます。`data fetch` の件数は企業ごとです。
 
 | 終了コード | 意味 |
 | --- | --- |
@@ -87,7 +93,8 @@ Copy-Item data\assethub-backup.db data\assethub.db -Force
 
 | サービス | 使うもの | 使う命令 |
 | --- | --- | --- |
-| J-Quants API V2（`https://api.jquants.com/v2`） | 上場企業の一覧（株価は今後の版で使う） | `data list` |
+| J-Quants API V2（`https://api.jquants.com/v2`） | 上場企業の一覧 | `data list`、`data fetch` |
+| J-Quants API V2（同上） | 日次の株価 | `data fetch` |
 | EDINET API v2（`https://api.edinet-fsa.go.jp/api/v2`） | 有価証券報告書（今後の版で使う） | まだない |
 
 呼び出しの間隔と再試行の秒数は `config/data.toml` にあります。

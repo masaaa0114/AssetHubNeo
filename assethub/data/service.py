@@ -1,7 +1,7 @@
 """命令の全体の流れ（取得、保存、結果ファイル、ログ）。"""
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from urllib.request import OpenerDirector
@@ -37,13 +37,14 @@ def run_list(x_deps: Deps) -> result.RunResult:
     p_dayLog.deleteOld()
     p_dayLog.info("data list", "始め")
 
+    p_client = createClient(x_deps)
     p_missingSettings = []
     if p_settings.jquants_api_key is None:
         p_missingSettings.append(config.JQUANTS_KEY_NAME)
         p_reason = f"足りない設定：{config.JQUANTS_KEY_NAME}"
         p_failure = result.Failure(result.LIST_TARGET, p_reason, "J-Quants")
     else:
-        p_failure = updateCompanies(x_deps, p_rawFiles, p_dayLog)
+        p_failure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
 
     p_failures = []
     if p_failure is not None:
@@ -57,25 +58,79 @@ def run_list(x_deps: Deps) -> result.RunResult:
         failures=p_failures,
         missingSettings=p_missingSettings,
     )
-    p_dayLog.info(
-        "data list", f"終わり: 成功{p_run.successCount}件、失敗{len(p_failures)}件"
+    return finishRun(x_deps, p_run, p_dayLog)
+
+
+def run_fetch(
+    x_deps: Deps, x_codes: Sequence[str], x_refetch: bool
+) -> result.RunResult:
+    """一覧を取り直してから、指定の順に各社の株価を保存する（002-SPEC-03）。
+
+    x_refetch は書類の取り直しの指定。株価はいつも取り直すので、ここでは使わない。
+    """
+    p_settings = x_deps.settings
+    p_startedAt = x_deps.clock.now()
+    p_secrets = p_settings.secrets()
+    p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
+    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_dayLog)
+    p_rawFiles.deleteOld()
+    p_dayLog.deleteOld()
+    p_dayLog.info("data fetch", "始め")
+
+    p_client = createClient(x_deps)
+    p_failures = []
+    p_listFailure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
+    if p_listFailure is not None:
+        p_failures.append(p_listFailure)
+        p_dayLog.error(p_listFailure.target, p_listFailure.reason)
+
+    p_codes = list(dict.fromkeys(x_codes))
+    p_companies = []
+    with closing(db.connect(p_settings.data_dir / "assethub.db")) as p_conn:
+        p_saved = store.load_companies(p_conn)
+        for code in p_codes:
+            if code in p_saved:
+                updatePrices(x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code)
+            else:
+                p_failure = result.Failure(code, "一覧にない")
+                p_failures.append(p_failure)
+                p_dayLog.error(p_failure.target, p_failure.reason)
+            p_prices = store.load_prices(p_conn, code)
+            p_companies.append(result.CompanyResult(code, code in p_saved, p_prices))
+    p_run = result.RunResult(
+        startedAt=p_startedAt,
+        command="fetch",
+        codes=p_codes,
+        companies=p_companies,
+        failures=p_failures,
+        missingSettings=[],
+    )
+    return finishRun(x_deps, p_run, p_dayLog)
+
+
+def finishRun(
+    x_deps: Deps, x_run: result.RunResult, x_dayLog: DayLog
+) -> result.RunResult:
+    """終わりのログを残し、結果ファイルを作る。"""
+    p_settings = x_deps.settings
+    x_dayLog.info(
+        f"data {x_run.command}",
+        f"終わり: 成功{x_run.successCount}件、失敗{len(x_run.failures)}件",
     )
     try:
-        p_path = result.writeResult(p_run, p_settings.data_dir, p_secrets)
+        p_path = result.writeResult(x_run, p_settings.data_dir, p_settings.secrets())
     except OSError as p_err:
         # 保存済みのデータは残し、理由を返して画面に出させる（002-SPEC-31）。
         p_reason = f"結果ファイルを書けない: {type(p_err).__name__}"
-        p_dayLog.error("結果ファイル", p_reason)
-        return replace(p_run, resultError=p_reason)
-    return replace(p_run, resultPath=p_path)
+        x_dayLog.error("結果ファイル", p_reason)
+        return replace(x_run, resultError=p_reason)
+    return replace(x_run, resultPath=p_path)
 
 
-def updateCompanies(
-    x_deps: Deps, x_rawFiles: RawFiles, x_dayLog: DayLog
-) -> result.Failure | None:
-    """一覧を取得して保存する。失敗のときは保存済みの一覧を変えずに返す。"""
+def createClient(x_deps: Deps) -> HttpClient:
+    """J-Quants の呼び出し。間隔を空けるため、1回の実行で1つを使い回す。"""
     p_settings = x_deps.settings
-    p_client = HttpClient(
+    return HttpClient(
         "J-Quants",
         p_settings.jquants_interval,
         p_settings.retry_waits,
@@ -85,9 +140,34 @@ def updateCompanies(
         x_deps.sleep,
         x_deps.monotonic,
     )
+
+
+def updatePrices(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_code: str,
+) -> None:
+    """1社の株価を取り直して保存する（002-SPEC-22）。"""
+    p_prices, p_bodies = jquants.fetch_prices(
+        x_client, x_deps.settings.jquants_api_key, x_code
+    )
+    for page, body in enumerate(p_bodies, start=1):
+        x_rawFiles.saveResponse("prices", x_code, page, body)
+    store.save_prices(x_conn, x_code, p_prices, x_deps.clock.now())
+    x_dayLog.info(x_code, f"株価 成功 {len(p_prices)}日")
+
+
+def updateCompanies(
+    x_deps: Deps, x_client: HttpClient, x_rawFiles: RawFiles, x_dayLog: DayLog
+) -> result.Failure | None:
+    """一覧を取得して保存する。失敗のときは保存済みの一覧を変えずに返す。"""
+    p_settings = x_deps.settings
     try:
         p_companies, p_bodies = jquants.fetch_companies(
-            p_client, p_settings.jquants_api_key
+            x_client, p_settings.jquants_api_key
         )
     except FetchError as p_err:
         p_reason = f"J-Quants の取得に失敗: {p_err.reason}"
