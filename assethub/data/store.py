@@ -104,28 +104,10 @@ def save_prices(
     with db.transaction(x_conn):
         p_saved = {price.trade_date: price for price in load_prices(x_conn, x_code)}
         for row in x_prices:
-            p_values = [getattr(row, item) for item in PRICE_ITEMS]
-            p_texts = [toText(value) for value in p_values]
+            p_texts = [toText(getattr(row, item)) for item in PRICE_ITEMS]
             p_old = p_saved.get(row.trade_date)
             if p_old is not None:
-                for item, value, text in zip(PRICE_ITEMS, p_values, p_texts):
-                    p_oldValue = getattr(p_old, item)
-                    # 文字列ではなく数として比べる（1234.5 と 1234.50 は同じ）。
-                    if p_oldValue != value:
-                        x_conn.execute(
-                            "INSERT INTO change_log (changed_at, code, item, target,"
-                            " origin, old_value, new_value)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (
-                                p_fetchedAt,
-                                x_code,
-                                item,
-                                row.trade_date.isoformat(),
-                                JQUANTS_SOURCE,
-                                MISSING if p_oldValue is None else str(p_oldValue),
-                                MISSING if text is None else text,
-                            ),
-                        )
+                logPriceChanges(x_conn, x_code, p_old, row, p_fetchedAt)
             x_conn.execute(
                 p_upsert,
                 (
@@ -136,6 +118,35 @@ def save_prices(
                     *(EMPTY_REASON if text is None else None for text in p_texts),
                     JQUANTS_SOURCE,
                     p_fetchedAt,
+                ),
+            )
+
+
+def logPriceChanges(
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_old: Price,
+    x_new: PriceRow,
+    x_changedAt: str,
+) -> None:
+    """1日分の、保存済みと違う値を履歴に残す。取引の中で呼ぶ。"""
+    for item in PRICE_ITEMS:
+        p_oldValue = getattr(x_old, item)
+        p_newValue = getattr(x_new, item)
+        # 文字列ではなく数として比べる（1234.5 と 1234.50 は同じ）。
+        if p_oldValue != p_newValue:
+            x_conn.execute(
+                "INSERT INTO change_log"
+                " (changed_at, code, item, target, origin, old_value, new_value)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    x_changedAt,
+                    x_code,
+                    item,
+                    x_new.trade_date.isoformat(),
+                    JQUANTS_SOURCE,
+                    MISSING if p_oldValue is None else toText(p_oldValue),
+                    MISSING if p_newValue is None else toText(p_newValue),
                 ),
             )
 
