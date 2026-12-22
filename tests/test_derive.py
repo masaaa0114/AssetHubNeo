@@ -1091,3 +1091,142 @@ def test_002_SPEC_33_records_the_document_of_the_schedule():
         *buildScheduleRows(extract.BOND_SECTION, "第1回社債", doc_id="S100CCCC"),
     )
     assert [p_results[x_item].doc_id for x_item in FLAGS] == ["S100BBBB", "S100CCCC"]
+
+
+NET_SALES = "jppfs_cor:NetSales"
+NET_INCOME = "jppfs_cor:ProfitLossAttributableToOwnersOfParent"
+
+
+def buildYear(*x_rows):
+    return extract.YearRows(
+        period_start=date(2025, 4, 1),
+        period_end=date(2026, 3, 31),
+        standard="日本基準",
+        consolidated=True,
+        rows=list(x_rows),
+    )
+
+
+def buildFiled(x_docId, x_day, *x_rows):
+    """2026年6月の x_day 日に提出した書類の行。"""
+    return buildYear(
+        *[
+            replace(row, doc_id=x_docId, submitted_at=datetime(2026, 6, x_day))
+            for row in x_rows
+        ]
+    )
+
+
+def buildOriginal(*x_rows):
+    return buildFiled(
+        "S100AAAA",
+        1,
+        buildRow(NET_SALES, 500 * OKU),
+        buildRow(NET_INCOME, 40 * OKU),
+        *x_rows,
+    )
+
+
+def listRows(x_year):
+    """行の並びによらずに比べるための形。"""
+    return sorted(x_year.rows, key=lambda x_row: (x_row.section, x_row.concept))
+
+
+def test_002_AC_09_03_replaces_the_sales_with_the_value_of_the_correction():
+    p_correction = buildFiled("S100BBBB", 10, buildRow(NET_SALES, 480 * OKU))
+    p_merged = derive.overlay(buildOriginal(), p_correction)
+    p_results = derive.derive_items(p_merged, itemMap())
+    p_sales = p_results["net_sales"]
+    assert (p_sales.value, p_sales.doc_id) == (480 * OKU, "S100BBBB")
+    # 訂正に書かれていない行は変えない。
+    p_income = p_results["net_income"]
+    assert (p_income.value, p_income.doc_id) == (40 * OKU, "S100AAAA")
+    assert len(p_merged.rows) == 2
+
+
+def test_002_AC_09_03_adds_a_line_written_only_in_the_correction():
+    p_correction = buildFiled("S100BBBB", 10, buildRow("jppfs_cor:GrossProfit", OKU))
+    p_merged = derive.overlay(buildOriginal(), p_correction)
+    assert derive.derive_items(p_merged, itemMap())["gross_profit"].value == OKU
+
+
+def test_002_AC_09_03_gives_the_same_rows_when_an_older_correction_comes_later():
+    p_older = buildFiled(
+        "S100BBBB",
+        10,
+        buildRow(NET_SALES, 480 * OKU),
+        buildRow(NET_INCOME, 30 * OKU),
+    )
+    p_newer = buildFiled("S100CCCC", 20, buildRow(NET_SALES, 470 * OKU))
+    p_inOrder = derive.overlay(derive.overlay(buildOriginal(), p_older), p_newer)
+    p_late = derive.overlay(derive.overlay(buildOriginal(), p_newer), p_older)
+    assert listRows(p_late) == listRows(p_inOrder)
+    assert [(row.value, row.doc_id) for row in listRows(p_late)] == [
+        (470 * OKU, "S100CCCC"),
+        (30 * OKU, "S100BBBB"),
+    ]
+
+
+def test_002_AC_09_03_orders_corrections_filed_at_the_same_time_by_document_id():
+    p_first = buildFiled("S100BBBB", 10, buildRow(NET_SALES, 480 * OKU))
+    p_second = buildFiled("S100CCCC", 10, buildRow(NET_SALES, 470 * OKU))
+    p_merged = derive.overlay(derive.overlay(buildOriginal(), p_second), p_first)
+    assert listRows(p_merged)[0].doc_id == "S100CCCC"
+
+
+@pytest.mark.parametrize("x_withTotals", [True, False])
+def test_002_AC_09_03_treats_a_dash_line_of_the_correction_as_not_written(x_withTotals):
+    p_bonds = "jppfs_cor:BondsPayable"
+    p_rows = (
+        [*buildCurrent(), *buildNoncurrent()] if x_withTotals else []
+    ) + buildSection(NONCURRENT, 30 * OKU, {p_bonds: 30 * OKU})[1:]
+    p_dash = buildRow(p_bonds, written=extract.DASH, section=NONCURRENT)
+    p_merged = derive.overlay(
+        buildOriginal(*p_rows), buildFiled("S100BBBB", 10, p_dash)
+    )
+    p_result = derive.derive_items(p_merged, itemMap())["bonds"]
+    if x_withTotals:
+        assertZero(p_result)
+    else:
+        assert (p_result.value, p_result.status) == (None, "データ不足")
+
+
+def test_002_AC_09_03_replaces_a_line_written_without_its_section():
+    # 計算リンクのない訂正の行は、区分がない。区分の中の行の値も置き換える。
+    p_original = buildOriginal(*buildCurrent())
+    p_concept = "jppfs_cor:NotesAndAccountsPayableTrade"
+    p_correction = buildFiled("S100BBBB", 10, buildRow(p_concept, 200 * OKU))
+    p_merged = derive.overlay(p_original, p_correction)
+    p_values = {
+        row.section: (row.value, row.doc_id)
+        for row in p_merged.rows
+        if row.concept == p_concept
+    }
+    assert p_values[CURRENT] == (200 * OKU, "S100BBBB")
+
+
+@pytest.mark.parametrize("x_section", [extract.SHARE_SECTION, extract.BOND_SECTION])
+def test_002_AC_09_03_replaces_a_whole_schedule(x_section):
+    p_original = buildOriginal(*buildScheduleRows(x_section, "一", "二"))
+    p_newer = buildFiled("S100CCCC", 20, *buildScheduleRows(x_section, "三"))
+    p_older = buildFiled("S100BBBB", 10, *buildScheduleRows(x_section, "四", "五"))
+    # 明細のない訂正は、前の明細を残す。
+    p_without = buildFiled("S100DDDD", 25, buildRow(NET_SALES, 480 * OKU))
+    p_merged = p_original
+    for correction in (p_newer, p_older, p_without):
+        p_merged = derive.overlay(p_merged, correction)
+    p_names = [row.row_name for row in p_merged.rows if row.section == x_section]
+    assert p_names == ["三"]
+
+
+def test_002_AC_09_03_does_not_change_the_rows_passed_in():
+    p_original = buildOriginal(*buildScheduleRows(extract.BOND_SECTION, "一"))
+    p_correction = buildFiled(
+        "S100BBBB",
+        10,
+        buildRow(NET_SALES, 480 * OKU),
+        *buildScheduleRows(extract.BOND_SECTION, "二"),
+    )
+    p_before = (list(p_original.rows), list(p_correction.rows))
+    derive.overlay(p_original, p_correction)
+    assert (p_original.rows, p_correction.rows) == p_before
