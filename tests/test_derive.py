@@ -331,11 +331,9 @@ def test_002_SPEC_11_does_not_put_zero_into_an_item_without_a_section(x_item):
 def test_002_SPEC_10_does_not_put_zero_when_a_line_of_the_item_is_written():
     p_results = deriveRows(
         *buildCurrent(),
-        *buildNoncurrent(),
-        buildRow("jppfs_cor:LeaseObligationsNCL", 0, section=NONCURRENT),
+        buildRow("jppfs_cor:LeaseObligationsNCL", 70, section=NONCURRENT),
     )
-    assert p_results["lease_obligations"].value != 0
-    assert p_results["lease_obligations"].basis == []
+    assert p_results["lease_obligations"].value == 70
 
 
 def test_002_SPEC_10_confirms_the_sections_of_an_ifrs_filing():
@@ -472,3 +470,259 @@ def test_002_SPEC_11_allows_zero_next_to_a_mapped_debt_line():
     p_current[1] = replace(p_current[1], row_name="リース債務")
     p_results = deriveRows(*p_current)
     assertZero(p_results["short_term_borrowings"])
+
+
+# ここから、足す行（002-SPEC-12・13）。
+
+NET_ASSETS = "jppfs_cor:NetAssets"
+LEASE_CL = "jppfs_cor:LeaseObligationsCL"
+LEASE_NCL = "jppfs_cor:LeaseObligationsNCL"
+UNCHECKED_PART = "足す行を確かめられない"
+
+
+def buildLeaseNoncurrent(x_value=70 * OKU, **x_overrides):
+    """固定負債のリース債務の行。"""
+    return buildRow(LEASE_NCL, x_value, section=NONCURRENT, **x_overrides)
+
+
+def listBasis(x_result):
+    return [
+        (x_basis.kind, x_basis.section, x_basis.concept) for x_basis in x_result.basis
+    ]
+
+
+def test_002_AC_21_01_adds_the_two_lines_of_equity_and_records_them():
+    p_shareholders = "jppfs_cor:ShareholdersEquity"
+    p_valuation = "jppfs_cor:ValuationAndTranslationAdjustments"
+    p_filing = xbrl.read_filing(
+        builders.buildXbrlZip(
+            [
+                builders.buildFact(NET_ASSETS, "900000000"),
+                builders.buildFact(p_shareholders, "800000000", x_name="株主資本合計"),
+                builders.buildFact(
+                    p_valuation, "100000000", x_name="その他の包括利益累計額合計"
+                ),
+            ],
+            {
+                "rol_ConsolidatedBalanceSheet": {
+                    NET_ASSETS: {p_shareholders: 1, p_valuation: 1}
+                }
+            },
+        )
+    )
+    p_rows = extract.extract_year(p_filing, itemMap(), "current")
+    p_result = derive.derive_items(p_rows, itemMap())["equity"]
+    assert (p_result.value, p_result.status, p_result.reason) == (
+        900_000_000,
+        "値あり",
+        None,
+    )
+    assert listBasis(p_result) == [
+        ("足した行", NET_ASSETS, p_shareholders),
+        ("足した行", NET_ASSETS, p_valuation),
+    ]
+    p_lines = {(x_row.section, x_row.concept): x_row for x_row in p_rows.rows}
+    p_added = [p_lines[x_basis.section, x_basis.concept] for x_basis in p_result.basis]
+    assert [(x_row.row_name, x_row.value) for x_row in p_added] == [
+        ("株主資本合計", 800_000_000),
+        ("その他の包括利益累計額合計", 100_000_000),
+    ]
+
+
+def test_002_AC_21_02_adds_a_missing_current_lease_line_as_zero():
+    p_payable = "jppfs_cor:NotesAndAccountsPayableTrade"
+    p_results = deriveRows(*buildCurrent(), buildLeaseNoncurrent())
+    p_result = p_results["lease_obligations"]
+    assert (p_result.value, p_result.status, p_result.reason) == (
+        70 * OKU,
+        "値あり",
+        None,
+    )
+    assert listBasis(p_result) == [
+        ("足した行", NONCURRENT, LEASE_NCL),
+        ("合計の一致から0", CURRENT, CURRENT),
+        ("合計の一致から0", CURRENT, p_payable),
+    ]
+
+
+def test_002_AC_21_03_keeps_no_partial_lease_when_the_current_parts_fall_short():
+    p_current = buildCurrent(x_total=400 * OKU)
+    p_results = deriveRows(*p_current, *buildNoncurrent(), buildLeaseNoncurrent())
+    p_result = p_results["lease_obligations"]
+    assertUnconfirmed(p_result, UNCHECKED_PART)
+    assert p_result.doc_id is None
+
+
+def test_002_SPEC_13_cannot_add_a_missing_line_without_a_calculation_link():
+    p_results = deriveRows(buildRow(LEASE_NCL, 70 * OKU))
+    assertUnconfirmed(p_results["lease_obligations"], UNCHECKED_PART)
+
+
+def test_002_SPEC_13_treats_a_dash_line_as_a_missing_line():
+    p_dash = buildRow(LEASE_CL, written="－", section=CURRENT)
+    p_results = deriveRows(*buildCurrent(), p_dash, buildLeaseNoncurrent())
+    assert p_results["lease_obligations"].value == 70 * OKU
+    assert ("足した行", CURRENT, LEASE_CL) not in listBasis(
+        p_results["lease_obligations"]
+    )
+
+
+def test_002_SPEC_13_does_not_add_zero_next_to_an_unmapped_debt_line():
+    p_concept = f"{builders.COMPANY_PREFIX}:UnmappedCL"
+    p_current = buildCurrent({p_concept: 100 * OKU})
+    p_current[1] = replace(p_current[1], row_name="リースに係る負債")
+    p_results = deriveRows(*p_current, buildLeaseNoncurrent())
+    assertUnconfirmed(p_results["lease_obligations"], UNCHECKED_PART)
+
+
+def test_002_SPEC_13_records_each_confirmed_section_once():
+    # 流動に3本、固定に3本の社債の行がない。
+    p_results = deriveRows(
+        *buildCurrent(),
+        *buildNoncurrent(),
+        buildRow("jppfs_cor:BondsPayable", 30 * OKU, section=NONCURRENT),
+    )
+    p_result = p_results["bonds"]
+    assert p_result.value == 30 * OKU
+    assert len(p_result.basis) == len(set(p_result.basis))
+    assert [
+        x_basis.concept
+        for x_basis in p_result.basis
+        if x_basis.concept == x_basis.section
+    ] == [
+        CURRENT,
+        NONCURRENT,
+    ]
+
+
+def test_002_SPEC_12_takes_the_newest_document_and_the_largest_unit_of_the_lines():
+    p_results = deriveRows(
+        buildRow(LEASE_CL, 30, unit=1_000, submitted_at=datetime(2026, 6, 25)),
+        buildRow(LEASE_NCL, 70, doc_id="S100CCCC", submitted_at=datetime(2026, 9, 1)),
+    )
+    p_result = p_results["lease_obligations"]
+    assert (p_result.value, p_result.doc_id, p_result.unit) == (
+        100,
+        "S100CCCC",
+        1_000_000,
+    )
+    assert p_result.row_name is None
+
+
+def test_002_SPEC_12_marks_the_sum_for_review_when_a_line_is_unreadable():
+    p_results = deriveRows(
+        buildRow(LEASE_CL, written="abc"), buildRow(LEASE_NCL, 70 * OKU)
+    )
+    p_result = p_results["lease_obligations"]
+    assert (p_result.value, p_result.status) == (None, "要確認")
+    assert p_result.reason == "数値として読めない：abc"
+
+
+BONDS_CURRENT = [
+    "jppfs_cor:CurrentPortionOfBonds",
+    "jppfs_cor:CurrentPortionOfConvertibleBonds",
+    "jppfs_cor:CurrentPortionOfBondsWithSubscriptionRightsToShares",
+]
+BONDS_NONCURRENT = [
+    "jppfs_cor:BondsPayable",
+    "jppfs_cor:ConvertibleBonds",
+    "jppfs_cor:ConvertibleBondTypeBondsWithSubscriptionRightsToShares",
+    "jppfs_cor:BondsWithSubscriptionRightsToSharesNCL",
+]
+IFRS_CURRENT = "jpigp_cor:TotalCurrentLiabilitiesIFRS"
+IFRS_NONCURRENT = "jpigp_cor:NonCurrentLabilitiesIFRS"
+# (項目, 会計基準, {足す行: その行が属する区分})。
+PART_SECTIONS = [
+    (
+        "bonds",
+        "日本基準",
+        dict.fromkeys(BONDS_CURRENT, CURRENT)
+        | dict.fromkeys(BONDS_NONCURRENT, NONCURRENT),
+    ),
+    (
+        "bonds",
+        "IFRS",
+        {
+            "jpigp_cor:BondsPayableCLIFRS": IFRS_CURRENT,
+            "jpigp_cor:BondsPayableNCLIFRS": IFRS_NONCURRENT,
+        },
+    ),
+    ("lease_obligations", "日本基準", {LEASE_CL: CURRENT, LEASE_NCL: NONCURRENT}),
+    (
+        "lease_obligations",
+        "IFRS",
+        {
+            "jpigp_cor:LeaseLiabilitiesCLIFRS": IFRS_CURRENT,
+            "jpigp_cor:LeaseLiabilitiesNCLIFRS": IFRS_NONCURRENT,
+        },
+    ),
+    (
+        "trade_receivables",
+        "日本基準",
+        {
+            "jppfs_cor:NotesReceivableTrade": "jppfs_cor:CurrentAssets",
+            "jppfs_cor:AccountsReceivableTrade": "jppfs_cor:CurrentAssets",
+        },
+    ),
+    (
+        "finished_goods",
+        "日本基準",
+        {
+            "jppfs_cor:Merchandise": "jppfs_cor:CurrentAssets",
+            "jppfs_cor:FinishedGoods": "jppfs_cor:CurrentAssets",
+        },
+    ),
+    (
+        "finished_goods",
+        "IFRS",
+        {
+            "jpigp_cor:MerchandiseCAIFRS": "jpigp_cor:CurrentAssetsIFRS",
+            "jpigp_cor:FinishedGoodsCAIFRS": "jpigp_cor:CurrentAssetsIFRS",
+        },
+    ),
+    (
+        "equity",
+        "日本基準",
+        {
+            "jppfs_cor:ShareholdersEquity": NET_ASSETS,
+            "jppfs_cor:ValuationAndTranslationAdjustments": NET_ASSETS,
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_standard", "x_parts", "x_missing"),
+    [
+        (item, standard, parts, missing)
+        for item, standard, parts in PART_SECTIONS
+        for missing in parts
+    ],
+)
+def test_002_SPEC_13_confirms_the_section_that_the_missing_line_belongs_to(
+    x_item, x_standard, x_parts, x_missing
+):
+    p_written = [x_concept for x_concept in x_parts if x_concept != x_missing]
+    # 合計が合うのは、記載のない行が属する区分だけ。
+    p_total = x_parts[x_missing]
+    p_results = deriveRows(
+        *buildSection(p_total, 100, {"jppfs_cor:OtherLine": 100}),
+        *[buildRow(x_concept, 10) for x_concept in p_written],
+        x_standard=x_standard,
+    )
+    assert p_results[x_item].value == 10 * len(p_written)
+
+
+def test_002_SPEC_13_has_a_section_for_every_part_line_in_the_table():
+    p_tested = {(item, standard): set(parts) for item, standard, parts in PART_SECTIONS}
+    p_mapped = {
+        (x_item, x_standard): {
+            x_concept
+            for x_slot in itemMap().parts(x_item, x_standard)
+            for x_concept in x_slot
+        }
+        for x_item in items.ITEMS
+        for x_standard in ("日本基準", "IFRS", "米国基準")
+        if itemMap().parts(x_item, x_standard)
+    }
+    assert p_mapped == p_tested
