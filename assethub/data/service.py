@@ -312,17 +312,13 @@ def updateFinancials(
         # ダウンロードしない（注意は find_notices が出す）。
         if (plan.saved and not p_isCorrected) or not plan.base.has_xbrl:
             continue
-        # 保存済みの年度は、元の書類を読まない（002-SPEC-20）。
-        p_documents = [] if plan.saved else [plan.base]
-        p_documents += plan.corrections
-        p_docIds = [row.doc_id for row in p_documents]
+        p_docIds = [row.doc_id for row in documentsToRead(plan)]
         try:
             p_rows = readYear(
                 x_deps,
                 x_client,
                 x_rawFiles,
                 plan,
-                p_documents,
                 p_savedRows.get(plan.period_end),
                 x_itemMap,
                 p_filings,
@@ -412,26 +408,34 @@ def savePreparedYears(
     return p_failures
 
 
+def documentsToRead(x_plan: documents.YearPlan) -> list[edinet.DocumentRow]:
+    """年度の行を作るために読む書類。
+
+    保存済みの年度は、元の書類を読まず、新しい訂正だけを読む（002-SPEC-20）。
+    """
+    p_base = [] if x_plan.saved else [x_plan.base]
+    return p_base + x_plan.corrections
+
+
 def readYear(
     x_deps: Deps,
     x_client: HttpClient,
     x_rawFiles: RawFiles,
     x_plan: documents.YearPlan,
-    x_documents: Sequence[edinet.DocumentRow],
     x_savedRows: extract.YearRows | None,
     x_itemMap: items.ItemMap,
     x_filings: dict,
 ) -> extract.YearRows | None:
-    """1年度の書類 x_documents をそろえ、訂正を重ねた行を返す。
+    """1年度の書類をそろえ、訂正を重ねた行を返す。
 
-    保存済みの年度は、保存してある行 x_savedRows に重ねる。そうでなければ、
-    x_documents の先頭が元の書類。元の書類に前期の値がなければ None。
-    当期の値がなければ、読み取りの失敗にする。
+    保存済みの年度は、保存してある行 x_savedRows に重ねる（ほかは None を渡す）。
+    元の書類に前期の値がなければ None。当期の値がなければ、読み取りの失敗にする。
     """
+    p_documents = documentsToRead(x_plan)
     p_read = []
     p_error = None
     # 失敗があっても残りの書類は取り、次の実行は取れなかった書類だけにする。
-    for document in x_documents:
+    for document in p_documents:
         try:
             p_read.append(
                 readDocument(x_deps, x_client, x_rawFiles, document.doc_id, x_filings)
@@ -442,7 +446,7 @@ def readYear(
         raise p_error
     p_which = "current" if x_plan.value_kind == documents.CURRENT_VALUE else "prior"
     p_years = []
-    for document, (filing, fetchedAt) in zip(x_documents, p_read, strict=True):
+    for document, (filing, fetchedAt) in zip(p_documents, p_read, strict=True):
         p_rows = extract.extract_year(filing, x_itemMap, p_which)
         p_years.append(
             None if p_rows is None else addOrigin(p_rows, document, fetchedAt)
