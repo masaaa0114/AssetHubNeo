@@ -191,8 +191,11 @@ def buildXbrlZip(
     x_consolidated=True,
     x_bodies=None,
     x_extraFiles=None,
+    x_yearsBack=0,
 ):
     """架空の有価証券報告書の XBRL の ZIP。
+
+    x_yearsBack は、すべての期間を何年前にするか。
 
     x_sections は {role 名: {合計の要素名: {内訳の要素名: 符号}}}（計算リンク）。
     x_labels は {要素名: 日本語の名前}（名称リンク）。
@@ -215,7 +218,9 @@ def buildXbrlZip(
     ]
     p_bodies = x_bodies if x_bodies is not None else [_buildTable(x_facts)]
     p_files = {
-        f"{PUBLIC_DOC}{XBRL_NAME}.xbrl": _buildInstance([*p_dei, *x_facts]),
+        f"{PUBLIC_DOC}{XBRL_NAME}.xbrl": _buildInstance(
+            [*p_dei, *x_facts], x_yearsBack
+        ),
         f"{PUBLIC_DOC}{XBRL_NAME}_cal.xml": _buildCalculation(x_sections or {}),
         f"{PUBLIC_DOC}{XBRL_NAME}_lab.xml": _buildLabels(x_labels or {}, "ja"),
         f"{PUBLIC_DOC}{XBRL_NAME}_lab-en.xml": _buildLabels(
@@ -234,9 +239,12 @@ def buildXbrlZip(
     return p_buffer.getvalue()
 
 
-def _buildContext(x_contextId):
+def _buildContext(x_contextId, x_yearsBack):
     p_base, *p_members = x_contextId.split("_")
-    p_dates = XBRL_PERIODS[p_base]
+    p_dates = [
+        f"{int(x_date[:4]) - x_yearsBack}{x_date[4:]}"
+        for x_date in XBRL_PERIODS[p_base]
+    ]
     if len(p_dates) == 1:
         p_period = f"<xbrli:instant>{p_dates[0]}</xbrli:instant>"
     else:
@@ -271,7 +279,7 @@ def _buildInstanceFact(x_fact):
     return f"<{p_tag}{p_attributes}>{escape(str(x_fact['value']))}</{p_tag}>"
 
 
-def _buildInstance(x_facts):
+def _buildInstance(x_facts, x_yearsBack):
     p_namespaces = " ".join(
         f'xmlns:{prefix}="{uri}"' for prefix, uri in XBRL_NAMESPACES.items()
     )
@@ -284,7 +292,7 @@ def _buildInstance(x_facts):
         'xmlns:xbrldi="http://xbrl.org/2006/xbrldi" '
         'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
         f"{p_namespaces}>"
-        + "".join(_buildContext(contextId) for contextId in p_contextIds)
+        + "".join(_buildContext(contextId, x_yearsBack) for contextId in p_contextIds)
         + '<xbrli:unit id="JPY"><xbrli:measure>iso4217:JPY</xbrli:measure></xbrli:unit>'
         + "".join(_buildInstanceFact(fact) for fact in x_facts)
         + "</xbrli:xbrl>"

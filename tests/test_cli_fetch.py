@@ -4,18 +4,28 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from builders import buildBar, buildCompany, buildPage
+from builders import (
+    buildBar,
+    buildCompany,
+    buildDocument,
+    buildDocumentList,
+    buildFact,
+    buildPage,
+    buildXbrlZip,
+)
 
 from assethub import config, db
 from assethub.clock import JST
-from assethub.data import derive, documents, extract, result, store
+from assethub.data import derive, documents, extract, items, result, store
 from assethub.data.raw_files import RawFiles
 from assethub.integrations import edinet, jquants
+from assethub.logs import DayLog
 
 # isort: off
 from assethub import __main__ as entry
@@ -1108,3 +1118,429 @@ def test_002_SPEC_05_notice_of_a_report_without_xbrl_does_not_fail_the_company(
     assert readResult(dataDir)["企業ごと"][2:] == [
         f"| 1301 | 成功 | 保存なし | 2026-12-21 | {p_notice} |"
     ]
+
+
+# ここから財務の通し（002-T-32）。
+EDINET_KEY = "fake-edinet-key"
+CURRENT_END = date(2026, 3, 31)
+PRIOR_END = date(2025, 3, 31)
+
+
+@pytest.fixture
+def finDeps(fakeClock, fakeOpener, dataDir):
+    """EDINET の鍵もある命令の部品。書類一覧は、前日と当日だけが未取得。"""
+    markScanned(dataDir, fakeClock, date(2026, 12, 20))
+    p_deps = buildDeps(fakeClock, fakeOpener, dataDir)
+    p_settings = replace(p_deps.settings, edinet_api_key=EDINET_KEY)
+    return replace(p_deps, settings=p_settings)
+
+
+def markScanned(x_dataDir, x_clock, x_lastDay):
+    """x_lastDay までの書類一覧は、前の実行で見終わったことにする。"""
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_day = documents.firstDay(x_clock.now().date())
+    with db.transaction(p_conn):
+        while p_day <= x_lastDay:
+            p_conn.execute(
+                "INSERT INTO edinet_scan (file_date, scanned_at) VALUES (?, ?)",
+                (p_day.isoformat(), x_clock.now().isoformat()),
+            )
+            p_day += timedelta(days=1)
+    p_conn.close()
+
+
+def buildReport(x_docId, x_code, x_year=2026, x_parentId=None):
+    """書類一覧の、x_year の3月期の有価証券報告書。x_parentId があれば、その訂正。"""
+    p_month = "06" if x_parentId is None else "08"
+    return buildDocument(
+        x_docId,
+        edinetCode=f"E{x_code}0",
+        secCode=f"{x_code}0",
+        docTypeCode="120" if x_parentId is None else "130",
+        parentDocID=x_parentId,
+        periodStart=f"{x_year - 1}-04-01",
+        periodEnd=f"{x_year}-03-31",
+        submitDateTime=f"{x_year}-{p_month}-25 15:00",
+    )
+
+
+def buildJapanZip(x_base=1000, x_yearsBack=0):
+    """日本基準の書類。前期の値は、当期より100小さい（単位は百万円）。"""
+    p_facts = []
+    for context, offset in (("CurrentYear", 0), ("Prior1Year", -100)):
+        p_value = (x_base + offset) * 1_000_000
+        p_facts.append(buildFact("jppfs_cor:Assets", p_value, f"{context}Instant"))
+        p_facts.append(
+            buildFact("jppfs_cor:NetSales", p_value * 2, f"{context}Duration")
+        )
+    return buildXbrlZip(p_facts, x_yearsBack=x_yearsBack)
+
+
+def buildIfrsZip():
+    """IFRS の書類。"""
+    p_facts = [
+        buildFact("jpigp_cor:AssetsIFRS", 5_000_000_000),
+        buildFact("jpigp_cor:AssetsIFRS", 4_000_000_000, "Prior1YearInstant"),
+        buildFact("jpigp_cor:RevenueIFRS", 7_000_000_000, "CurrentYearDuration"),
+        buildFact("jpigp_cor:RevenueIFRS", 6_000_000_000, "Prior1YearDuration"),
+    ]
+    return buildXbrlZip(p_facts, x_standard="IFRS")
+
+
+def replyDocumentLists(x_opener, *x_documents):
+    """前日の一覧に x_documents、当日の一覧は0件。"""
+    for results in (list(x_documents), []):
+        x_opener.reply(200, buildDocumentList(results))
+
+
+def replyZip(x_opener, x_content):
+    x_opener.reply(200, x_content, "application/octet-stream")
+
+
+def replyCompany(x_opener, x_code, *x_zips):
+    """1社の書類のダウンロードと、株価の応答。"""
+    for content in x_zips:
+        replyZip(x_opener, content)
+    replyPrices(x_opener, x_code, "2026-12-21")
+
+
+def replyTwoCompanies(x_opener):
+    """日本基準の 1301 と、IFRS の 8035。"""
+    replyList(x_opener, buildCompany("13010"), buildCompany("80350"))
+    replyDocumentLists(
+        x_opener, buildReport("S100JPAA", "1301"), buildReport("S100IFRS", "8035")
+    )
+    replyCompany(x_opener, "1301", buildJapanZip())
+    replyCompany(x_opener, "8035", buildIfrsZip())
+
+
+def loadYears(x_dataDir, x_code):
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_years = store.load_years(p_conn, x_code)
+    p_conn.close()
+    return p_years
+
+
+def loadFetchedIds(x_dataDir):
+    """取得済みになった書類 ID。"""
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_rows = p_conn.execute(
+        "SELECT doc_id FROM edinet_document WHERE fetched_at IS NOT NULL"
+    )
+    p_ids = sorted(row[0] for row in p_rows)
+    p_conn.close()
+    return p_ids
+
+
+def valuesOf(x_year, *x_names):
+    return [x_year.items[name].value for name in x_names]
+
+
+def documentUrls(x_opener):
+    """呼び出した書類の URL の、書類 ID。"""
+    return [
+        request.full_url.split("/documents/")[1].split("?")[0]
+        for request in x_opener.requests
+        if "/documents/" in request.full_url
+    ]
+
+
+def test_002_AC_02_01_two_companies_are_fetched_with_financials_and_prices(
+    finDeps, fakeOpener, dataDir, capsys
+):
+    replyTwoCompanies(fakeOpener)
+
+    p_code = cli.main(["fetch", "1301", "8035"], finDeps)
+
+    assert p_code == 0
+    p_sections = readResult(dataDir)
+    assert p_sections["企業ごと"][2:] == [
+        "| 1301 | 成功 | 2026-03-31 2025-03-31 | 2026-12-21 | - |",
+        "| 8035 | 成功 | 2026-03-31 2025-03-31 | 2026-12-21 | - |",
+    ]
+    assert "| 1301 | 2026-03-31 | 営業利益 |" in "\\n".join(
+        p_sections["データ不足・要確認"]
+    )
+    assert capsys.readouterr().out.splitlines()[0] == "成功2件、失敗0件"
+    assert documentUrls(fakeOpener) == ["S100JPAA", "S100IFRS"]
+
+
+def test_002_AC_04_01_japanese_and_ifrs_values_match_the_documents(
+    finDeps, fakeOpener, dataDir
+):
+    replyTwoCompanies(fakeOpener)
+
+    service.run_fetch(finDeps, ["1301", "8035"], False)
+
+    p_saved = {
+        code: [
+            (
+                year.rows.period_end,
+                year.rows.standard,
+                year.value_kind,
+                year.doc_id,
+                valuesOf(year, "total_assets", "net_sales"),
+            )
+            for year in loadYears(dataDir, code)
+        ]
+        for code in ("1301", "8035")
+    }
+    p_prior = documents.PRIOR_VALUE
+    p_current = documents.CURRENT_VALUE
+    assert p_saved == {
+        "1301": [
+            (CURRENT_END, "日本基準", p_current, "S100JPAA", [10**9, 2 * 10**9]),
+            (PRIOR_END, "日本基準", p_prior, "S100JPAA", [9 * 10**8, 18 * 10**8]),
+        ],
+        "8035": [
+            (CURRENT_END, "IFRS", p_current, "S100IFRS", [5 * 10**9, 7 * 10**9]),
+            (PRIOR_END, "IFRS", p_prior, "S100IFRS", [4 * 10**9, 6 * 10**9]),
+        ],
+    }
+
+
+def test_002_AC_03_01_three_companies_all_succeed(finDeps, fakeOpener, dataDir, capsys):
+    p_codes = ["1301", "8035", "9433"]
+    replyList(fakeOpener, *[buildCompany(f"{code}0") for code in p_codes])
+    replyDocumentLists(
+        fakeOpener, *[buildReport(f"S100{code}", code) for code in p_codes]
+    )
+    for code in p_codes:
+        replyCompany(fakeOpener, code, buildJapanZip())
+
+    p_code = cli.main(["fetch", *p_codes], finDeps)
+
+    assert p_code == 0
+    assert capsys.readouterr().out.splitlines()[0] == "成功3件、失敗0件"
+    assert readResult(dataDir)["失敗"] == ["なし"]
+
+
+def test_002_AC_05_01_every_saved_number_has_source_time_and_document(
+    finDeps, fakeOpener, dataDir
+):
+    replyTwoCompanies(fakeOpener)
+
+    service.run_fetch(finDeps, ["1301", "8035"], False)
+
+    p_conn = db.connect(dataDir / "assethub.db")
+    for table in ("fin_value", "fin_row"):
+        p_rows = p_conn.execute(
+            f"SELECT source, fetched_at, doc_id FROM {table} WHERE value IS NOT NULL"
+        ).fetchall()
+        assert p_rows
+        assert all(all(row) and row[0] == "EDINET" for row in p_rows)
+    p_prices = p_conn.execute("SELECT source, fetched_at FROM price").fetchall()
+    assert p_prices
+    assert all(all(row) for row in p_prices)
+    p_conn.close()
+
+
+def test_002_AC_15_01_financials_and_prices_are_both_saved(
+    finDeps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyCompany(fakeOpener, "1301", buildJapanZip())
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert len(loadYears(dataDir, "1301")) == 2
+    assert len(loadPrices(dataDir, "1301")) == 1
+    assert loadFetchedIds(dataDir) == ["S100JPAA"]
+
+
+def test_002_AC_17_01_all_numbers_of_successful_years_can_be_read(
+    finDeps, fakeOpener, dataDir
+):
+    replyTwoCompanies(fakeOpener)
+
+    p_run = service.run_fetch(finDeps, ["1301", "8035"], False)
+
+    for company in p_run.companies:
+        assert loadYears(dataDir, company.code) == list(company.years)
+        for year in company.years:
+            assert len(year.items) == len(items.ITEMS)
+            assert all(
+                result.value is not None
+                for result in year.items.values()
+                if result.status == derive.HAS_VALUE
+            )
+
+
+def test_002_SPEC_07_import_counts_are_logged(finDeps, fakeClock, fakeOpener, dataDir):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyCompany(fakeOpener, "1301", buildJapanZip())
+
+    service.run_fetch(finDeps, ["1301"], False)
+
+    assert readLog(dataDir, fakeClock) == [
+        ("情報", "data fetch", "始め"),
+        ("情報", "企業の一覧", "成功 1社"),
+        ("情報", "書類一覧", "成功 2日 1件"),
+        ("情報", "1301", "財務 成功 書類1件 2年度"),
+        ("情報", "1301", "株価 成功 1日"),
+        ("情報", "data fetch", "終わり: 成功1件、失敗0件"),
+    ]
+
+
+def test_002_SPEC_05_raw_file_is_read_without_download(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_dayLog = DayLog(dataDir / "logs", fakeClock, [])
+    p_rawFiles = RawFiles(dataDir / "raw", fakeClock, p_dayLog)
+    p_rawFiles.saveDocument("S100JPAA", buildJapanZip())
+    p_obtainedAt = fakeClock.now()
+    fakeClock.advance(60)
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyCompany(fakeOpener, "1301")
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == []
+    [p_current, _] = loadYears(dataDir, "1301")
+    # 取得日時は、生ファイルを取得した時のもの。
+    assert {row.fetched_at for row in p_current.rows.rows} == {p_obtainedAt}
+
+
+def test_002_SPEC_05_correction_is_applied_before_the_first_save(
+    finDeps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(
+        fakeOpener,
+        buildReport("S100JPAA", "1301"),
+        buildReport("S100JPBB", "1301", x_parentId="S100JPAA"),
+    )
+    # 当期と前期の2年度で、同じ2つの書類を使う。
+    replyCompany(fakeOpener, "1301", buildJapanZip(), buildJapanZip(1500))
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S100JPAA", "S100JPBB"]
+    p_current, p_prior = loadYears(dataDir, "1301")
+    assert valuesOf(p_current, "total_assets") == [15 * 10**8]
+    assert valuesOf(p_prior, "total_assets") == [14 * 10**8]
+    assert p_current.items["total_assets"].doc_id == "S100JPBB"
+    assert loadFetchedIds(dataDir) == ["S100JPAA", "S100JPBB"]
+    p_conn = db.connect(dataDir / "assethub.db")
+    assert p_conn.execute("SELECT COUNT(*) FROM change_log").fetchone() == (0,)
+    p_conn.close()
+
+
+def test_002_SPEC_08_saved_year_is_not_downloaded_or_changed_again(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyCompany(fakeOpener, "1301", buildJapanZip())
+    service.run_fetch(finDeps, ["1301"], False)
+    p_saved = loadYears(dataDir, "1301")
+    fakeClock.advance(60)
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyCompany(fakeOpener, "1301")
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S100JPAA"]
+    assert loadYears(dataDir, "1301") == p_saved
+
+
+def test_002_SPEC_05_document_list_error_saves_no_financials_but_prices(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+
+    p_run = service.run_fetch(finDeps, ["1301", "8035"], False)
+
+    p_reason = "EDINET の取得に失敗: HTTP 500"
+    assert p_run.failures == [
+        result.Failure("1301", p_reason, "EDINET"),
+        result.Failure("8035", p_reason, "EDINET"),
+    ]
+    assert p_run.successCount == 0
+    assert loadYears(dataDir, "1301") == []
+    assert len(loadPrices(dataDir, "1301")) == 1
+    assert ("エラー", "8035", p_reason) in readLog(dataDir, fakeClock)
+
+
+@pytest.mark.parametrize(
+    ("x_replies", "x_reason"),
+    [
+        (
+            [(500, b"{}")] * 4,
+            "EDINET の取得に失敗: HTTP 500（書類 ID S100OLD1）",
+        ),
+        (
+            [(200, buildXbrlZip([], x_extraFiles={"XBRL/PublicDoc/b.xbrl": ""}))],
+            "書類を読み取れない: XBRL の本体が2件（書類 ID S100OLD1）",
+        ),
+    ],
+)
+def test_002_SPEC_05_failed_document_fails_its_years_and_others_are_saved(
+    finDeps, fakeClock, fakeOpener, dataDir, capsys, x_replies, x_reason
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(
+        fakeOpener,
+        buildReport("S100JPAA", "1301"),
+        buildReport("S100OLD1", "1301", 2024),
+    )
+    replyZip(fakeOpener, buildJapanZip())
+    for status, body in x_replies:
+        fakeOpener.reply(status, body, "application/octet-stream")
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_code = cli.main(["fetch", "1301"], finDeps)
+
+    assert p_code == 1
+    # 失敗の件数は、失敗した年度ではなく企業の数。
+    assert capsys.readouterr().out.splitlines()[0] == "成功0件、失敗1件"
+    p_sections = readResult(dataDir)
+    assert p_sections["失敗"][2:] == [
+        f"| 1301 | EDINET | 2024-03-31 | {x_reason} |",
+        f"| 1301 | EDINET | 2023-03-31 | {x_reason} |",
+    ]
+    assert p_sections["企業ごと"][2:] == [
+        "| 1301 | 失敗 | 2026-03-31 2025-03-31 | 2026-12-21 | - |"
+    ]
+    assert loadFetchedIds(dataDir) == ["S100JPAA"]
+    # 失敗した書類は、1回の実行で取り直さない。
+    assert documentUrls(fakeOpener).count("S100OLD1") == len(x_replies)
+    assert ("エラー", "1301", f"決算期 2024-03-31 {x_reason}") in readLog(
+        dataDir, fakeClock
+    )
+
+
+@pytest.mark.parametrize("x_blocked", [CURRENT_END, PRIOR_END])
+def test_002_SPEC_08_document_stays_unfetched_when_one_of_its_years_is_not_saved(
+    finDeps, fakeOpener, dataDir, x_blocked
+):
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_year BEFORE INSERT ON fin_year"
+        f" WHEN NEW.period_end = '{x_blocked}'"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    p_conn.close()
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildReport("S100JPAA", "1301"))
+    replyCompany(fakeOpener, "1301", buildJapanZip())
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == [
+        result.Failure("1301", "保存に失敗: IntegrityError", "保存", x_blocked)
+    ]
+    assert len(loadYears(dataDir, "1301")) == 1
+    assert loadFetchedIds(dataDir) == []
+    assert len(loadPrices(dataDir, "1301")) == 1
