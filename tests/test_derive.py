@@ -806,9 +806,11 @@ def test_002_AC_19_01_keeps_the_items_of_a_merged_line_as_missing():
 def test_002_AC_19_01_keeps_no_partial_sum_of_an_item_in_a_merged_line(
     x_item, x_concept
 ):
+    # 流動負債は、まとめた行だけで合計と合う。
+    p_total = buildRow(CURRENT, 100 * OKU, section=CURRENT, is_total=True)
     p_merged = buildMergedRow("社債、借入金及びリース負債", (x_item,), CURRENT)
     p_results = deriveRows(
-        *buildCurrent(x_total=100 * OKU, x_parts={"jppfs_cor:OtherCL": 100 * OKU}),
+        p_total,
         p_merged,
         *buildNoncurrent(),
         buildRow(x_concept, 70 * OKU),
