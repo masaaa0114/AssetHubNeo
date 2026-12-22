@@ -36,7 +36,7 @@ def run_list(x_deps: Deps) -> result.RunResult:
     p_startedAt = x_deps.clock.now()
     p_dayLog, p_rawFiles = startRun(x_deps, "list")
 
-    p_client = createClient(x_deps)
+    p_client = createClient(x_deps, "J-Quants", x_deps.settings.jquants_interval)
     p_failures = []
     p_failure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
     if p_failure is not None:
@@ -63,9 +63,9 @@ def run_fetch(
     p_startedAt = x_deps.clock.now()
     p_dayLog, p_rawFiles = startRun(x_deps, "fetch")
 
-    p_client = createClient(x_deps)
+    p_client = createClient(x_deps, "J-Quants", x_deps.settings.jquants_interval)
     p_edinetKey = x_deps.settings.edinet_api_key
-    p_edinetClient = createEdinetClient(x_deps)
+    p_edinetClient = createClient(x_deps, "EDINET", x_deps.settings.edinet_interval)
     p_itemMap = items.load_item_map(ITEM_MAP_PATH)
     p_failures = []
     p_listFailure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
@@ -176,27 +176,12 @@ def finishRun(
     return replace(x_run, resultPath=p_path)
 
 
-def createClient(x_deps: Deps) -> HttpClient:
-    """J-Quants の呼び出し。間隔を空けるため、1回の実行で1つを使い回す。"""
+def createClient(x_deps: Deps, x_name: str, x_interval: int) -> HttpClient:
+    """1つの連携先の呼び出し。間隔を空けるため、1回の実行で1つを使い回す。"""
     p_settings = x_deps.settings
     return HttpClient(
-        "J-Quants",
-        p_settings.jquants_interval,
-        p_settings.retry_waits,
-        p_settings.rate_limit_wait,
-        p_settings.timeout,
-        x_deps.opener,
-        x_deps.sleep,
-        x_deps.monotonic,
-    )
-
-
-def createEdinetClient(x_deps: Deps) -> HttpClient:
-    """EDINET の呼び出し。間隔を空けるため、1回の実行で1つを使い回す。"""
-    p_settings = x_deps.settings
-    return HttpClient(
-        "EDINET",
-        p_settings.edinet_interval,
+        x_name,
+        x_interval,
         p_settings.retry_waits,
         p_settings.rate_limit_wait,
         p_settings.timeout,
@@ -230,6 +215,16 @@ def updateDocumentList(
     return None
 
 
+@dataclass(frozen=True)
+class PreparedYear:
+    """書類をそろえて計算した、保存する前の1年度。"""
+
+    plan: documents.YearPlan
+    docIds: list[str]
+    rows: extract.YearRows
+    items: dict[str, derive.ItemResult]
+
+
 class DocumentError(Exception):
     """書類1件を取得できないか、読み取れない。"""
 
@@ -253,7 +248,7 @@ def updateFinancials(
 
     年度ごとに、書類をすべてそろえて訂正を重ね、1回だけ保存する。
     """
-    p_failures = []
+    p_readFailures = []
     # 書類 ID ごとの読み取りの結果か失敗。2つの年度で使う書類を1回だけ読む。
     p_filings = {}
     # 使う年度のどれかが失敗した書類は、取得済みにしない。
@@ -268,45 +263,63 @@ def updateFinancials(
             p_rows = readYear(x_deps, x_client, x_rawFiles, plan, x_itemMap, p_filings)
         except DocumentError as p_err:
             p_failedIds.update(p_docIds)
-            p_failures.append(
+            p_readFailures.append(
                 result.Failure(x_code, p_err.reason, p_err.side, plan.period_end)
             )
             continue
         if p_rows is not None:
             p_derived = derive.derive_items(p_rows, x_itemMap)
-            p_prepared.append((plan, p_docIds, p_rows, p_derived))
+            p_prepared.append(PreparedYear(plan, p_docIds, p_rows, p_derived))
 
-    # 書類は、それを使う最後の年度の保存と同じ取引で取得済みにする。
+    p_saveFailures = savePreparedYears(
+        x_deps, x_dayLog, x_conn, x_code, p_prepared, p_failedIds
+    )
+    return p_readFailures + p_saveFailures
+
+
+def savePreparedYears(
+    x_deps: Deps,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_prepared: list[PreparedYear],
+    x_failedIds: set[str],
+) -> list[result.Failure]:
+    """そろった年度を1年度ずつ保存し、件数をログに残して、失敗を返す。
+
+    書類は、それを使う最後の年度の保存と同じ取引で取得済みにする。
+    x_failedIds の書類と、保存に失敗した年度の書類は、取得済みにしない。
+    """
     p_lastUses = {
-        docId: number
-        for number, (_, docIds, _, _) in enumerate(p_prepared)
-        for docId in docIds
+        docId: number for number, year in enumerate(x_prepared) for docId in year.docIds
     }
+    p_failedIds = set(x_failedIds)
+    p_failures = []
     p_savedCount = 0
     p_savedIds = set()
-    for number, (plan, docIds, rows, derived) in enumerate(p_prepared):
+    for number, year in enumerate(x_prepared):
         p_fetchedIds = [
             docId
-            for docId in docIds
+            for docId in year.docIds
             if p_lastUses[docId] == number and docId not in p_failedIds
         ]
         try:
             store.save_year(
                 x_conn,
                 x_code,
-                plan,
-                rows,
-                derived,
+                year.plan,
+                year.rows,
+                year.items,
                 x_deps.clock.now(),
                 p_fetchedIds,
             )
         except sqlite3.Error as p_err:
-            p_failedIds.update(docIds)
+            p_failedIds.update(year.docIds)
             p_failure = saveFailure(x_code, p_err)
-            p_failures.append(replace(p_failure, period_end=plan.period_end))
+            p_failures.append(replace(p_failure, period_end=year.plan.period_end))
             continue
         p_savedCount += 1
-        p_savedIds.update(docIds)
+        p_savedIds.update(year.docIds)
 
     x_dayLog.info(x_code, f"財務 成功 書類{len(p_savedIds)}件 {p_savedCount}年度")
     return p_failures
