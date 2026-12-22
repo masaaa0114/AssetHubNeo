@@ -1164,11 +1164,15 @@ def buildReport(x_docId, x_code, x_year=2026, x_parentId=None):
     )
 
 
-def buildJapanZip(x_base=1000, x_yearsBack=0):
-    """日本基準の書類。前期の値は、当期より100小さい（単位は百万円）。"""
+def buildJapanZip(x_base=1000, x_yearsBack=0, x_columns=("CurrentYear", "Prior1Year")):
+    """日本基準の書類。前期の値は、当期より100小さい（単位は百万円）。
+
+    x_columns は、値を書く列（当期、前期）。
+    """
     p_facts = []
-    for context, offset in (("CurrentYear", 0), ("Prior1Year", -100)):
-        p_value = (x_base + offset) * 1_000_000
+    p_offsets = {"CurrentYear": 0, "Prior1Year": -100}
+    for context in x_columns:
+        p_value = (x_base + p_offsets[context]) * 1_000_000
         p_facts.append(buildFact("jppfs_cor:Assets", p_value, f"{context}Instant"))
         p_facts.append(
             buildFact("jppfs_cor:NetSales", p_value * 2, f"{context}Duration")
@@ -1546,3 +1550,181 @@ def test_002_SPEC_08_document_stays_unfetched_when_one_of_its_years_is_not_saved
     assert len(loadYears(dataDir, "1301")) == 1
     assert loadFetchedIds(dataDir) == []
     assert len(loadPrices(dataDir, "1301")) == 1
+
+
+# ここから10年度の選び方（002-T-33）。
+def buildYearReport(x_year, **x_overrides):
+    """1301 の x_year の3月期の有価証券報告書。書類 ID は S100 と年。"""
+    p_report = buildReport(f"S100{x_year}", "1301", x_year)
+    p_report.update(x_overrides)
+    return p_report
+
+
+def buildYearZip(x_year, **x_options):
+    """x_year の3月期の書類の中身。"""
+    return buildJapanZip(x_yearsBack=2026 - x_year, **x_options)
+
+
+def replyReports(x_opener, x_reports, x_zips):
+    """1301 の一覧、書類一覧、ダウンロード（新しい年度から）、株価の応答。"""
+    replyList(x_opener, buildCompany("13010"))
+    replyDocumentLists(x_opener, *x_reports)
+    replyCompany(x_opener, "1301", *x_zips)
+
+
+def marchEnds(*x_years):
+    return [date(year, 3, 31) for year in x_years]
+
+
+def savedPeriods(x_dataDir):
+    return [year.rows.period_end for year in loadYears(x_dataDir, "1301")]
+
+
+def originsOf(x_dataDir):
+    """保存した年度の (決算期, 値の区分, 出どころの書類 ID)。"""
+    return [
+        (year.rows.period_end.year, year.value_kind, year.doc_id)
+        for year in loadYears(x_dataDir, "1301")
+    ]
+
+
+def test_002_AC_04_02_young_company_saves_only_the_years_in_its_documents(
+    finDeps, fakeOpener, dataDir
+):
+    p_years = [2026, 2025]
+    replyReports(
+        fakeOpener,
+        [buildYearReport(year) for year in p_years],
+        [buildYearZip(year) for year in p_years],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025, 2024)
+    assert readResult(dataDir)["企業ごと"][2:] == [
+        "| 1301 | 成功 | 2026-03-31 2025-03-31 2024-03-31 | 2026-12-21 | - |"
+    ]
+
+
+def test_002_AC_04_03_only_the_newest_ten_of_eleven_years_are_saved(
+    finDeps, fakeOpener, dataDir
+):
+    # 10件の書類と、最も古い書類の前期の値で、11年度分。
+    p_years = range(2026, 2016, -1)
+    replyReports(
+        fakeOpener,
+        [buildYearReport(year) for year in p_years],
+        [buildYearZip(year) for year in p_years],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert savedPeriods(dataDir) == marchEnds(*p_years)
+    assert loadFetchedIds(dataDir) == sorted(f"S100{year}" for year in p_years)
+
+
+def test_002_SPEC_21_year_without_prior_value_is_not_counted_among_ten(
+    finDeps, fakeOpener, dataDir
+):
+    # 2021年の書類はなく、2022年の書類に前期の値もない。
+    p_years = [2026, 2025, 2024, 2023, 2022, 2020, 2019, 2018, 2017]
+    p_zips = [
+        buildYearZip(year, x_columns=("CurrentYear",))
+        if year == 2022
+        else buildYearZip(year)
+        for year in p_years
+    ]
+    replyReports(fakeOpener, [buildYearReport(year) for year in p_years], p_zips)
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert savedPeriods(dataDir) == marchEnds(*p_years, 2016)
+    # 前期の値がなかった書類も、当期の年度の保存で取得済みになる。
+    assert "S1002022" in loadFetchedIds(dataDir)
+
+
+def test_002_SPEC_21_unreadable_current_value_fails_that_year(
+    finDeps, fakeOpener, dataDir
+):
+    replyReports(
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildYearZip(2026, x_columns=("Prior1Year",))],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    p_reason = "書類を読み取れない: 当期の値がない（書類 ID S1002026）"
+    assert p_run.failures == [
+        result.Failure("1301", p_reason, "EDINET", date(2026, 3, 31))
+    ]
+    assert savedPeriods(dataDir) == marchEnds(2025)
+    assert loadFetchedIds(dataDir) == []
+
+
+def test_002_SPEC_05_report_without_xbrl_is_not_downloaded_and_counts_as_a_year(
+    finDeps, fakeOpener, dataDir, capsys
+):
+    p_years = range(2026, 2016, -1)
+    p_reports = [
+        buildYearReport(year, xbrlFlag="0" if year == 2024 else "1") for year in p_years
+    ]
+    p_readable = [year for year in p_years if year != 2024]
+    replyReports(fakeOpener, p_reports, [buildYearZip(year) for year in p_readable])
+
+    p_code = cli.main(["fetch", "1301"], finDeps)
+
+    assert p_code == 0
+    assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗0件"
+    assert documentUrls(fakeOpener) == [f"S100{year}" for year in p_readable]
+    # 読めない年度も10年度の1つに数えるので、2016年は作らない。
+    assert savedPeriods(dataDir) == marchEnds(*p_readable)
+    p_notice = (
+        "有価証券報告書に読めるデータがない（決算期 2024-03-31、書類 ID S1002024）"
+    )
+    assert readResult(dataDir)["企業ごと"][2].endswith(f"| {p_notice} |")
+
+
+def test_002_AC_20_01_year_without_a_report_saves_the_next_reports_prior_value(
+    finDeps, fakeOpener, dataDir
+):
+    # 2025年の有価証券報告書は、一覧にない。
+    p_years = [2026, 2024]
+    replyReports(
+        fakeOpener,
+        [buildYearReport(year) for year in p_years],
+        [buildYearZip(year) for year in p_years],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert originsOf(dataDir) == [
+        (2026, documents.CURRENT_VALUE, "S1002026"),
+        (2025, documents.PRIOR_VALUE, "S1002026"),
+        (2024, documents.CURRENT_VALUE, "S1002024"),
+        (2023, documents.PRIOR_VALUE, "S1002024"),
+    ]
+    assert valuesOf(loadYears(dataDir, "1301")[1], "total_assets") == [9 * 10**8]
+
+
+def test_002_AC_20_02_download_error_does_not_fall_back_to_the_prior_value(
+    finDeps, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildYearReport(2026), buildYearReport(2025))
+    replyZip(fakeOpener, buildYearZip(2026))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    p_reason = "EDINET の取得に失敗: HTTP 500（書類 ID S1002025）"
+    assert savedPeriods(dataDir) == marchEnds(2026)
+    assert (
+        result.Failure("1301", p_reason, "EDINET", date(2025, 3, 31)) in p_run.failures
+    )
+    assert f"| 1301 | EDINET | 2025-03-31 | {p_reason} |" in readResult(dataDir)["失敗"]
