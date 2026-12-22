@@ -969,3 +969,108 @@ def test_002_SPEC_16_does_not_compare_a_formula_with_a_value_that_is_not_a_numbe
         assert p_results[item].status == "要確認"
     for item in p_skipped:
         assert not (p_results[item].reason or "").startswith("合計が合わない")
+
+
+# ここから、優先株・種類株と劣後債の有無（002-SPEC-33）。
+
+FLAGS = ("has_preferred_shares", "has_subordinated_bonds")
+UNREADABLE_SCHEDULE = "明細を読み取れない"
+
+
+def buildScheduleRows(x_section, *x_names, **x_overrides):
+    """株式の明細か社債の明細の行。名前だけを持ち、値は持たない。"""
+    p_fields = {"section": x_section, "unit": 1} | x_overrides
+    return [
+        buildRow(str(x_number), row_name=x_name, **p_fields)
+        for x_number, x_name in enumerate(x_names, start=1)
+    ]
+
+
+def buildScheduleFacts(x_classes, x_bonds):
+    """株式の明細の種類と、社債明細表の銘柄を持つ架空の値。"""
+    p_members = ("OrdinaryShareMember", "ClassAPreferredSharesMember")
+    p_table = builders.buildScheduleTable(
+        [("銘柄", "発行年月日"), *[(x_bond, "2021年6月1日") for x_bond in x_bonds]]
+    )
+    return [
+        builders.buildFact("jppfs_cor:BondsPayable", "5000000"),
+        *[
+            builders.buildShareClass(x_member, x_class)
+            for x_member, x_class in zip(p_members, x_classes)
+        ],
+        builders.buildBondSchedule(p_table),
+    ]
+
+
+def listFlags(x_results):
+    return [
+        (x_results[x_item].value, x_results[x_item].status, x_results[x_item].reason)
+        for x_item in FLAGS
+    ]
+
+
+def test_002_AC_22_01_marks_no_preferred_shares_and_no_subordinated_bonds():
+    p_results = deriveFiling(*buildScheduleFacts(["普通株式"], ["第1回無担保社債"]))
+    assert listFlags(p_results) == [("なし", "値あり", None)] * 2
+
+
+@pytest.mark.parametrize(
+    "x_name", ["普通株式（注）", "普通株式 (注)1,2", "普通株式\n（注１）", "普通株式※"]
+)
+def test_002_AC_22_01_reads_ordinary_shares_written_with_a_note(x_name):
+    p_results = deriveRows(*buildScheduleRows(extract.SHARE_SECTION, x_name))
+    assert p_results["has_preferred_shares"].value == "なし"
+
+
+def test_002_AC_22_02_marks_preferred_shares_and_subordinated_bonds():
+    p_results = deriveFiling(
+        *buildScheduleFacts(
+            ["普通株式", "Ａ種優先株式"],
+            ["第1回無担保社債", "第2回無担保社債\n（劣後特約付）"],
+        )
+    )
+    assert listFlags(p_results) == [("あり", "値あり", None)] * 2
+
+
+def test_002_AC_22_02_keeps_a_redeemed_subordinated_bond_when_the_balance_is_zero():
+    p_results = deriveRows(
+        buildRow("jppfs_cor:BondsPayable", 0),
+        buildRow("jppfs_cor:CurrentPortionOfBonds", 0),
+        *buildScheduleRows(extract.BOND_SECTION, "第1回劣後特約付社債"),
+    )
+    assert p_results["bonds"].value == 0
+    assert p_results["has_subordinated_bonds"].value == "あり"
+
+
+@pytest.mark.parametrize(
+    "x_bondRows",
+    [
+        # 社債の残高がある。
+        [buildRow("jppfs_cor:BondsPayable", 30 * OKU)],
+        # 社債の残高が分からない。
+        [],
+    ],
+)
+def test_002_AC_22_03_marks_the_flags_as_missing_without_a_schedule(x_bondRows):
+    p_results = deriveRows(*x_bondRows)
+    assert listFlags(p_results) == [(None, "データ不足", UNREADABLE_SCHEDULE)] * 2
+
+
+def test_002_AC_22_04_marks_no_subordinated_bonds_when_the_balance_is_zero():
+    p_results = deriveRows(*buildCurrent(), *buildNoncurrent())
+    assertZero(p_results["bonds"])
+    p_result = p_results["has_subordinated_bonds"]
+    assert (p_result.value, p_result.status, p_result.reason) == (
+        "なし",
+        "値あり",
+        None,
+    )
+    assert p_result.doc_id == "S100AAAA"
+
+
+def test_002_SPEC_33_records_the_document_of_the_schedule():
+    p_results = deriveRows(
+        *buildScheduleRows(extract.SHARE_SECTION, "普通株式", doc_id="S100BBBB"),
+        *buildScheduleRows(extract.BOND_SECTION, "第1回社債", doc_id="S100CCCC"),
+    )
+    assert [p_results[x_item].doc_id for x_item in FLAGS] == ["S100BBBB", "S100CCCC"]
