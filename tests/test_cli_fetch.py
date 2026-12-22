@@ -2787,3 +2787,106 @@ def test_002_SPEC_17_correction_that_cannot_be_applied_only_shows_a_notice(
     assert documentUrls(fakeOpener) == []
     assert loadYears(dataDir, "1301") == p_saved
     assert countChanges(dataDir) == 0
+
+
+# ここから数値の値がない訂正（002-F-06）。
+def buildSharesIssued(x_count):
+    """発行済株式数（会社単位の記載）。"""
+    return buildFact(
+        "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEnd"
+        "IssuedSharesTotalNumberOfSharesEtc",
+        x_count,
+        "FilingDateInstant",
+        x_decimals="0",
+        x_unit="shares",
+    )
+
+
+def buildBondNameSchedule(x_bondName):
+    """銘柄が1つの社債明細表。"""
+    p_table = buildScheduleTable([("会社名", "銘柄"), ("架空商事", x_bondName)])
+    return buildBondSchedule(p_table)
+
+
+def buildDetailedZip():
+    """数値の財務のほかに、社債と株式の明細、発行済株式数がある元の書類。"""
+    p_facts = buildCorrectionFacts(
+        {"NetSales": 2000, "Assets": 1000}, {"NetSales": 1800, "Assets": 900}
+    )
+    p_facts += [
+        buildBondNameSchedule("第1回無担保社債"),
+        buildShareClass("OrdinaryShareMember", "普通株式"),
+        buildShareClass("ClassAPreferredSharesMember", "A種優先株式"),
+        buildSharesIssued(1000),
+    ]
+    return buildXbrlZip(p_facts)
+
+
+DETAIL_ITEMS = (
+    "net_sales",
+    "total_assets",
+    "shares_issued",
+    "has_preferred_shares",
+    "has_subordinated_bonds",
+)
+ORIGINAL_DETAILS = [2 * 10**9, 10**9, 1000, "あり", "なし"]
+# 数値の財務を持たない訂正。(書かれた値, 重ねた後の値, 変わる項目)。
+VALUELESS_CORRECTIONS = [
+    pytest.param(
+        buildBondNameSchedule("第2回劣後特約付社債"),
+        [2 * 10**9, 10**9, 1000, "あり", "あり"],
+        "has_subordinated_bonds",
+        id="bond-schedule",
+    ),
+    pytest.param(
+        buildFact("jppfs_cor:NetSales", None, "CurrentYearDuration"),
+        [None, 10**9, 1000, "あり", "なし"],
+        "net_sales",
+        id="dash",
+    ),
+    pytest.param(
+        buildSharesIssued(1200),
+        [2 * 10**9, 10**9, 1200, "あり", "なし"],
+        "shares_issued",
+        id="company-value",
+    ),
+]
+
+
+@pytest.mark.parametrize(("x_fact", "x_expected", "x_item"), VALUELESS_CORRECTIONS)
+def test_002_AC_09_03_correction_without_financial_numbers_changes_a_saved_year(
+    finDeps, fakeClock, fakeOpener, dataDir, x_fact, x_expected, x_item
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildDetailedZip()]
+    )
+    assert savedValues(dataDir, *DETAIL_ITEMS)[2026] == ORIGINAL_DETAILS
+    p_priorYear = loadYears(dataDir, "1301")[1]
+
+    p_run = runAgain(
+        finDeps, fakeOpener, [buildCorrection("S100COR1")], [buildXbrlZip([x_fact])]
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, *DETAIL_ITEMS)[2026] == x_expected
+    assert loadYears(dataDir, "1301")[1] == p_priorYear
+    [p_change] = loadChanges(dataDir)
+    assert p_change[:3] == (x_item, "2026-03-31", "S100COR1")
+    assert loadFetchedIds(dataDir) == ["S1002026", "S100COR1"]
+
+
+@pytest.mark.parametrize(("x_fact", "x_expected", "x_item"), VALUELESS_CORRECTIONS)
+def test_002_AC_09_03_correction_without_financial_numbers_changes_a_new_year(
+    finDeps, fakeOpener, dataDir, x_fact, x_expected, x_item
+):
+    replyReports(
+        fakeOpener,
+        [buildYearReport(2026), buildCorrection("S100COR1")],
+        [buildDetailedZip(), buildXbrlZip([x_fact])],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert valuesOf(loadYears(dataDir, "1301")[0], *DETAIL_ITEMS) == x_expected
+    assert countChanges(dataDir) == 0
