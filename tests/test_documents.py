@@ -643,3 +643,177 @@ def test_002_SPEC_05_saved_year_of_a_withdrawn_report_is_not_replaced(conn, inde
 
     assert planYears(conn)[1:] == [("2025-03-31", CURRENT, "S2025", [], True)]
     assert [plan[0] for plan in planYears(conn, True)] == ["2026-03-31"]
+
+
+# ここから訂正と元の書類のつなぎ方と、注意（find_notices）。
+
+NO_XBRL_REPORT = "有価証券報告書に読めるデータがない"
+NO_XBRL_CORRECTION = "訂正報告書に読めるデータがない"
+WITHDRAWN_SOURCE = "元の書類が取り下げられた"
+UNKNOWN_PARENT = "訂正の元の書類が分からない"
+
+
+def findNotices(x_conn):
+    p_notices = [
+        (
+            notice.kind,
+            None if notice.period_end is None else notice.period_end.isoformat(),
+            notice.doc_id,
+        )
+        for notice in documents.find_notices(x_conn, CODE)
+    ]
+    return sorted(p_notices, key=lambda x_notice: (x_notice[0], x_notice[2]))
+
+
+@pytest.mark.parametrize("x_parentDocId", [None, ""])
+def test_002_AC_09_03_correction_without_parent_joins_the_only_report(
+    conn, index, x_parentDocId
+):
+    index(buildReport("S2026", 2026))
+    markSaved(conn, "2026-03-31", "S2026")
+    markFetched(conn, "S2026")
+    index(buildCorrection("SCORR", x_parentDocId, "2026-12-22 09:00"))
+
+    assert planYears(conn) == [("2026-03-31", CURRENT, "S2026", ["SCORR"], True)]
+    assert findNotices(conn) == []
+
+
+@pytest.mark.parametrize(
+    ("x_periodEnd", "x_noticePeriod"),
+    [("2026-03-31", "2026-03-31"), (None, None)],
+)
+def test_002_SPEC_17_correction_of_an_unknown_report_is_only_noticed(
+    conn, index, x_periodEnd, x_noticePeriod
+):
+    index(
+        buildReport("SFIRST", 2026),
+        buildReport("SSECOND", 2026, submitDateTime="2026-08-01 10:00"),
+        buildCorrection("SCORR", None, "2026-09-01 10:00", periodEnd=x_periodEnd),
+    )
+
+    assert [plan[3] for plan in planYears(conn)] == [[], []]
+    assert findNotices(conn) == [(UNKNOWN_PARENT, x_noticePeriod, "SCORR")]
+
+
+@pytest.mark.parametrize(
+    "x_correction",
+    [
+        # parentDocID はあるが、索引にない。
+        buildCorrection("SCORR", "SNONE", "2026-07-01 10:00"),
+        buildCorrection("SCORR", "SNONE", "2026-07-01 10:00", xbrlFlag="0"),
+        # parentDocID が空で、決算期は分かるが、その有価証券報告書がない。
+        buildCorrection("SCORR", None, "2026-07-01 10:00", periodEnd="2015-03-31"),
+    ],
+)
+def test_002_SPEC_17_correction_of_an_unlisted_report_is_ignored(
+    conn, index, x_correction
+):
+    index(buildReport("S2026", 2026), x_correction)
+
+    assert [plan[3] for plan in planYears(conn)] == [[], []]
+    assert findNotices(conn) == []
+
+
+@pytest.mark.parametrize(
+    "x_records",
+    [
+        # 提出日が10年の範囲より前。
+        [buildCorrection("SCORR", None, "2016-12-22 15:00", periodEnd=None)],
+        [
+            buildCorrection("SCORR", None, "2026-07-01 10:00", periodEnd=None),
+            buildWithdrawalNotice("SWDR", "SCORR"),
+        ],
+        [
+            buildCorrection(
+                "SCORR",
+                None,
+                "2026-07-01 10:00",
+                periodEnd=None,
+                disclosureStatus="2",
+            )
+        ],
+    ],
+)
+def test_002_SPEC_17_unusable_correction_of_an_unknown_report_is_not_noticed(
+    conn, index, x_records
+):
+    index(buildReport("S2026", 2026), *x_records)
+
+    assert findNotices(conn) == []
+
+
+def test_002_SPEC_05_report_without_xbrl_is_noticed(conn, index):
+    index(buildReport("S2025", 2025, xbrlFlag="0"), buildReport("S2026", 2026))
+
+    assert findNotices(conn) == [(NO_XBRL_REPORT, "2025-03-31", "S2025")]
+
+
+@pytest.mark.parametrize("x_parentDocId", ["S2026", None])
+def test_002_SPEC_17_correction_without_xbrl_is_noticed_every_time(
+    conn, index, x_parentDocId
+):
+    index(
+        buildReport("S2026", 2026),
+        buildCorrection("SCORR", x_parentDocId, "2026-07-01 10:00", xbrlFlag="0"),
+    )
+    p_expected = [(NO_XBRL_CORRECTION, "2026-03-31", "SCORR")]
+
+    assert findNotices(conn) == p_expected
+
+    markSaved(conn, "2026-03-31", "S2026")
+    markFetched(conn, "S2026")
+
+    assert findNotices(conn) == p_expected
+
+
+def test_002_SPEC_17_correction_of_a_report_not_used_is_not_noticed(conn, index):
+    index(
+        buildReport("SFIRST", 2026),
+        buildReport("SSECOND", 2026, submitDateTime="2026-08-01 10:00"),
+        buildCorrection("SCORR", "SFIRST", "2026-09-01 10:00", xbrlFlag="0"),
+    )
+
+    assert findNotices(conn) == []
+
+    # 保存済みの値の出どころなら、訂正は対象にある。
+    markSaved(conn, "2026-03-31", "SFIRST")
+
+    assert findNotices(conn) == [(NO_XBRL_CORRECTION, "2026-03-31", "SCORR")]
+
+
+def test_002_SPEC_05_withdrawn_source_of_saved_years_is_noticed(conn, index):
+    index(
+        buildReport("SOLD", 2016),
+        buildCorrection("SCORR", "SOLD", "2026-07-01 10:00", xbrlFlag="0"),
+    )
+    markSaved(conn, "2016-03-31", "SOLD")
+    markSaved(conn, "2015-03-31", "SOLD", PRIOR)
+
+    index(buildWithdrawalNotice("SWDR", "SOLD"))
+
+    # 取り下げられた書類の訂正は使わないので、訂正の注意は出さない。
+    assert sorted(findNotices(conn), key=str) == [
+        (WITHDRAWN_SOURCE, "2015-03-31", "SOLD"),
+        (WITHDRAWN_SOURCE, "2016-03-31", "SOLD"),
+    ]
+
+
+def test_002_SPEC_05_withdrawn_report_that_was_not_saved_is_not_noticed(conn, index):
+    index(
+        buildReport("S2026", 2026),
+        buildReport("SGONE", 2025),
+        buildCorrection("SCORR", "S2026", "2026-07-01 10:00"),
+        buildWithdrawalNotice("SWDR1", "SGONE"),
+        buildWithdrawalNotice("SWDR2", "SCORR"),
+    )
+    markSaved(conn, "2026-03-31", "S2026")
+
+    assert findNotices(conn) == []
+
+
+def test_002_SPEC_05_other_companies_are_not_noticed(conn, index):
+    index(
+        buildReport("SOTHER", 2026, secCode="11110", edinetCode="E11111", xbrlFlag="0")
+    )
+
+    assert findNotices(conn) == []
