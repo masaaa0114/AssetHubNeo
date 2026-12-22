@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from builders import buildCompany, buildPage
+from builders import buildBar, buildCompany, buildPage
 
 from assethub import config, db
 from assethub.data import result, store
@@ -247,6 +247,8 @@ def test_002_SPEC_31_unwritable_result_file_is_shown_and_data_remains(
         ["data", "unknown"],
         ["data", "list", "1301"],
         ["data", "fetch"],
+        ["data", "fetch", "--refetch"],
+        ["data", "fetch", "--unknown", "1301"],
     ],
 )
 def test_002_SPEC_03_wrong_command_shows_usage_and_does_nothing(
@@ -361,6 +363,175 @@ def test_002_SPEC_24_run_deletes_old_raw_files_and_logs_first(
 
     assert not p_oldRaw.exists()
     assert not p_oldLog.exists()
+
+
+PRICES_URL = "https://api.jquants.com/v2/equities/bars/daily"
+
+
+def replyList(x_opener, *x_companies):
+    """一覧の応答を1頁分登録する。"""
+    x_opener.reply(200, buildPage(list(x_companies)))
+
+
+def replyPrices(x_opener, x_code, *x_dates):
+    """1社の株価の応答を1頁分登録する。"""
+    p_bars = [buildBar(f"{x_code}0", day) for day in x_dates]
+    x_opener.reply(200, buildPage(p_bars))
+
+
+def loadPrices(x_dataDir, x_code):
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    p_prices = store.load_prices(p_conn, x_code)
+    p_conn.close()
+    return p_prices
+
+
+def test_002_AC_01_03_fetch_updates_the_list_first(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    saveCompanies(dataDir, fakeClock, [jquants.CompanyRow("1301", "架空水産", "水産")])
+    fakeClock.advance(60)
+    replyList(fakeOpener, buildCompany("13010", "架空水産", "食料品"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(deps, ["1301"], False)
+
+    assert loadCompanies(dataDir)["1301"].sector33 == "食料品"
+    assert [request.full_url for request in fakeOpener.requests] == [
+        MASTER_URL,
+        f"{PRICES_URL}?code=1301",
+    ]
+    assert p_run.command == "fetch"
+    assert p_run.failures == []
+    # 一覧の呼び出しと株価の呼び出しの間も、設定の秒数を空ける。
+    assert fakeOpener.startTimes[1] - fakeOpener.startTimes[0] >= 2
+
+
+def test_002_AC_02_02_unknown_code_fails_and_the_other_company_is_saved(
+    deps, fakeClock, fakeOpener, dataDir, capsys
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_code = entry.main(["data", "fetch", "9999", "1301"], deps)
+
+    assert p_code == 1
+    assert [price.trade_date for price in loadPrices(dataDir, "1301")] == [
+        date(2026, 12, 21)
+    ]
+    assert len(fakeOpener.requests) == 2
+    p_sections = readResult(dataDir)
+    assert p_sections["企業ごと"][2:] == [
+        "| 9999 | 失敗 | 保存なし |",
+        "| 1301 | 成功 | 2026-12-21 |",
+    ]
+    assert p_sections["失敗"][2:] == ["| 9999 | - | 一覧にない |"]
+    assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗1件"
+    assert ("エラー", "9999", "一覧にない") in readLog(dataDir, fakeClock)
+
+
+def test_002_AC_02_03_fetch_one_company_shows_its_result(
+    deps, fakeClock, fakeOpener, dataDir, capsys
+):
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyPrices(fakeOpener, "1301", "2026-12-18", "2026-12-21")
+
+    p_code = entry.main(["data", "fetch", "1301"], deps)
+
+    assert p_code == 0
+    p_sections = readResult(dataDir)
+    assert p_sections["実行"][2].endswith("| 取得 | 1301 |")
+    assert p_sections["企業ごと"][2:] == ["| 1301 | 成功 | 2026-12-21 |"]
+    [p_path] = (dataDir / "results").iterdir()
+    assert capsys.readouterr().out.splitlines() == [
+        "成功1件、失敗0件",
+        f"結果ファイル: {p_path}",
+    ]
+    p_rawPaths = (dataDir / "raw" / "jquants").iterdir()
+    assert sorted(path.name.split("_", 1)[1] for path in p_rawPaths) == [
+        "master_all_1.json",
+        "prices_1301_1.json",
+    ]
+    assert readLog(dataDir, fakeClock) == [
+        ("情報", "data fetch", "始め"),
+        ("情報", "企業の一覧", "成功 2社"),
+        ("情報", "1301", "株価 成功 2日"),
+        ("情報", "data fetch", "終わり: 成功1件、失敗0件"),
+    ]
+
+
+def test_002_SPEC_03_companies_are_fetched_in_order_and_only_once(
+    deps, fakeOpener, dataDir, capsys
+):
+    replyList(fakeOpener, buildCompany("13010"), buildCompany("80350"))
+    replyPrices(fakeOpener, "8035", "2026-12-21")
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_code = cli.main(["fetch", "8035", "1301", "8035"], deps)
+
+    assert p_code == 0
+    assert [request.full_url for request in fakeOpener.requests[1:]] == [
+        f"{PRICES_URL}?code=8035",
+        f"{PRICES_URL}?code=1301",
+    ]
+    p_sections = readResult(dataDir)
+    assert p_sections["実行"][2].endswith("| 8035 1301 |")
+    assert [row.split(" | ")[0] for row in p_sections["企業ごと"][2:]] == [
+        "| 8035",
+        "| 1301",
+    ]
+    assert capsys.readouterr().out.splitlines()[0] == "成功2件、失敗0件"
+
+
+def test_002_AC_10_01_second_fetch_gets_prices_again(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    service.run_fetch(deps, ["1301"], False)
+    fakeClock.advance(24 * 60 * 60)
+    replyList(fakeOpener, buildCompany("13010"))
+    p_bars = [
+        buildBar("13010", "2026-12-21"),
+        buildBar("13010", "2026-12-22", 1100, 550, 0.5),
+    ]
+    fakeOpener.reply(200, buildPage(p_bars))
+
+    p_run = service.run_fetch(deps, ["1301"], False)
+
+    assert fakeOpener.requests[-1].full_url == f"{PRICES_URL}?code=1301"
+    p_latest = loadPrices(dataDir, "1301")[-1]
+    assert (
+        p_latest.trade_date,
+        p_latest.close,
+        p_latest.adj_close,
+        p_latest.adj_factor,
+        p_latest.fetched_at.date(),
+    ) == (
+        date(2026, 12, 22),
+        Decimal(1100),
+        Decimal(550),
+        Decimal("0.5"),
+        fakeClock.now().date(),
+    )
+    assert readSections(p_run.resultPath)["企業ごと"][2:] == [
+        "| 1301 | 成功 | 2026-12-22 |"
+    ]
+
+
+def test_002_SPEC_27_unexpected_error_in_fetch_is_logged_as_fetch(
+    deps, fakeClock, fakeOpener, dataDir
+):
+    fakeOpener.fail(RuntimeError("壊れた"))
+
+    p_code = cli.main(["fetch", "1301"], deps)
+
+    assert p_code == 1
+    assert readLog(dataDir, fakeClock)[-1] == (
+        "エラー",
+        "data fetch",
+        "予想外のエラー: RuntimeError: 壊れた",
+    )
 
 
 def buildPrice(x_clock, x_tradeDate, x_close=Decimal(1000), x_adjClose=Decimal(500)):
