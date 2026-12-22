@@ -1,10 +1,11 @@
-"""年度の行から、45項目の値・状態・理由・根拠を作る。入出力はしない。
+"""年度の行に訂正を重ね、45項目の値・状態・理由・根拠を作る。入出力はしない。
 
 002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-14、
-002-SPEC-15、002-SPEC-16、002-SPEC-32、002-SPEC-33。
+002-SPEC-15、002-SPEC-16、002-SPEC-17、002-SPEC-32、002-SPEC-33。
 """
 
 import re
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
@@ -25,6 +26,8 @@ UNCONFIRMED_PART = "足す行を確かめられない"
 # 後ろに、書類の科目名を続ける。
 IN_MERGED_LINE = "まとめた科目に含まれる："
 UNREADABLE_SCHEDULE = "明細を読み取れない"
+# 値を持たない明細の行の区分。
+_SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION)
 # 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
 _SHARE_NOTE = re.compile(r"\(?[注※*].*")
 
@@ -85,18 +88,14 @@ def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
 
     後に提出された書類の行だけが置き換えるので、重ねる順が違っても同じになる。
     """
+    p_lines = [
+        row
+        for row in x_rows.rows + x_correction.rows
+        if row.section not in _SCHEDULE_SECTIONS
+    ]
     # 値は要素名ごと、行の置き場所（区分）は区分と要素名ごとに、新しいものを残す。
-    p_values = {}
-    p_places = {}
-    for row in x_rows.rows + x_correction.rows:
-        if row.section in (SHARE_SECTION, BOND_SECTION):
-            continue
-        for p_newest, p_key in (
-            (p_values, row.concept),
-            (p_places, (row.section, row.concept)),
-        ):
-            if p_key not in p_newest or filingOrder(row) > filingOrder(p_newest[p_key]):
-                p_newest[p_key] = row
+    p_values = newestByKey(p_lines, lambda x_row: x_row.concept)
+    p_places = newestByKey(p_lines, lambda x_row: (x_row.section, x_row.concept))
     p_merged = [
         # 計算リンクのない訂正でも、区分の中の行の値を置き換える。
         replace(
@@ -108,7 +107,7 @@ def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
         for row in p_places.values()
     ]
     # 明細は丸ごと置き換える。明細のない書類は、前の明細を変えない。
-    for section in (SHARE_SECTION, BOND_SECTION):
+    for section in _SCHEDULE_SECTIONS:
         p_schedules = [
             [row for row in year.rows if row.section == section]
             for year in (x_rows, x_correction)
@@ -121,6 +120,16 @@ def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
     return replace(x_rows, rows=p_merged)
 
 
+def newestByKey(x_rows: list[Row], x_key: Callable[[Row], Hashable]) -> dict:
+    """キーごとの、提出が最も新しい行。並びはキーが最初に現れた順。"""
+    p_newest = {}
+    for row in x_rows:
+        p_key = x_key(row)
+        if p_key not in p_newest or filingOrder(row) > filingOrder(p_newest[p_key]):
+            p_newest[p_key] = row
+    return p_newest
+
+
 def filingOrder(x_row: Row) -> tuple:
     """行の書類の提出の順。提出日時が同じなら書類 ID の順。"""
     return (x_row.submitted_at is not None, x_row.submitted_at, x_row.doc_id)
@@ -131,9 +140,7 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     # 「－」の行は、記載がないものと同じ。
     p_recorded = [row for row in x_rows.rows if row.written != DASH]
     # 明細の行は値を持たないので、項目を探す対象にしない。
-    p_lines = [
-        row for row in p_recorded if row.section not in (SHARE_SECTION, BOND_SECTION)
-    ]
+    p_lines = [row for row in p_recorded if row.section not in _SCHEDULE_SECTIONS]
     p_results = {}
     for item, definition in ITEMS.items():
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)
