@@ -16,7 +16,7 @@ from assethub.integrations import edinet, jquants
 from assethub.integrations.http import FetchError, HttpClient
 from assethub.logs import DayLog
 
-MISSING_KEY_REASON = f"足りない設定：{config.JQUANTS_KEY_NAME}"
+MISSING_JQUANTS_KEY_REASON = f"足りない設定：{config.JQUANTS_KEY_NAME}"
 MISSING_EDINET_KEY_REASON = f"足りない設定：{config.EDINET_KEY_NAME}"
 NO_REPORT_REASON = "有価証券報告書がない"
 ITEM_MAP_PATH = Path(__file__).with_name("item_map.toml")
@@ -66,7 +66,7 @@ def run_fetch(
     p_dayLog, p_rawFiles = startRun(x_deps, "fetch")
 
     p_client = createClient(x_deps, "J-Quants", x_deps.settings.jquants_interval)
-    p_edinetKey = x_deps.settings.edinet_api_key
+    p_hasEdinetKey = x_deps.settings.edinet_api_key is not None
     p_edinetClient = createClient(x_deps, "EDINET", x_deps.settings.edinet_interval)
     p_itemMap = items.load_item_map(ITEM_MAP_PATH)
     p_failures = []
@@ -80,7 +80,7 @@ def run_fetch(
         p_listed = store.load_companies(p_conn)
         p_scanFailure = None
         # 指定がすべて「一覧にない」なら、書類一覧は引かない。
-        if p_edinetKey is not None and any(code in p_listed for code in p_codes):
+        if p_hasEdinetKey and any(code in p_listed for code in p_codes):
             p_scanFailure = updateDocumentList(
                 x_deps, p_edinetClient, p_dayLog, p_conn, p_startedAt
             )
@@ -92,27 +92,17 @@ def run_fetch(
             elif code not in p_listed:
                 p_companyFailures.append(result.Failure(code, "一覧にない"))
             else:
-                if p_edinetKey is None:
-                    p_companyFailures.append(
-                        result.Failure(code, MISSING_EDINET_KEY_REASON, "EDINET")
-                    )
-                elif p_scanFailure is not None:
-                    p_companyFailures.append(replace(p_scanFailure, target=code))
-                elif not documents.hasReportOrSavedYear(p_conn, code, p_startedAt):
-                    p_companyFailures.append(
-                        result.Failure(code, NO_REPORT_REASON, "EDINET")
-                    )
-                else:
-                    p_companyFailures += updateFinancials(
-                        x_deps,
-                        p_edinetClient,
-                        p_rawFiles,
-                        p_dayLog,
-                        p_conn,
-                        code,
-                        p_itemMap,
-                        p_startedAt,
-                    )
+                p_companyFailures += updateEdinetSide(
+                    x_deps,
+                    p_edinetClient,
+                    p_rawFiles,
+                    p_dayLog,
+                    p_conn,
+                    code,
+                    p_itemMap,
+                    p_scanFailure,
+                    p_startedAt,
+                )
                 p_priceFailure = updatePrices(
                     x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
                 )
@@ -227,6 +217,40 @@ def updateDocumentList(
         return saveFailure("", p_err)
     x_dayLog.info("書類一覧", f"成功 {p_dayCount}日 {p_documentCount}件")
     return None
+
+
+def updateEdinetSide(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_itemMap: items.ItemMap,
+    x_scanFailure: result.Failure | None,
+    x_startedAt: datetime,
+) -> list[result.Failure]:
+    """一覧にある1社の EDINET 側を進め、失敗を返す。
+
+    鍵がない、書類一覧の失敗、有価証券報告書がないときは、財務を取らない
+    （002-SPEC-05、002-SPEC-06、002-SPEC-27）。
+    """
+    if x_deps.settings.edinet_api_key is None:
+        return [result.Failure(x_code, MISSING_EDINET_KEY_REASON, "EDINET")]
+    if x_scanFailure is not None:
+        return [replace(x_scanFailure, target=x_code)]
+    if not documents.hasReportOrSavedYear(x_conn, x_code, x_startedAt):
+        return [result.Failure(x_code, NO_REPORT_REASON, "EDINET")]
+    return updateFinancials(
+        x_deps,
+        x_client,
+        x_rawFiles,
+        x_dayLog,
+        x_conn,
+        x_code,
+        x_itemMap,
+        x_startedAt,
+    )
 
 
 @dataclass(frozen=True)
@@ -460,7 +484,7 @@ def updatePrices(
     """
     p_key = x_deps.settings.jquants_api_key
     if p_key is None:
-        return result.Failure(x_code, MISSING_KEY_REASON, "J-Quants")
+        return result.Failure(x_code, MISSING_JQUANTS_KEY_REASON, "J-Quants")
     try:
         p_prices, p_bodies = jquants.fetch_prices(x_client, p_key, x_code)
     except FetchError as p_err:
@@ -499,7 +523,9 @@ def updateCompanies(
     """一覧を取得して保存する。失敗のときは保存済みの一覧を変えずに返す。"""
     p_settings = x_deps.settings
     if p_settings.jquants_api_key is None:
-        return result.Failure(result.LIST_TARGET, MISSING_KEY_REASON, "J-Quants")
+        return result.Failure(
+            result.LIST_TARGET, MISSING_JQUANTS_KEY_REASON, "J-Quants"
+        )
     try:
         p_companies, p_bodies = jquants.fetch_companies(
             x_client, p_settings.jquants_api_key
