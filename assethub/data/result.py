@@ -62,6 +62,11 @@ class RunResult:
             return 0 if self.failures else 1
         return sum(company.succeeded for company in self.companies)
 
+    @property
+    def failureCount(self) -> int:
+        """画面とログに出す失敗の件数。1社で年度や側がいくつ失敗しても1件。"""
+        return len({failure.target for failure in self.failures})
+
 
 def missingIdFailure(
     x_error: store.MissingDocumentId, x_periodEnd: date | None

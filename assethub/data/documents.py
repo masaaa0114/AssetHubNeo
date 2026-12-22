@@ -93,16 +93,21 @@ def scanDocuments(
     x_key: str,
     x_clock: Clock,
     x_startedAt: datetime,
-) -> None:
+) -> tuple[int, int]:
     """見終わっていない日の一覧を古い順に引き、1日ずつ索引に反映する。
 
     範囲は命令を始めた日時 x_startedAt で決める。取得か保存に失敗した日で止まり、
     例外をそのまま出す（前の日までは保存されている）。
+    戻り値は、引いた日数と、一覧にあった書類の数（取下げの知らせは数えない）。
     """
-    for day in days_to_scan(x_conn, x_startedAt):
+    p_days = days_to_scan(x_conn, x_startedAt)
+    p_documentCount = 0
+    for day in p_days:
         p_scannedAt = x_clock.now()
         p_rows = edinet.list_documents(x_client, x_key, day)
         saveDay(x_conn, day, p_rows, p_scannedAt)
+        p_documentCount += sum(not row.withdrawn for row in p_rows)
+    return len(p_days), p_documentCount
 
 
 def saveDay(

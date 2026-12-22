@@ -59,7 +59,7 @@ def showResult(x_run: result.RunResult) -> int:
     """足りない設定、成否の件数、結果ファイルのパスを表示する（002-SPEC-31）。"""
     for name in x_run.missingSettings:
         print(f"足りない設定：{name}")
-    print(f"成功{x_run.successCount}件、失敗{len(x_run.failures)}件")
+    print(f"成功{x_run.successCount}件、失敗{x_run.failureCount}件")
     if x_run.resultError is not None:
         print(x_run.resultError, file=sys.stderr)
         return 1

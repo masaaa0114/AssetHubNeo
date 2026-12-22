@@ -4,17 +4,20 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
 from urllib.request import OpenerDirector
 
 from assethub import config, db
 from assethub.clock import Clock
-from assethub.data import documents, result, store
-from assethub.data.raw_files import RawFiles
-from assethub.integrations import jquants
+from assethub.data import derive, documents, extract, items, result, store, xbrl
+from assethub.data.raw_files import RawFiles, parseFetchTime
+from assethub.integrations import edinet, jquants
 from assethub.integrations.http import FetchError, HttpClient
 from assethub.logs import DayLog
 
 MISSING_KEY_REASON = f"足りない設定：{config.JQUANTS_KEY_NAME}"
+ITEM_MAP_PATH = Path(__file__).with_name("item_map.toml")
 
 
 @dataclass(frozen=True)
@@ -52,14 +55,18 @@ def run_list(x_deps: Deps) -> result.RunResult:
 def run_fetch(
     x_deps: Deps, x_codes: Sequence[str], x_refetch: bool
 ) -> result.RunResult:
-    """一覧を取り直してから、指定の順に各社の株価を保存する（002-SPEC-03）。
+    """一覧を取り直してから、指定の順に各社の財務と株価を保存する（002-SPEC-03）。
 
-    x_refetch は書類の取り直しの指定。株価はいつも取り直すので、ここでは使わない。
+    x_refetch は書類の取り直しの指定。まだ使わない。
+    EDINET の鍵がなければ、財務は取らない。
     """
     p_startedAt = x_deps.clock.now()
     p_dayLog, p_rawFiles = startRun(x_deps, "fetch")
 
     p_client = createClient(x_deps)
+    p_edinetKey = x_deps.settings.edinet_api_key
+    p_edinetClient = createEdinetClient(x_deps)
+    p_itemMap = items.load_item_map(ITEM_MAP_PATH)
     p_failures = []
     p_listFailure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
     if p_listFailure is not None:
@@ -69,19 +76,40 @@ def run_fetch(
     p_companies = []
     with closing(db.connect(x_deps.settings.data_dir / "assethub.db")) as p_conn:
         p_listed = store.load_companies(p_conn)
+        p_scanFailure = None
+        if p_edinetKey is not None:
+            p_scanFailure = updateDocumentList(
+                x_deps, p_edinetClient, p_dayLog, p_conn, p_startedAt
+            )
         for code in p_codes:
+            p_companyFailures = []
             # 一覧が空なのは、今回の取得に失敗し、保存済みもないとき（002-SPEC-02）。
             if not p_listed:
-                p_failure = result.Failure(code, "企業の一覧がない")
+                p_companyFailures.append(result.Failure(code, "企業の一覧がない"))
             elif code not in p_listed:
-                p_failure = result.Failure(code, "一覧にない")
+                p_companyFailures.append(result.Failure(code, "一覧にない"))
             else:
-                p_failure = updatePrices(
+                if p_scanFailure is not None:
+                    p_companyFailures.append(replace(p_scanFailure, target=code))
+                elif p_edinetKey is not None:
+                    p_companyFailures += updateFinancials(
+                        x_deps,
+                        p_edinetClient,
+                        p_rawFiles,
+                        p_dayLog,
+                        p_conn,
+                        code,
+                        p_itemMap,
+                        p_startedAt,
+                    )
+                p_priceFailure = updatePrices(
                     x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
                 )
-            if p_failure is not None:
-                addFailure(p_failures, p_dayLog, p_failure)
-            p_succeeded = p_failure is None
+                if p_priceFailure is not None:
+                    p_companyFailures.append(p_priceFailure)
+            for failure in p_companyFailures:
+                addFailure(p_failures, p_dayLog, failure)
+            p_succeeded = not p_companyFailures
             p_companies.append(loadCompanyResult(p_conn, code, p_succeeded))
     p_run = result.RunResult(
         startedAt=p_startedAt,
@@ -123,7 +151,10 @@ def addFailure(
 ) -> None:
     """失敗を集め、ログにも残す。"""
     x_failures.append(x_failure)
-    x_dayLog.error(x_failure.target, x_failure.reason)
+    p_message = x_failure.reason
+    if x_failure.period_end is not None:
+        p_message = f"決算期 {x_failure.period_end.isoformat()} {p_message}"
+    x_dayLog.error(x_failure.target, p_message)
 
 
 def finishRun(
@@ -133,7 +164,7 @@ def finishRun(
     p_settings = x_deps.settings
     x_dayLog.info(
         f"data {x_run.command}",
-        f"終わり: 成功{x_run.successCount}件、失敗{len(x_run.failures)}件",
+        f"終わり: 成功{x_run.successCount}件、失敗{x_run.failureCount}件",
     )
     try:
         p_path = result.writeResult(x_run, p_settings.data_dir, p_settings.secrets())
@@ -158,6 +189,212 @@ def createClient(x_deps: Deps) -> HttpClient:
         x_deps.sleep,
         x_deps.monotonic,
     )
+
+
+def createEdinetClient(x_deps: Deps) -> HttpClient:
+    """EDINET の呼び出し。間隔を空けるため、1回の実行で1つを使い回す。"""
+    p_settings = x_deps.settings
+    return HttpClient(
+        "EDINET",
+        p_settings.edinet_interval,
+        p_settings.retry_waits,
+        p_settings.rate_limit_wait,
+        p_settings.timeout,
+        x_deps.opener,
+        x_deps.sleep,
+        x_deps.monotonic,
+    )
+
+
+def updateDocumentList(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_startedAt: datetime,
+) -> result.Failure | None:
+    """書類一覧の差分を引く。失敗の対象（target）は、呼ぶ側が企業ごとに入れる。"""
+    try:
+        p_dayCount, p_documentCount = documents.scanDocuments(
+            x_conn,
+            x_client,
+            x_deps.settings.edinet_api_key,
+            x_deps.clock,
+            x_startedAt,
+        )
+    except FetchError as p_err:
+        return result.Failure("", f"EDINET の取得に失敗: {p_err.reason}", "EDINET")
+    except sqlite3.Error as p_err:
+        return saveFailure("", p_err)
+    x_dayLog.info("書類一覧", f"成功 {p_dayCount}日 {p_documentCount}件")
+    return None
+
+
+class DocumentError(Exception):
+    """書類1件を取得できないか、読み取れない。"""
+
+    def __init__(self, x_reason: str, x_side: str) -> None:
+        super().__init__(x_reason)
+        self.reason = x_reason
+        self.side = x_side
+
+
+def updateFinancials(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_itemMap: items.ItemMap,
+    x_startedAt: datetime,
+) -> list[result.Failure]:
+    """1社の、まだ保存していない年度の財務を保存し、失敗を返す。
+
+    年度ごとに、書類をすべてそろえて訂正を重ね、1回だけ保存する。
+    """
+    p_failures = []
+    # 書類 ID ごとの読み取りの結果か失敗。2つの年度で使う書類を1回だけ読む。
+    p_filings = {}
+    # 使う年度のどれかが失敗した書類は、取得済みにしない。
+    p_failedIds = set()
+    p_prepared = []
+    for plan in documents.plan_years(x_conn, x_code, False, x_startedAt):
+        # 保存済みの年度は変えない。
+        if plan.saved:
+            continue
+        p_docIds = [row.doc_id for row in (plan.base, *plan.corrections)]
+        try:
+            p_rows = readYear(x_deps, x_client, x_rawFiles, plan, x_itemMap, p_filings)
+        except DocumentError as p_err:
+            p_failedIds.update(p_docIds)
+            p_failures.append(
+                result.Failure(x_code, p_err.reason, p_err.side, plan.period_end)
+            )
+            continue
+        if p_rows is not None:
+            p_derived = derive.derive_items(p_rows, x_itemMap)
+            p_prepared.append((plan, p_docIds, p_rows, p_derived))
+
+    # 書類は、それを使う最後の年度の保存と同じ取引で取得済みにする。
+    p_lastUses = {
+        docId: number
+        for number, (_, docIds, _, _) in enumerate(p_prepared)
+        for docId in docIds
+    }
+    p_savedCount = 0
+    p_savedIds = set()
+    for number, (plan, docIds, rows, derived) in enumerate(p_prepared):
+        p_fetchedIds = [
+            docId
+            for docId in docIds
+            if p_lastUses[docId] == number and docId not in p_failedIds
+        ]
+        try:
+            store.save_year(
+                x_conn,
+                x_code,
+                plan,
+                rows,
+                derived,
+                x_deps.clock.now(),
+                p_fetchedIds,
+            )
+        except sqlite3.Error as p_err:
+            p_failedIds.update(docIds)
+            p_failure = saveFailure(x_code, p_err)
+            p_failures.append(replace(p_failure, period_end=plan.period_end))
+            continue
+        p_savedCount += 1
+        p_savedIds.update(docIds)
+
+    x_dayLog.info(x_code, f"財務 成功 書類{len(p_savedIds)}件 {p_savedCount}年度")
+    return p_failures
+
+
+def readYear(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_plan: documents.YearPlan,
+    x_itemMap: items.ItemMap,
+    x_filings: dict,
+) -> extract.YearRows | None:
+    """1年度の書類をそろえ、訂正を重ねた行を返す。元の書類に値がなければ None。"""
+    p_documents = [x_plan.base, *x_plan.corrections]
+    p_read = [
+        readDocument(x_deps, x_client, x_rawFiles, document.doc_id, x_filings)
+        for document in p_documents
+    ]
+    p_which = "current" if x_plan.value_kind == documents.CURRENT_VALUE else "prior"
+    p_years = []
+    for document, (filing, fetchedAt) in zip(p_documents, p_read, strict=True):
+        p_rows = extract.extract_year(filing, x_itemMap, p_which)
+        p_years.append(
+            None if p_rows is None else addOrigin(p_rows, document, fetchedAt)
+        )
+    p_merged, *p_corrections = p_years
+    if p_merged is None:
+        return None
+    for correction in p_corrections:
+        if correction is not None:
+            p_merged = derive.overlay(p_merged, correction)
+    return p_merged
+
+
+def readDocument(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_docId: str,
+    x_filings: dict,
+) -> tuple[xbrl.Filing, datetime]:
+    """書類の読み取り結果と取得日時。生ファイルがあれば、ダウンロードしない。
+
+    失敗も x_filings に覚え、同じ実行では取り直さない。
+    """
+    if x_docId not in x_filings:
+        try:
+            p_path = x_rawFiles.findDocument(x_docId)
+            if p_path is None:
+                p_key = x_deps.settings.edinet_api_key
+                p_content = edinet.download(x_client, p_key, x_docId)
+                p_path = x_rawFiles.saveDocument(x_docId, p_content)
+            p_filing = xbrl.read_filing(p_path.read_bytes())
+            x_filings[x_docId] = (p_filing, parseFetchTime(p_path.name))
+        except FetchError as p_err:
+            x_filings[x_docId] = DocumentError(
+                f"EDINET の取得に失敗: {p_err.reason}（書類 ID {x_docId}）", "EDINET"
+            )
+        except xbrl.UnreadableFiling as p_err:
+            x_filings[x_docId] = DocumentError(
+                f"書類を読み取れない: {p_err}（書類 ID {x_docId}）", "EDINET"
+            )
+        except OSError as p_err:
+            x_filings[x_docId] = DocumentError(
+                f"保存に失敗: {type(p_err).__name__}（書類 ID {x_docId}）", "保存"
+            )
+    p_read = x_filings[x_docId]
+    if isinstance(p_read, DocumentError):
+        raise p_read
+    return p_read
+
+
+def addOrigin(
+    x_rows: extract.YearRows, x_document: edinet.DocumentRow, x_fetchedAt: datetime
+) -> extract.YearRows:
+    """行に、出どころの書類の情報を入れる。"""
+    p_lines = [
+        replace(
+            row,
+            doc_id=x_document.doc_id,
+            source=store.EDINET_SOURCE,
+            fetched_at=x_fetchedAt,
+            submitted_at=x_document.submitted_at,
+        )
+        for row in x_rows.rows
+    ]
+    return replace(x_rows, rows=p_lines)
 
 
 def updatePrices(
