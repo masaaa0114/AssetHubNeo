@@ -172,13 +172,8 @@ def plan_years(
     10件で止めるのは呼ぶ側（前期の値がない年度は数えないため）。
     保存済みで取り直しでない年度の corrections は、未取得の訂正だけ。
     """
-    p_edinetCode = findEdinetCode(x_conn, x_code)
-    p_documents = loadDocuments(x_conn, p_edinetCode, x_code)
     p_first = firstDay(x_now.astimezone(JST).date())
-    p_usable = usableRows(p_documents, p_first)
-    p_reports = newestReports(
-        [row for row in p_usable if row.edinet_code == p_edinetCode]
-    )
+    p_documents, p_usable, p_reports = loadCompany(x_conn, x_code, p_first)
     p_priors = priorReports(p_reports)
     p_saved = loadSavedYears(x_conn, x_code)
     p_fetchedIds = {docId for docId, (_, fetched) in p_documents.items() if fetched}
@@ -224,62 +219,90 @@ def find_notices(x_conn: sqlite3.Connection, x_code: str) -> list[Notice]:
     p_lastDay = x_conn.execute("SELECT MAX(file_date) FROM edinet_scan").fetchone()[0]
     if p_lastDay is None:
         return []
-    p_edinetCode = findEdinetCode(x_conn, x_code)
-    p_documents = loadDocuments(x_conn, p_edinetCode, x_code)
-    p_usable = usableRows(p_documents, firstDay(date.fromisoformat(p_lastDay)))
-    p_reports = newestReports(
-        [row for row in p_usable if row.edinet_code == p_edinetCode]
-    )
+    p_first = firstDay(date.fromisoformat(p_lastDay))
+    p_documents, p_usable, p_reports = loadCompany(x_conn, x_code, p_first)
     p_saved = loadSavedYears(x_conn, x_code)
 
-    p_notices = [
+    p_noXbrlReports = [
         Notice(NO_XBRL_REPORT, periodEnd, row.doc_id)
         for periodEnd, row in p_reports.items()
         if not row.has_xbrl
     ]
-    # 訂正が対象になる元の書類：保存済みの出どころと、まだ保存していない年度の書類。
-    p_bases = {docId: p_documents[docId][0] for _, docId in p_saved.values()}
-    for reports in (p_reports, priorReports(p_reports)):
-        p_bases.update(
-            {
-                row.doc_id: row
-                for periodEnd, row in reports.items()
-                if periodEnd not in p_saved
-            }
-        )
-    p_notices += [
+    p_noXbrlCorrections = [
         Notice(NO_XBRL_CORRECTION, base.period_end, row.doc_id)
-        for base in p_bases.values()
+        for base in correctionTargets(p_documents, p_reports, p_saved)
         for row in linkedCorrections(base, p_usable)
         if not row.has_xbrl
     ]
-    p_notices += [
+    p_withdrawnSources = [
         Notice(WITHDRAWN_SOURCE, periodEnd, docId)
         for periodEnd, (_, docId) in p_saved.items()
         if p_documents[docId][0].withdrawn
     ]
-    p_reportIds = reportIds([row for row, _ in p_documents.values()])
-    p_notices += [
+    return [
+        *p_noXbrlReports,
+        *p_noXbrlCorrections,
+        *p_withdrawnSources,
+        *unknownParentNotices(p_documents, p_usable),
+    ]
+
+
+def loadCompany(
+    x_conn: sqlite3.Connection, x_code: str, x_first: date
+) -> tuple[
+    dict[str, tuple[edinet.DocumentRow, bool]],
+    list[edinet.DocumentRow],
+    dict[date, edinet.DocumentRow],
+]:
+    """(企業の書類, そのうち使える書類, 決算期ごとの有価証券報告書)。
+
+    使える書類は、取下げでも不開示でもなく、提出日が x_first 以後のもの。
+    """
+    p_edinetCode = findEdinetCode(x_conn, x_code)
+    p_documents = loadDocuments(x_conn, p_edinetCode, x_code)
+    p_usable = [
+        row
+        for row, _ in p_documents.values()
+        if not row.withdrawn and row.available and row.submitted_at.date() >= x_first
+    ]
+    p_reports = newestReports(
+        [row for row in p_usable if row.edinet_code == p_edinetCode]
+    )
+    return p_documents, p_usable, p_reports
+
+
+def correctionTargets(
+    x_documents: dict[str, tuple[edinet.DocumentRow, bool]],
+    x_reports: dict[date, edinet.DocumentRow],
+    x_saved: dict[date, tuple[str, str]],
+) -> list[edinet.DocumentRow]:
+    """訂正が対象になる元の書類。
+
+    保存済みの年度の出どころと、まだ保存していない年度に使う書類。
+    """
+    p_targets = {docId: x_documents[docId][0] for _, docId in x_saved.values()}
+    for reports in (x_reports, priorReports(x_reports)):
+        for periodEnd, row in reports.items():
+            if periodEnd not in x_saved:
+                p_targets[row.doc_id] = row
+    return list(p_targets.values())
+
+
+def unknownParentNotices(
+    x_documents: dict[str, tuple[edinet.DocumentRow, bool]],
+    x_usable: list[edinet.DocumentRow],
+) -> list[Notice]:
+    """元の書類が空で、決算期も空か、同じ決算期の有価証券報告書が2件以上の訂正。"""
+    p_reportIds = reportIds([row for row, _ in x_documents.values()])
+    return [
         Notice(UNKNOWN_PARENT, row.period_end, row.doc_id)
-        for row in p_usable
+        for row in x_usable
         if row.doc_type == CORRECTION_TYPE
         and not row.parent_doc_id
         and (
             row.period_end is None
             or len(p_reportIds.get((row.edinet_code, row.period_end), [])) > 1
         )
-    ]
-    return p_notices
-
-
-def usableRows(
-    x_documents: dict[str, tuple[edinet.DocumentRow, bool]], x_first: date
-) -> list[edinet.DocumentRow]:
-    """取下げでも不開示でもない、提出日が10年の範囲にある書類。"""
-    return [
-        row
-        for row, _ in x_documents.values()
-        if not row.withdrawn and row.available and row.submitted_at.date() >= x_first
     ]
 
 
