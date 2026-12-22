@@ -30,7 +30,7 @@ def run_list(x_deps: Deps) -> result.RunResult:
     """上場企業の一覧を取り直して保存し、結果ファイルを作る（002-SPEC-01）。"""
     p_settings = x_deps.settings
     p_startedAt = x_deps.clock.now()
-    p_secrets = (p_settings.edinet_api_key, p_settings.jquants_api_key)
+    p_secrets = p_settings.secrets()
     p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
     p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_dayLog)
     p_rawFiles.deleteOld()
@@ -49,10 +49,6 @@ def run_list(x_deps: Deps) -> result.RunResult:
     if p_failure is not None:
         p_failures.append(p_failure)
         p_dayLog.error(p_failure.target, p_failure.reason)
-    p_successCount = 0 if p_failures else 1
-    p_dayLog.info(
-        "data list", f"終わり: 成功{p_successCount}件、失敗{len(p_failures)}件"
-    )
     p_run = result.RunResult(
         startedAt=p_startedAt,
         command="list",
@@ -60,6 +56,9 @@ def run_list(x_deps: Deps) -> result.RunResult:
         companies=[],
         failures=p_failures,
         missingSettings=p_missingSettings,
+    )
+    p_dayLog.info(
+        "data list", f"終わり: 成功{p_run.successCount}件、失敗{len(p_failures)}件"
     )
     try:
         p_path = result.writeResult(p_run, p_settings.data_dir, p_secrets)

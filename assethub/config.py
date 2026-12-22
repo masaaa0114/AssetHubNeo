@@ -22,6 +22,10 @@ class Settings:
     timeout: int
     data_dir: Path
 
+    def secrets(self) -> tuple[str | None, str | None]:
+        """画面、ログ、結果ファイルで伏せる値。"""
+        return (self.edinet_api_key, self.jquants_api_key)
+
     def missing_keys(self) -> list[str]:
         p_keys = (
             (EDINET_KEY_NAME, self.edinet_api_key),

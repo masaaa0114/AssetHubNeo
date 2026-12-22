@@ -46,6 +46,11 @@ class RunResult:
     resultPath: Path | None = None
     resultError: str | None = None
 
+    @property
+    def successCount(self) -> int:
+        """画面とログに出す成功の件数。一覧の取得は、全体で1件。"""
+        return 0 if self.failures else 1
+
 
 def writeResult(
     x_result: RunResult, x_dataDir: Path, x_secrets: Sequence[str | None]

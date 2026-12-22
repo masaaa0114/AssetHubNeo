@@ -46,8 +46,7 @@ def showResult(x_run: result.RunResult) -> int:
     """足りない設定、成否の件数、結果ファイルのパスを表示する（002-SPEC-31）。"""
     for name in x_run.missingSettings:
         print(f"足りない設定：{name}")
-    p_successCount = 0 if x_run.failures else 1
-    print(f"成功{p_successCount}件、失敗{len(x_run.failures)}件")
+    print(f"成功{x_run.successCount}件、失敗{len(x_run.failures)}件")
     if x_run.resultError is not None:
         print(x_run.resultError, file=sys.stderr)
         return 1
@@ -58,7 +57,7 @@ def showResult(x_run: result.RunResult) -> int:
 def reportUnexpected(x_error: Exception, x_deps: service.Deps) -> None:
     """予想外の例外を、鍵を伏せた1行にして画面とログに出す（002-SPEC-27）。"""
     p_settings = x_deps.settings
-    p_secrets = (p_settings.edinet_api_key, p_settings.jquants_api_key)
+    p_secrets = p_settings.secrets()
     p_text = f"予想外のエラー: {type(x_error).__name__}: {x_error}"
     # 伏せるのが先: 改行を変えた後では、鍵と一致しなくなる。
     p_message = " ".join(mask(p_text, p_secrets).splitlines())
