@@ -1,6 +1,7 @@
 """年度の行から、45項目の値・状態・理由・根拠を作る。入出力はしない。
 
-002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-15。
+002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-14、
+002-SPEC-15、002-SPEC-32。
 """
 
 from dataclasses import dataclass, field
@@ -20,6 +21,8 @@ ADDED_LINE = "足した行"
 NOT_WRITTEN = "書類に記載がない"
 UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"
 UNCONFIRMED_PART = "足す行を確かめられない"
+# 後ろに、書類の科目名を続ける。
+IN_MERGED_LINE = "まとめた科目に含まれる："
 
 # 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
 _DEBT_ITEMS = (
@@ -69,10 +72,14 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
         p_row = findRow(p_recorded, item, p_concepts, x_itemMap)
         p_slots = x_itemMap.parts(item, x_rows.standard)
         p_partRows = [findByConcept(p_recorded, slot) for slot in p_slots]
+        p_merged = findMergedRow(p_recorded, item)
         if p_row is not None:
             p_results[item] = buildResult(p_row, definition.kind)
         elif any(p_partRows):
             p_results[item] = addParts(p_recorded, item, p_slots, p_partRows, x_itemMap)
+        elif p_merged is not None:
+            p_reason = f"{IN_MERGED_LINE}{p_merged.row_name}"
+            p_results[item] = ItemResult(None, MISSING, p_reason)
         else:
             p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
     return p_results
@@ -98,7 +105,9 @@ def addParts(
     # 記載のない行が同じ区分に2本以上あっても、区分の確認は1回。
     p_totals = dict.fromkeys(total for totals in p_missing for total in totals)
     p_used, p_failure = confirmSections(x_rows, x_item, tuple(p_totals), x_itemMap)
-    if not all(p_missing) or p_failure is not None:
+    # 記載のない行は、まとめた行に含まれるかもしれないので、0にできない。
+    p_isHidden = bool(p_missing) and findMergedRow(x_rows, x_item) is not None
+    if p_isHidden or not all(p_missing) or p_failure is not None:
         return ItemResult(None, MISSING, UNCONFIRMED_PART)
     p_lines = p_added + p_used
     return ItemResult(
@@ -196,6 +205,11 @@ def findRow(
         (row for row in x_rows if x_itemMap.itemOfName(row.row_name) == x_item),
         None,
     )
+
+
+def findMergedRow(x_rows: list[Row], x_item: str) -> Row | None:
+    """項目が含まれる、最初のまとめた行。"""
+    return next((row for row in x_rows if x_item in row.merged_items), None)
 
 
 def findByConcept(x_rows: list[Row], x_concepts: tuple[str, ...]) -> Row | None:
