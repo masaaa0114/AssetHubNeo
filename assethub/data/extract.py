@@ -147,10 +147,12 @@ def readNameColumn(x_table: list[dict[int, tuple[str, int]]]) -> list[str]:
     for i, row in enumerate(x_table):
         for column, (text, height) in row.items():
             if normalizeName(text) in ("銘柄", "銘柄名"):
+                p_names = (
+                    line.get(column, ("", 1))[0] for line in x_table[i + height :]
+                )
                 return [
                     name
-                    for line in x_table[i + height :]
-                    for name, _ in [line.get(column, ("", 1))]
+                    for name in p_names
                     if not _NOT_BOND_NAME.fullmatch(normalizeName(name))
                 ]
     return []
