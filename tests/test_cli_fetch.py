@@ -2890,3 +2890,200 @@ def test_002_AC_09_03_correction_without_financial_numbers_changes_a_new_year(
     assert p_run.failures == []
     assert valuesOf(loadYears(dataDir, "1301")[0], *DETAIL_ITEMS) == x_expected
     assert countChanges(dataDir) == 0
+
+
+# ここから書類の取り直し（002-T-37、002-SPEC-30）。
+def runRefetch(x_deps, x_opener, x_newDocuments=(), x_zips=()):
+    """書類の取り直しの実行。前日の一覧に x_newDocuments が出る。"""
+    replyRerun(x_opener, [x_newDocuments, []], x_zips)
+    return service.run_fetch(x_deps, ["1301"], True)
+
+
+def test_002_AC_18_01_refetch_downloads_every_document_and_leaves_history(
+    finDeps, fakeClock, fakeOpener, dataDir, capsys
+):
+    p_reports = [buildYearReport(2026), buildCorrection("S100COR1")]
+    p_zips = [buildYearZip(2026), buildCorrectionZip({"NetSales": 2500})]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    p_before = fakeClock.now()
+    # 生ファイルが残っていても、全部をダウンロードする。
+    replyRerun(
+        fakeOpener,
+        [[], []],
+        [buildYearZip(2026, x_base=1500), buildCorrectionZip({"NetSales": 2600})],
+    )
+
+    p_code = cli.main(["fetch", "--refetch", "1301"], finDeps)
+
+    assert p_code == 0
+    assert documentUrls(fakeOpener) == ["S1002026", "S100COR1"]
+    assert savedValues(dataDir, "total_assets", "net_sales") == {
+        2026: [15 * 10**8, 26 * 10**8],
+        2025: [14 * 10**8, 28 * 10**8],
+    }
+    assert loadChanges(dataDir) == [
+        ("net_sales", "2026-03-31", "S100COR1", "2500000000", "2600000000"),
+        ("total_assets", "2026-03-31", "S1002026", "1000000000", "1500000000"),
+        ("net_sales", "2025-03-31", "S1002026", "1800000000", "2800000000"),
+        ("total_assets", "2025-03-31", "S1002026", "900000000", "1400000000"),
+    ]
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_times = [row[0] for row in p_conn.execute("SELECT changed_at FROM change_log")]
+    p_conn.close()
+    for time in p_times:
+        assert p_before <= datetime.fromisoformat(time) <= fakeClock.now()
+    assert capsys.readouterr().out.splitlines()[0] == "成功1件、失敗0件"
+    [p_path] = (dataDir / "results").glob("*_refetch*.md")
+    assert "| 取り直し | 1301 |" in readSections(p_path)["実行"][2]
+    assert ("情報", "data refetch", "始め") in readLog(dataDir, fakeClock)
+    # 株価は通常の実行と同じに取り直す。
+    assert len(loadPrices(dataDir, "1301")) == 1
+
+
+def test_002_AC_18_01_refetch_with_the_same_values_leaves_no_history(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_reports = [buildYearReport(2026), buildCorrection("S100COR1")]
+    p_zips = [buildYearZip(2026), buildCorrectionZip({"NetSales": 2500})]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    p_saved = loadYears(dataDir, "1301")
+
+    p_run = runRefetch(finDeps, fakeOpener, x_zips=p_zips)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S1002026", "S100COR1"]
+    assert loadYears(dataDir, "1301") == p_saved
+    assert countChanges(dataDir) == 0
+
+
+@pytest.mark.parametrize(("x_fact", "x_expected", "x_item"), VALUELESS_CORRECTIONS)
+def test_002_AC_18_01_refetch_applies_a_fetched_correction_without_numbers(
+    finDeps, fakeClock, fakeOpener, dataDir, x_fact, x_expected, x_item
+):
+    # 1回目は訂正に何も読めず、取得済みになる（読み取り方を変える前）。
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026), buildCorrection("S100COR1")],
+        [buildDetailedZip(), buildXbrlZip([])],
+    )
+    assert savedValues(dataDir, *DETAIL_ITEMS)[2026] == ORIGINAL_DETAILS
+
+    p_run = runRefetch(
+        finDeps, fakeOpener, x_zips=[buildDetailedZip(), buildXbrlZip([x_fact])]
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, *DETAIL_ITEMS)[2026] == x_expected
+    [p_change] = loadChanges(dataDir)
+    assert p_change[:3] == (x_item, "2026-03-31", "S100COR1")
+
+
+def test_002_AC_18_02_refetch_error_keeps_that_year_and_updates_the_others(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_reports = [buildYearReport(2026), buildYearReport(2025)]
+    p_zips = [buildYearZip(2026), buildYearZip(2025)]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    p_saved = loadYears(dataDir, "1301")
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyFourTimes(fakeOpener)
+    replyCompany(fakeOpener, "1301", buildYearZip(2025, x_base=1500))
+
+    p_code = cli.main(["fetch", "--refetch", "1301"], finDeps)
+
+    assert p_code == 1
+    assert loadYears(dataDir, "1301")[0] == p_saved[0]
+    assert savedValues(dataDir, "total_assets") == {
+        2026: [10**9],
+        2025: [15 * 10**8],
+        2024: [14 * 10**8],
+    }
+    p_reason = "EDINET の取得に失敗: HTTP 500（書類 ID S1002026）"
+    [p_path] = (dataDir / "results").glob("*_refetch*.md")
+    assert readSections(p_path)["失敗"][2:] == [
+        f"| 1301 | EDINET | 2026-03-31 | {p_reason} |"
+    ]
+
+
+def test_002_AC_18_02_refetch_error_of_a_correction_keeps_the_saved_values(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_reports = [buildYearReport(2026), buildCorrection("S100COR1")]
+    p_zips = [buildYearZip(2026), buildCorrectionZip({"NetSales": 2500})]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    p_saved = loadYears(dataDir, "1301")
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyZip(fakeOpener, buildYearZip(2026, x_base=1500))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(finDeps, ["1301"], True)
+
+    p_reason = "EDINET の取得に失敗: HTTP 500（書類 ID S100COR1）"
+    assert p_run.failures == [
+        result.Failure("1301", p_reason, "EDINET", CURRENT_END),
+        result.Failure("1301", p_reason, "EDINET", PRIOR_END),
+    ]
+    assert loadYears(dataDir, "1301") == p_saved
+    assert countChanges(dataDir) == 0
+
+
+def test_002_SPEC_30_refetch_replaces_a_withdrawn_report_with_the_resubmitted_one(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+    p_new = buildYearReport(2026, docID="S100NEW1", submitDateTime="2026-12-21 15:00")
+
+    p_run = runRefetch(
+        finDeps,
+        fakeOpener,
+        [buildWithdrawalNotice("S100WDRW", "S1002026"), p_new],
+        [
+            buildCorrectionZip(
+                {"Assets": 1000, "NetSales": 2500}, {"Assets": 900, "NetSales": 1800}
+            )
+        ],
+    )
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S100NEW1"]
+    p_current = loadYears(dataDir, "1301")[0]
+    assert p_current.doc_id == "S100NEW1"
+    assert valuesOf(p_current, "total_assets", "net_sales") == [10**9, 25 * 10**8]
+    # 同じ値の総資産は、書類が替わっても履歴に残さない。
+    assert loadChanges(dataDir) == [
+        ("net_sales", "2026-03-31", "S100NEW1", "2000000000", "2500000000")
+    ]
+    [p_company] = p_run.companies
+    # 取り下げの注意が消える。
+    assert list(p_company.notices) == []
+
+
+def test_002_SPEC_30_refetch_does_not_change_a_year_older_than_ten_years(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_reports = [buildYearReport(2026), buildYearReport(2024)]
+    p_zips = [buildYearZip(2026), buildYearZip(2024)]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    p_saved = loadYears(dataDir, "1301")[2:]
+    # 2024年の書類の提出日を、10年の範囲より前にする。
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "UPDATE edinet_document SET submitted_at = '2016-06-25T15:00:00+09:00'"
+        " WHERE doc_id = 'S1002024'"
+    )
+    p_conn.commit()
+    p_conn.close()
+
+    p_run = runRefetch(finDeps, fakeOpener, x_zips=[buildYearZip(2026, x_base=1500)])
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S1002026"]
+    assert loadYears(dataDir, "1301")[2:] == p_saved
+    assert savedValues(dataDir, "total_assets")[2026] == [15 * 10**8]
