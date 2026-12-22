@@ -84,22 +84,26 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     """45項目の名前ごとの結果。並びは ITEMS の順。"""
     # 「－」の行は、記載がないものと同じ。
     p_recorded = [row for row in x_rows.rows if row.written != DASH]
+    # 明細の行は値を持たないので、項目を探す対象にしない。
+    p_lines = [
+        row for row in p_recorded if row.section not in (SHARE_SECTION, BOND_SECTION)
+    ]
     p_results = {}
     for item, definition in ITEMS.items():
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)
-        p_row = findRow(p_recorded, item, p_concepts, x_itemMap)
+        p_row = findRow(p_lines, item, p_concepts, x_itemMap)
         p_slots = x_itemMap.parts(item, x_rows.standard)
-        p_partRows = [findByConcept(p_recorded, slot) for slot in p_slots]
-        p_merged = findMergedRow(p_recorded, item)
+        p_partRows = [findByConcept(p_lines, slot) for slot in p_slots]
+        p_merged = findMergedRow(p_lines, item)
         if p_row is not None:
             p_results[item] = buildResult(p_row, definition.kind)
         elif any(p_partRows):
-            p_results[item] = addParts(p_recorded, item, p_slots, p_partRows, x_itemMap)
+            p_results[item] = addParts(p_lines, item, p_slots, p_partRows, x_itemMap)
         elif p_merged is not None:
             p_reason = f"{IN_MERGED_LINE}{p_merged.row_name}"
             p_results[item] = ItemResult(None, MISSING, p_reason)
         else:
-            p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
+            p_results[item] = confirmZero(p_lines, item, x_rows.standard, x_itemMap)
     # 有無の2項目は科目の行がないので、明細の行から判定し直す。
     p_results["has_preferred_shares"] = judgePreferredShares(p_recorded)
     p_results["has_subordinated_bonds"] = judgeSubordinatedBonds(
