@@ -1,7 +1,10 @@
-"""全テスト共通の土台（外部への接続の禁止、偽の時計と待つ関数、一時フォルダ）。"""
+"""全テスト共通の土台（外部への接続の禁止、偽の時計と待つ関数と通信、一時フォルダ）。"""
 
+import io
 import socket
 from datetime import datetime, timedelta, timezone
+from email.message import Message
+from urllib.error import HTTPError
 
 import pytest
 
@@ -70,6 +73,59 @@ class FakeClock:
 @pytest.fixture
 def fakeClock():
     return FakeClock(datetime(2026, 12, 22, 10, 0, 0, tzinfo=JST))
+
+
+class FakeResponse(io.BytesIO):
+    """urllib の応答の偽物。"""
+
+    def __init__(self, x_status, x_body, x_contentType):
+        super().__init__(x_body)
+        self.status = x_status
+        self.headers = Message()
+        self.headers["Content-Type"] = x_contentType
+
+
+class FakeOpener:
+    """通信の偽物。reply で登録した順に応答か例外を返し、呼び出しを記録する。"""
+
+    def __init__(self, x_clock):
+        self.clock = x_clock
+        self.replies = []
+        self.requests = []
+        self.timeouts = []
+        self.startTimes = []
+        self.duration = 0
+
+    def reply(self, x_status=200, x_body=b"{}", x_contentType="application/json"):
+        self.replies.append((x_status, x_body, x_contentType))
+
+    def fail(self, x_error):
+        self.replies.append(x_error)
+
+    def open(self, x_request, timeout=None):
+        self.requests.append(x_request)
+        self.timeouts.append(timeout)
+        self.startTimes.append(self.clock.monotonic())
+        self.clock.advance(self.duration)
+        p_reply = self.replies.pop(0)
+        if isinstance(p_reply, BaseException):
+            raise p_reply
+        p_response = FakeResponse(*p_reply)
+        # 本物の urllib と同じく、2xx 以外は HTTPError にする。
+        if 200 <= p_response.status < 300:
+            return p_response
+        raise HTTPError(
+            x_request.full_url,
+            p_response.status,
+            "error",
+            p_response.headers,
+            p_response,
+        )
+
+
+@pytest.fixture
+def fakeOpener(fakeClock):
+    return FakeOpener(fakeClock)
 
 
 @pytest.fixture
