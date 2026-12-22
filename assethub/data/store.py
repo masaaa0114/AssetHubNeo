@@ -239,14 +239,7 @@ def save_year(
     p_key = (x_code, x_rows.period_end.isoformat())
     p_now = x_now.isoformat(timespec="seconds")
     with db.transaction(x_conn):
-        p_saved = next(
-            (
-                year
-                for year in load_years(x_conn, x_code)
-                if year.rows.period_end == x_rows.period_end
-            ),
-            None,
-        )
+        p_saved = findSavedYear(x_conn, x_code, x_rows.period_end)
         # 初めての年度には、履歴を作らない。
         if p_saved is not None:
             logItemChanges(x_conn, x_code, p_saved, x_rows, x_items, p_now)
@@ -258,6 +251,20 @@ def save_year(
             "UPDATE edinet_document SET fetched_at = ? WHERE doc_id = ?",
             [(p_now, docId) for docId in x_fetchedDocIds],
         )
+
+
+def findSavedYear(
+    x_conn: sqlite3.Connection, x_code: str, x_periodEnd: date
+) -> FinYear | None:
+    """保存してある1年度分の財務。なければ None。"""
+    return next(
+        (
+            year
+            for year in load_years(x_conn, x_code)
+            if year.rows.period_end == x_periodEnd
+        ),
+        None,
+    )
 
 
 def logItemChanges(
