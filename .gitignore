@@ -3,3 +3,10 @@
 .ai-dev/hook-errors.log
 PATH.md
 .claude/worktrees/
+
+# 鍵と手元のデータ。/data/ は直下だけ（assethub/data/ は除かない）。
+.env
+/data/
+.venv/
+__pycache__/
+.coverage

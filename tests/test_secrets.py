@@ -1,8 +1,5 @@
 """鍵の読み込みと伏せ字、鍵を Git に入れない設定（002-SPEC-27）。"""
 
-# assethub を作る前と後で、ruff の import の分類が変わるため、並びの検査を外す。
-# ruff: noqa: I001
-
 import socket
 import subprocess
 from datetime import timedelta

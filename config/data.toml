@@ -1,0 +1,12 @@
+# 外部サービスの呼び出しの設定（秒）。鍵はここに書かない。
+
+[edinet]
+interval = 3
+
+[jquants]
+interval = 2
+
+[http]
+retry_waits = [5, 15, 45]
+rate_limit_wait = 65
+timeout = 30

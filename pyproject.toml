@@ -1,0 +1,15 @@
+[tool.pytest.ini_options]
+# docs/backup の古いテストは集めない。
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["docs/backup"]
+
+[tool.coverage.run]
+source = ["assethub"]
+
+[tool.coverage.report]
+show_missing = true
