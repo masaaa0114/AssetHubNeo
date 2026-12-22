@@ -725,3 +725,143 @@ def test_002_SPEC_13_has_a_section_for_every_part_line_in_the_table():
         if itemMap().parts(x_item, x_standard)
     }
     assert p_mapped == p_tested
+
+
+# ここから、まとめた行（002-SPEC-14・32）。
+
+MERGED_DEBT = "社債及び借入金"
+INCLUDED = "まとめた科目に含まれる："
+
+
+def buildMergedRow(x_name, x_items, x_section, x_value=100 * OKU, **x_overrides):
+    """会社独自の要素の、まとめた行。"""
+    return buildRow(
+        f"{builders.COMPANY_PREFIX}:Merged",
+        x_value,
+        section=x_section,
+        row_name=x_name,
+        merged_items=x_items,
+        **x_overrides,
+    )
+
+
+def buildInventories(x_value=100 * OKU):
+    """内訳が計算リンクにない「棚卸資産」の1行。"""
+    return buildRow(
+        "jppfs_cor:Inventories",
+        x_value,
+        section="jppfs_cor:CurrentAssets",
+        row_name="棚卸資産",
+        merged_items=("finished_goods", "work_in_process", "raw_materials"),
+    )
+
+
+def test_002_AC_19_01_keeps_the_items_of_a_merged_line_as_missing():
+    p_current = f"{builders.COMPANY_PREFIX}:BondsAndBorrowingsCL"
+    p_noncurrent = f"{builders.COMPANY_PREFIX}:BondsAndBorrowingsNCL"
+    p_filing = xbrl.read_filing(
+        builders.buildXbrlZip(
+            [
+                builders.buildFact(CURRENT, "100000000"),
+                builders.buildFact(p_current, "100000000", x_name=MERGED_DEBT),
+                builders.buildFact(NONCURRENT, "50000000"),
+                builders.buildFact(p_noncurrent, "50000000", x_name=MERGED_DEBT),
+            ],
+            {
+                "rol_ConsolidatedBalanceSheet": {
+                    CURRENT: {p_current: 1},
+                    NONCURRENT: {p_noncurrent: 1},
+                }
+            },
+        )
+    )
+    p_rows = extract.extract_year(p_filing, itemMap(), "current")
+    p_results = derive.derive_items(p_rows, itemMap())
+    p_included = (
+        "bonds",
+        "short_term_borrowings",
+        "current_portion_of_long_term_borrowings",
+        "long_term_borrowings",
+    )
+    for item in p_included:
+        assertUnconfirmed(p_results[item], INCLUDED + MERGED_DEBT)
+    # 名前から含まれると分からない項目は、合計の一致で0にする。
+    assertZero(p_results["lease_obligations"])
+    assertZero(p_results["commercial_papers"])
+    # まとめた行の名前と値は、行として残る。
+    assert [
+        (row.row_name, row.value, set(row.merged_items))
+        for row in p_rows.rows
+        if row.merged_items and not row.is_total
+    ] == [
+        (MERGED_DEBT, 100_000_000, set(p_included)),
+        (MERGED_DEBT, 50_000_000, set(p_included)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_concept"),
+    [("bonds", "jppfs_cor:BondsPayable"), ("lease_obligations", LEASE_NCL)],
+)
+def test_002_AC_19_01_keeps_no_partial_sum_of_an_item_in_a_merged_line(
+    x_item, x_concept
+):
+    p_merged = buildMergedRow("社債、借入金及びリース負債", (x_item,), CURRENT)
+    p_results = deriveRows(
+        *buildCurrent(x_total=100 * OKU, x_parts={"jppfs_cor:OtherCL": 100 * OKU}),
+        p_merged,
+        *buildNoncurrent(),
+        buildRow(x_concept, 70 * OKU),
+    )
+    assertUnconfirmed(p_results[x_item], UNCHECKED_PART)
+
+
+def test_002_AC_19_01_does_not_put_zero_into_an_item_of_a_merged_line():
+    # 区分の合計がなくても、理由はまとめた科目。
+    p_results = deriveRows(buildInventories())
+    for item in ("finished_goods", "work_in_process", "raw_materials"):
+        assertUnconfirmed(p_results[item], INCLUDED + "棚卸資産")
+
+
+def test_002_AC_19_01_keeps_the_own_value_of_an_item_in_a_merged_line():
+    p_results = deriveRows(
+        buildInventories(),
+        buildRow("jppfs_cor:WorkInProcess", 30 * OKU),
+        buildRow("jppfs_cor:Merchandise", 10 * OKU),
+        buildRow("jppfs_cor:FinishedGoods", 20 * OKU),
+    )
+    assert p_results["work_in_process"].value == 30 * OKU
+    assert p_results["finished_goods"].value == 30 * OKU
+    assertUnconfirmed(p_results["raw_materials"], INCLUDED + "棚卸資産")
+
+
+def test_002_SPEC_14_ignores_a_merged_line_written_as_a_dash():
+    p_dash = buildMergedRow(
+        MERGED_DEBT, ("bonds",), CURRENT, x_value=None, written=extract.DASH
+    )
+    p_results = deriveRows(*buildCurrent(), p_dash, *buildNoncurrent())
+    assertZero(p_results["bonds"])
+
+
+def test_002_AC_19_03_keeps_the_value_and_name_of_a_line_with_an_unlisted_subject():
+    p_concept = "jppfs_cor:RawMaterialsAndSupplies"
+    p_results = deriveFiling(
+        builders.buildFact(p_concept, "5000000", x_name="原材料及び貯蔵品")
+    )
+    p_result = p_results["raw_materials"]
+    assert (p_result.value, p_result.status, p_result.row_name) == (
+        5_000_000,
+        "値あり",
+        "原材料及び貯蔵品",
+    )
+
+
+def test_002_SPEC_32_adds_a_line_with_an_unlisted_subject_as_a_part():
+    p_concept = "jppfs_cor:FinishedGoods"
+    p_results = deriveRows(
+        buildRow("jppfs_cor:Merchandise", 10 * OKU),
+        buildRow(p_concept, 20 * OKU, row_name="製品及び半製品"),
+    )
+    p_result = p_results["finished_goods"]
+    assert p_result.value == 30 * OKU
+    assert ("足した行", extract.NO_SECTION, p_concept) in listBasis(p_result)
