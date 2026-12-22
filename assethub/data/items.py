@@ -124,9 +124,9 @@ class ItemMap:
         """足す行1本が属する区分の、合計の要素名。分からなければ空。"""
         return tuple(
             dict.fromkeys(
-                self.partSections[p_concept]
-                for p_concept in x_slot
-                if p_concept in self.partSections
+                self.partSections[concept]
+                for concept in x_slot
+                if concept in self.partSections
             )
         )
 

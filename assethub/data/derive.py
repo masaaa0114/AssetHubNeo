@@ -16,6 +16,10 @@ NEEDS_REVIEW = "要確認"
 # 根拠の種類。
 ZERO_BY_TOTAL = "合計の一致から0"
 ADDED_LINE = "足した行"
+# 「データ不足」の理由。
+NOT_WRITTEN = "書類に記載がない"
+UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"
+UNCONFIRMED_PART = "足す行を確かめられない"
 
 # 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
 _DEBT_ITEMS = (
@@ -52,7 +56,7 @@ class ItemResult:
 
 
 def notWritten() -> ItemResult:
-    return ItemResult(None, MISSING, "書類に記載がない")
+    return ItemResult(None, MISSING, NOT_WRITTEN)
 
 
 def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
@@ -64,7 +68,7 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)
         p_row = findRow(p_recorded, item, p_concepts, x_itemMap)
         p_slots = x_itemMap.parts(item, x_rows.standard)
-        p_partRows = [findByConcept(p_recorded, p_slot) for p_slot in p_slots]
+        p_partRows = [findByConcept(p_recorded, slot) for slot in p_slots]
         if p_row is not None:
             p_results[item] = buildResult(p_row, definition.kind)
         elif any(p_partRows):
@@ -82,26 +86,25 @@ def addParts(
     x_itemMap: ItemMap,
 ) -> ItemResult:
     """足す行の和。記載のない行は、属する区分で0と確かめられる場合だけ0とする。"""
-    p_added = [p_row for p_row in x_partRows if p_row is not None]
-    p_unreadable = next((p_row for p_row in p_added if p_row.written is not None), None)
+    p_added = [row for row in x_partRows if row is not None]
+    p_unreadable = next((row for row in p_added if row.written is not None), None)
     if p_unreadable is not None:
         return buildResult(p_unreadable, ITEMS[x_item].kind)
     p_missing = [
-        x_itemMap.sectionsOfPart(p_slot)
-        for p_slot, p_row in zip(x_slots, x_partRows)
-        if p_row is None
+        x_itemMap.sectionsOfPart(slot)
+        for slot, row in zip(x_slots, x_partRows)
+        if row is None
     ]
-    p_totals = dict.fromkeys(
-        p_total for p_sections in p_missing for p_total in p_sections
-    )
+    # 記載のない行が同じ区分に2本以上あっても、区分の確認は1回。
+    p_totals = dict.fromkeys(total for totals in p_missing for total in totals)
     p_used, p_failure = confirmSections(x_rows, x_item, tuple(p_totals), x_itemMap)
     if not all(p_missing) or p_failure is not None:
-        return ItemResult(None, MISSING, "足す行を確かめられない")
+        return ItemResult(None, MISSING, UNCONFIRMED_PART)
     p_lines = p_added + p_used
     return ItemResult(
-        sum(p_row.value for p_row in p_added),
+        sum(row.value for row in p_added),
         HAS_VALUE,
-        unit=max(p_row.unit for p_row in p_lines),
+        unit=max(row.unit for row in p_lines),
         basis=buildBasis(ADDED_LINE, p_added) + buildBasis(ZERO_BY_TOTAL, p_used),
         doc_id=newestDocId(p_lines),
     )
@@ -140,19 +143,19 @@ def confirmSections(
         p_totalRow = next((row for row in p_lines if row.is_total), None)
         # 合計の行がなければ（計算リンクがない場合を含む）、確かめられない。
         if p_totalRow is None:
-            p_failure = notWritten().reason
+            p_failure = NOT_WRITTEN
             continue
         p_parts = [row for row in p_lines if not row.is_total]
         if not matchesTotal(p_totalRow, p_parts) or (
             x_item in _DEBT_ITEMS and hasUnknownDebtLine(p_parts, x_itemMap)
         ):
-            return p_used, "書類に記載がなく、合計で確かめられない"
+            return p_used, UNCONFIRMED_TOTAL
         p_used.extend([p_totalRow, *p_parts])
     return p_used, p_failure
 
 
 def buildBasis(x_kind: str, x_rows: list[Row]) -> list[Basis]:
-    return [Basis(x_kind, p_row.section, p_row.concept) for p_row in x_rows]
+    return [Basis(x_kind, row.section, row.concept) for row in x_rows]
 
 
 def matchesTotal(x_total: Row, x_parts: list[Row]) -> bool:
