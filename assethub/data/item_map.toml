@@ -520,6 +520,31 @@ names = ["短期社債"]
     "share_buybacks",
 ]
 
+# 足す行（parts）の1本ずつが属する区分（002-SPEC-13）。記載のない行は、
+# この区分の合計が合うときだけ0として足す。
+[part_sections]
+"jppfs_cor:CurrentPortionOfBonds" = "jppfs_cor:CurrentLiabilities"
+"jppfs_cor:CurrentPortionOfConvertibleBonds" = "jppfs_cor:CurrentLiabilities"
+"jppfs_cor:CurrentPortionOfBondsWithSubscriptionRightsToShares" = "jppfs_cor:CurrentLiabilities"
+"jppfs_cor:BondsPayable" = "jppfs_cor:NoncurrentLiabilities"
+"jppfs_cor:ConvertibleBonds" = "jppfs_cor:NoncurrentLiabilities"
+"jppfs_cor:ConvertibleBondTypeBondsWithSubscriptionRightsToShares" = "jppfs_cor:NoncurrentLiabilities"
+"jppfs_cor:BondsWithSubscriptionRightsToSharesNCL" = "jppfs_cor:NoncurrentLiabilities"
+"jppfs_cor:LeaseObligationsCL" = "jppfs_cor:CurrentLiabilities"
+"jppfs_cor:LeaseObligationsNCL" = "jppfs_cor:NoncurrentLiabilities"
+"jppfs_cor:NotesReceivableTrade" = "jppfs_cor:CurrentAssets"
+"jppfs_cor:AccountsReceivableTrade" = "jppfs_cor:CurrentAssets"
+"jppfs_cor:Merchandise" = "jppfs_cor:CurrentAssets"
+"jppfs_cor:FinishedGoods" = "jppfs_cor:CurrentAssets"
+"jppfs_cor:ShareholdersEquity" = "jppfs_cor:NetAssets"
+"jppfs_cor:ValuationAndTranslationAdjustments" = "jppfs_cor:NetAssets"
+"jpigp_cor:BondsPayableCLIFRS" = "jpigp_cor:TotalCurrentLiabilitiesIFRS"
+"jpigp_cor:BondsPayableNCLIFRS" = "jpigp_cor:NonCurrentLabilitiesIFRS"
+"jpigp_cor:LeaseLiabilitiesCLIFRS" = "jpigp_cor:TotalCurrentLiabilitiesIFRS"
+"jpigp_cor:LeaseLiabilitiesNCLIFRS" = "jpigp_cor:NonCurrentLabilitiesIFRS"
+"jpigp_cor:MerchandiseCAIFRS" = "jpigp_cor:CurrentAssetsIFRS"
+"jpigp_cor:FinishedGoodsCAIFRS" = "jpigp_cor:CurrentAssetsIFRS"
+
 # 書類に行の名前がないときに使う、タクソノミの標準の名前。
 [standard_names]
 "jpigp_cor:CashAndCashEquivalentsIFRS" = "現金及び現金同等物"

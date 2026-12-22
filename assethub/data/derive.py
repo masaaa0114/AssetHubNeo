@@ -1,6 +1,6 @@
 """年度の行から、45項目の値・状態・理由・根拠を作る。入出力はしない。
 
-002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-15。
+002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-15。
 """
 
 from dataclasses import dataclass, field
@@ -15,6 +15,7 @@ MISSING = "データ不足"
 NEEDS_REVIEW = "要確認"
 # 根拠の種類。
 ZERO_BY_TOTAL = "合計の一致から0"
+ADDED_LINE = "足した行"
 
 # 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
 _DEBT_ITEMS = (
@@ -62,19 +63,48 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     for item, definition in ITEMS.items():
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)
         p_row = findRow(p_recorded, item, p_concepts, x_itemMap)
-        # 足す行が1つでも書かれていれば、項目の全体は0にしない。
-        if p_row is None and not hasPartRow(
-            p_recorded, x_itemMap.parts(item, x_rows.standard)
-        ):
-            p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
-        else:
+        p_slots = x_itemMap.parts(item, x_rows.standard)
+        p_partRows = [findByConcept(p_recorded, p_slot) for p_slot in p_slots]
+        if p_row is not None:
             p_results[item] = buildResult(p_row, definition.kind)
+        elif any(p_partRows):
+            p_results[item] = addParts(p_recorded, item, p_slots, p_partRows, x_itemMap)
+        else:
+            p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
     return p_results
 
 
-def hasPartRow(x_rows: list[Row], x_parts: tuple[tuple[str, ...], ...]) -> bool:
-    p_concepts = {concept for slot in x_parts for concept in slot}
-    return any(row.concept in p_concepts for row in x_rows)
+def addParts(
+    x_rows: list[Row],
+    x_item: str,
+    x_slots: tuple[tuple[str, ...], ...],
+    x_partRows: list[Row | None],
+    x_itemMap: ItemMap,
+) -> ItemResult:
+    """足す行の和。記載のない行は、属する区分で0と確かめられる場合だけ0とする。"""
+    p_added = [p_row for p_row in x_partRows if p_row is not None]
+    p_unreadable = next((p_row for p_row in p_added if p_row.written is not None), None)
+    if p_unreadable is not None:
+        return buildResult(p_unreadable, ITEMS[x_item].kind)
+    p_missing = [
+        x_itemMap.sectionsOfPart(p_slot)
+        for p_slot, p_row in zip(x_slots, x_partRows)
+        if p_row is None
+    ]
+    p_totals = dict.fromkeys(
+        p_total for p_sections in p_missing for p_total in p_sections
+    )
+    p_used, p_failure = confirmSections(x_rows, x_item, tuple(p_totals), x_itemMap)
+    if not all(p_missing) or p_failure is not None:
+        return ItemResult(None, MISSING, "足す行を確かめられない")
+    p_lines = p_added + p_used
+    return ItemResult(
+        sum(p_row.value for p_row in p_added),
+        HAS_VALUE,
+        unit=max(p_row.unit for p_row in p_lines),
+        basis=buildBasis(ADDED_LINE, p_added) + buildBasis(ZERO_BY_TOTAL, p_used),
+        doc_id=newestDocId(p_lines),
+    )
 
 
 def confirmZero(
@@ -84,31 +114,45 @@ def confirmZero(
 
     属する区分のすべてで、合計と内訳の和が合えば0にする。
     """
-    p_used = []
     p_sections = x_itemMap.sections(x_item, x_standard)
-    p_isConfirmable = bool(p_sections)
-    for total in p_sections:
+    if not p_sections:
+        return notWritten()
+    p_used, p_failure = confirmSections(x_rows, x_item, p_sections, x_itemMap)
+    if p_failure is not None:
+        return ItemResult(None, MISSING, p_failure)
+    return ItemResult(
+        0,
+        HAS_VALUE,
+        unit=max(row.unit for row in p_used),
+        basis=buildBasis(ZERO_BY_TOTAL, p_used),
+        doc_id=newestDocId(p_used),
+    )
+
+
+def confirmSections(
+    x_rows: list[Row], x_item: str, x_totals: tuple[str, ...], x_itemMap: ItemMap
+) -> tuple[list[Row], str | None]:
+    """区分ごとの0の確認。確認に使った行と、確かめられない理由（なければ None）。"""
+    p_used = []
+    p_failure = None
+    for total in x_totals:
         p_lines = [row for row in x_rows if row.section == total]
         p_totalRow = next((row for row in p_lines if row.is_total), None)
         # 合計の行がなければ（計算リンクがない場合を含む）、確かめられない。
         if p_totalRow is None:
-            p_isConfirmable = False
+            p_failure = notWritten().reason
             continue
         p_parts = [row for row in p_lines if not row.is_total]
         if not matchesTotal(p_totalRow, p_parts) or (
             x_item in _DEBT_ITEMS and hasUnknownDebtLine(p_parts, x_itemMap)
         ):
-            return ItemResult(None, MISSING, "書類に記載がなく、合計で確かめられない")
+            return p_used, "書類に記載がなく、合計で確かめられない"
         p_used.extend([p_totalRow, *p_parts])
-    if not p_isConfirmable:
-        return notWritten()
-    return ItemResult(
-        0,
-        HAS_VALUE,
-        unit=max(row.unit for row in p_used),
-        basis=[Basis(ZERO_BY_TOTAL, row.section, row.concept) for row in p_used],
-        doc_id=newestDocId(p_used),
-    )
+    return p_used, p_failure
+
+
+def buildBasis(x_kind: str, x_rows: list[Row]) -> list[Basis]:
+    return [Basis(x_kind, p_row.section, p_row.concept) for p_row in x_rows]
 
 
 def matchesTotal(x_total: Row, x_parts: list[Row]) -> bool:
@@ -141,15 +185,23 @@ def findRow(
     x_rows: list[Row], x_item: str, x_concepts: tuple[str, ...], x_itemMap: ItemMap
 ) -> Row | None:
     """項目を表す行。要素名の優先順で探し、なければ行の名前で探す。"""
-    for concept in x_concepts:
-        for row in x_rows:
-            if row.concept == concept:
-                return row
+    p_row = findByConcept(x_rows, x_concepts)
+    if p_row is not None:
+        return p_row
     # 会社独自の要素の行は、要素名では引けない。
     return next(
         (row for row in x_rows if x_itemMap.itemOfName(row.row_name) == x_item),
         None,
     )
+
+
+def findByConcept(x_rows: list[Row], x_concepts: tuple[str, ...]) -> Row | None:
+    """要素名の優先順で、最初に見つかる行。"""
+    for concept in x_concepts:
+        for row in x_rows:
+            if row.concept == concept:
+                return row
+    return None
 
 
 def buildResult(x_row: Row | None, x_kind: str) -> ItemResult:

@@ -577,11 +577,10 @@ def test_002_SPEC_13_does_not_add_zero_next_to_an_unmapped_debt_line():
 
 def test_002_SPEC_13_records_each_confirmed_section_once():
     # 流動に3本、固定に3本の社債の行がない。
-    p_results = deriveRows(
-        *buildCurrent(),
-        *buildNoncurrent(),
-        buildRow("jppfs_cor:BondsPayable", 30 * OKU, section=NONCURRENT),
+    p_noncurrent = buildSection(
+        NONCURRENT, 30 * OKU, {"jppfs_cor:BondsPayable": 30 * OKU}
     )
+    p_results = deriveRows(*buildCurrent(), *p_noncurrent)
     p_result = p_results["bonds"]
     assert p_result.value == 30 * OKU
     assert len(p_result.basis) == len(set(p_result.basis))

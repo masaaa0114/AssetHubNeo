@@ -117,6 +117,18 @@ class ItemMap:
     # {会計基準: {区分の合計の要素名: その内訳になる項目}}。
     sectionItems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     knownLines: KnownLines = field(default_factory=KnownLines)
+    # {足す行の要素名: その行が属する区分の、合計の要素名}。
+    partSections: dict[str, str] = field(default_factory=dict)
+
+    def sectionsOfPart(self, x_slot: tuple[str, ...]) -> tuple[str, ...]:
+        """足す行1本が属する区分の、合計の要素名。分からなければ空。"""
+        return tuple(
+            dict.fromkeys(
+                self.partSections[p_concept]
+                for p_concept in x_slot
+                if p_concept in self.partSections
+            )
+        )
 
     def sections(self, x_item: str, x_standard: str | None) -> tuple[str, ...]:
         """項目が属する区分の、合計の要素名。0の確認をしない項目は空。"""
@@ -225,4 +237,5 @@ def load_item_map(x_path: Path) -> ItemMap:
         p_document.get("standard_names", {}),
         p_sectionItems,
         KnownLines(**p_document.get("known_lines", {})),
+        p_document.get("part_sections", {}),
     )
