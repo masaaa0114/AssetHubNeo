@@ -239,6 +239,19 @@ def find_notices(x_conn: sqlite3.Connection, x_code: str) -> list[Notice]:
         for periodEnd, (_, docId) in p_saved.items()
         if p_documents[docId][0].withdrawn
     ]
+    # 反映済みの訂正が取り下げられても、値が保存に残っている間は知らせる。
+    p_withdrawnCorrections = {
+        row.doc_id
+        for row, _ in p_documents.values()
+        if row.doc_type == CORRECTION_TYPE
+        and row.withdrawn
+        and row.submitted_at.date() >= p_first
+    }
+    p_withdrawnSources += [
+        Notice(WITHDRAWN_SOURCE, periodEnd, docId)
+        for periodEnd, docId in loadReflectedIds(x_conn, x_code)
+        if docId in p_withdrawnCorrections
+    ]
     return [
         *p_noXbrlReports,
         *p_noXbrlCorrections,
@@ -424,10 +437,14 @@ def linkedCorrections(
 def reportIds(
     x_rows: list[edinet.DocumentRow],
 ) -> dict[tuple[str, date], list[str]]:
-    """(提出者, 決算期) ごとの、索引にある有価証券報告書の書類 ID。"""
+    """(提出者, 決算期) ごとの、索引にある有価証券報告書の書類 ID。
+
+    取下げと不開示の報告書は数えない。
+    """
     p_ids = {}
     for row in x_rows:
-        if row.doc_type == REPORT_TYPE and row.period_end:
+        p_isUsed = not row.withdrawn and row.available
+        if row.doc_type == REPORT_TYPE and row.period_end and p_isUsed:
             p_ids.setdefault((row.edinet_code, row.period_end), []).append(row.doc_id)
     return p_ids
 
@@ -440,6 +457,16 @@ def linkByPeriod(
         return x_row
     p_ids = x_reportIds.get((x_row.edinet_code, x_row.period_end), [])
     return replace(x_row, parent_doc_id=p_ids[0]) if len(p_ids) == 1 else x_row
+
+
+def loadReflectedIds(x_conn: sqlite3.Connection, x_code: str) -> list[tuple[date, str]]:
+    """保存に残っている行と値の (決算期, 出どころの書類 ID)。"""
+    p_rows = x_conn.execute(
+        "SELECT period_end, doc_id FROM fin_row WHERE code = ?"
+        " UNION SELECT period_end, doc_id FROM fin_value WHERE code = ?",
+        (x_code, x_code),
+    )
+    return [(date.fromisoformat(periodEnd), docId) for periodEnd, docId in p_rows]
 
 
 def loadSavedYears(
