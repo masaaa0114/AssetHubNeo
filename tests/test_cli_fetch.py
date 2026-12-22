@@ -2150,3 +2150,125 @@ def test_002_SPEC_04_interrupt_is_not_turned_into_a_year_failure(
 
     with pytest.raises(KeyboardInterrupt):
         service.run_fetch(finDeps, ["1301"], False)
+
+
+# ここからもう一度の実行（002-T-35、002-SPEC-20）。
+def replyRerun(x_opener, x_dayLists, x_zips=()):
+    """もう一度の実行の応答。x_dayLists は、引き直す日ごとの書類の並び（古い順）。"""
+    replyList(x_opener, buildCompany("13010"))
+    for results in x_dayLists:
+        x_opener.reply(200, buildDocumentList(list(results)))
+    replyCompany(x_opener, "1301", *x_zips)
+
+
+def test_002_AC_11_01_second_run_downloads_no_document(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyReports(
+        fakeOpener,
+        [buildYearReport(2026), buildYearReport(2025)],
+        [buildYearZip(2026), buildYearZip(2025)],
+    )
+    service.run_fetch(finDeps, ["1301"], False)
+    fakeClock.advance(60)
+    replyRerun(fakeOpener, [[], []])
+    fakeOpener.requests.clear()
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == []
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025, 2024)
+
+
+def test_002_AC_11_02_only_the_report_submitted_later_that_day_is_downloaded(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyReports(fakeOpener, [buildYearReport(2025)], [buildYearZip(2025)])
+    service.run_fetch(finDeps, ["1301"], False)
+    # 前の実行は12月22日の10時。新しい書類は、同じ日の午後の提出。
+    p_new = buildYearReport(2026, submitDateTime="2026-12-22 15:00")
+    fakeClock.advance(24 * 60 * 60)
+    replyRerun(fakeOpener, [[], [p_new], []], [buildYearZip(2026)])
+    fakeOpener.requests.clear()
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S1002026"]
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025, 2024)
+    assert loadFetchedIds(dataDir) == ["S1002025", "S1002026"]
+
+
+def test_002_AC_11_03_only_the_document_that_failed_is_downloaded_again(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildYearReport(2026), buildYearReport(2025))
+    replyZip(fakeOpener, buildYearZip(2026))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+    service.run_fetch(finDeps, ["1301"], False)
+    assert loadFetchedIds(dataDir) == ["S1002026"]
+    fakeClock.advance(60)
+    replyRerun(fakeOpener, [[], []], [buildYearZip(2025)])
+    fakeOpener.requests.clear()
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == ["S1002025"]
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025, 2024)
+    assert loadFetchedIds(dataDir) == ["S1002025", "S1002026"]
+
+
+# 先の年度（当期。先に保存する）だけの失敗と、後の年度（前期）だけの失敗。
+@pytest.mark.parametrize("x_blocked", [CURRENT_END, PRIOR_END])
+def test_002_SPEC_20_year_that_was_not_saved_is_saved_from_the_raw_file_next_time(
+    finDeps, fakeClock, fakeOpener, dataDir, x_blocked
+):
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_year BEFORE INSERT ON fin_year"
+        f" WHEN NEW.period_end = '{x_blocked}'"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+    service.run_fetch(finDeps, ["1301"], False)
+    assert loadFetchedIds(dataDir) == []
+    p_conn.execute("DROP TRIGGER block_year")
+    p_conn.close()
+    fakeClock.advance(60)
+    replyRerun(fakeOpener, [[], []])
+    fakeOpener.requests.clear()
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert documentUrls(fakeOpener) == []
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025)
+    assert loadFetchedIds(dataDir) == ["S1002026"]
+
+
+def test_002_AC_12_01_after_91_days_raw_file_is_deleted_and_values_remain(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)])
+    service.run_fetch(finDeps, ["1301"], False)
+    p_saved = loadYears(dataDir, "1301")
+    assert list((dataDir / "raw" / "edinet").iterdir())
+    fakeClock.advance(91 * 24 * 60 * 60)
+    # 前日（12月21日）から91日後の当日までを引き直す。
+    replyRerun(fakeOpener, [[]] * 93)
+    fakeOpener.requests.clear()
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert list((dataDir / "raw" / "edinet").iterdir()) == []
+    assert documentUrls(fakeOpener) == []
+    assert loadYears(dataDir, "1301") == p_saved
+    assert [(year.doc_id, valuesOf(year, "total_assets")) for year in p_saved] == [
+        ("S1002026", [10**9]),
+        ("S1002026", [9 * 10**8]),
+    ]
