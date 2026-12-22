@@ -420,6 +420,53 @@ def test_002_SPEC_11_does_not_put_zero_next_to_an_unmapped_debt_line(x_name):
     assertZero(p_results["commercial_papers"])
 
 
+@pytest.mark.parametrize(
+    ("x_concept", "x_name"),
+    [
+        ("jppfs_cor:ShortTermBondsPayable", "短期社債"),
+        ("jppfs_cor:ShortTermBondsPayable", "短期社債（電子コマーシャル・ペーパー）"),
+        (f"{builders.COMPANY_PREFIX}:ShortTermBondsCL", "短期社債"),
+    ],
+)
+def test_002_AC_06_03_confirms_zero_next_to_a_short_term_bond_line(x_concept, x_name):
+    p_current = buildCurrent({x_concept: 100 * OKU})
+    p_current[1] = replace(p_current[1], row_name=x_name)
+    p_results = deriveRows(*p_current, *buildNoncurrent())
+    # 短期社債の金額は社債に含めないので、社債も0になる。
+    for item in DEBT_ITEMS:
+        assertZero(p_results[item])
+
+
+def test_002_SPEC_11_keeps_a_line_combining_short_term_bonds_as_unknown():
+    p_concept = f"{builders.COMPANY_PREFIX}:UnmappedCL"
+    p_current = buildCurrent({p_concept: 100 * OKU})
+    p_current[1] = replace(p_current[1], row_name="短期社債及び借入金")
+    p_results = deriveRows(*p_current, *buildNoncurrent())
+    assertUnconfirmed(p_results["short_term_borrowings"])
+    assertUnconfirmed(p_results["bonds"])
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_totals"),
+    [
+        ("日本基準", ("jppfs_cor:GrossProfit", "jppfs_cor:OperatingIncome")),
+        ("IFRS", ("jpigp_cor:GrossProfitIFRS", "jpigp_cor:OperatingProfitLossIFRS")),
+    ],
+)
+def test_002_SPEC_10_does_not_put_zero_into_sales_when_the_totals_match(
+    x_standard, x_totals
+):
+    p_part = f"{builders.COMPANY_PREFIX}:CompletedRevenue"
+    p_rows = [
+        row
+        for total in x_totals
+        for row in buildSection(total, 100 * OKU, {p_part: 100 * OKU})
+    ]
+    p_results = deriveRows(*p_rows, x_standard=x_standard)
+    assertMissing(p_results["net_sales"])
+    assertMissing(p_results["cost_of_sales"])
+
+
 def test_002_SPEC_11_allows_zero_next_to_a_mapped_debt_line():
     p_current = buildCurrent({"jppfs_cor:LeaseObligationsCL": 100 * OKU})
     p_current[1] = replace(p_current[1], row_name="リース債務")
