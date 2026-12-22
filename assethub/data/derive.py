@@ -1,18 +1,40 @@
-"""年度の行から、45項目の値・状態・理由を作る。入出力はしない。
+"""年度の行から、45項目の値・状態・理由・根拠を作る。入出力はしない。
 
-002-SPEC-09、002-SPEC-11、002-SPEC-15。
+002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-15。
 """
 
 from dataclasses import dataclass, field
 from decimal import Decimal
 
 from assethub.data.extract import DASH, Row, YearRows
-from assethub.data.items import ITEMS, ItemMap
+from assethub.data.items import ITEMS, ItemMap, normalizeName
 
 # 状態の値。保存も表示もこの文字。
 HAS_VALUE = "値あり"
 MISSING = "データ不足"
 NEEDS_REVIEW = "要確認"
+# 根拠の種類。
+ZERO_BY_TOTAL = "合計の一致から0"
+
+# 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
+_DEBT_ITEMS = (
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+    "bonds",
+    "lease_obligations",
+)
+_DEBT_WORDS = ("借入", "社債", "リース")
+
+
+@dataclass(frozen=True)
+class Basis:
+    """根拠に使った行。値は持たず、区分と要素名で行を指す。"""
+
+    kind: str
+    section: str
+    # 区分の合計の行は、section と同じ要素名。
+    concept: str
 
 
 @dataclass(frozen=True)
@@ -23,7 +45,7 @@ class ItemResult:
     unit: int | Decimal = 1
     row_name: str | None = None
     # 合計の一致から0にした根拠と、足した行。
-    basis: list = field(default_factory=list)
+    basis: list[Basis] = field(default_factory=list)
     # 値を取った行の書類 ID。
     doc_id: str | None = None
 
@@ -36,8 +58,79 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     for item, definition in ITEMS.items():
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)
         p_row = findRow(p_recorded, item, p_concepts, x_itemMap)
-        p_results[item] = buildResult(p_row, definition.kind)
+        # 足す行が1つでも書かれていれば、項目の全体は0にしない。
+        if p_row is None and not hasPartRow(
+            p_recorded, x_itemMap.parts(item, x_rows.standard)
+        ):
+            p_results[item] = confirmZero(p_recorded, item, x_rows.standard, x_itemMap)
+        else:
+            p_results[item] = buildResult(p_row, definition.kind)
     return p_results
+
+
+def hasPartRow(x_rows: list[Row], x_parts: tuple[tuple[str, ...], ...]) -> bool:
+    p_concepts = {concept for slot in x_parts for concept in slot}
+    return any(row.concept in p_concepts for row in x_rows)
+
+
+def confirmZero(
+    x_rows: list[Row], x_item: str, x_standard: str | None, x_itemMap: ItemMap
+) -> ItemResult:
+    """書類に行がない項目の結果。
+
+    属する区分のすべてで、合計と内訳の和が合えば0にする。
+    """
+    p_used = []
+    p_totals = x_itemMap.sections(x_item, x_standard)
+    p_isConfirmable = bool(p_totals)
+    for total in p_totals:
+        p_lines = [row for row in x_rows if row.section == total]
+        p_totalRow = next((row for row in p_lines if row.is_total), None)
+        # 合計の行がなければ（計算リンクがない場合を含む）、確かめられない。
+        if p_totalRow is None:
+            p_isConfirmable = False
+            continue
+        p_parts = [row for row in p_lines if not row.is_total]
+        if not matchesTotal(p_totalRow, p_parts) or (
+            x_item in _DEBT_ITEMS and hasUnknownDebtLine(p_parts, x_itemMap)
+        ):
+            return ItemResult(None, MISSING, "書類に記載がなく、合計で確かめられない")
+        p_used.extend([p_totalRow, *p_parts])
+    if not p_isConfirmable:
+        return ItemResult(None, MISSING, "書類に記載がない")
+    return ItemResult(
+        0,
+        HAS_VALUE,
+        unit=max(row.unit for row in p_used),
+        basis=[Basis(ZERO_BY_TOTAL, row.section, row.concept) for row in p_used],
+        doc_id=newestDocId(p_used),
+    )
+
+
+def matchesTotal(x_total: Row, x_parts: list[Row]) -> bool:
+    """差が「表示の単位×足した項目の数」以内か。単位が違えば大きい方を使う。"""
+    p_rows = [x_total, *x_parts]
+    if any(row.written is not None for row in p_rows):
+        return False
+    p_difference = x_total.value - sum(row.value * row.sign for row in x_parts)
+    return abs(p_difference) <= max(row.unit for row in p_rows) * len(x_parts)
+
+
+def hasUnknownDebtLine(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
+    """借入金、社債、リースらしい名前の、対応表にない行があるか。"""
+    return any(
+        row.row_name is not None
+        and any(word in normalizeName(row.row_name) for word in _DEBT_WORDS)
+        and not x_itemMap.isKnownLine(row.concept, row.row_name)
+        for row in x_rows
+    )
+
+
+def newestDocId(x_rows: list[Row]) -> str | None:
+    """提出が最も新しい行の書類 ID。提出日時のない行は、ある行より古いとする。"""
+    return max(
+        x_rows, key=lambda x_row: (x_row.submitted_at is not None, x_row.submitted_at)
+    ).doc_id
 
 
 def findRow(

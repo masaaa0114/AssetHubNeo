@@ -13,7 +13,8 @@
 #
 # IFRS と米国基準の「…SummaryOfBusinessResults」は、明細にタグのない年度に使う
 # 経営指標の表の値。明細の要素名より後に置く。
-# まとめた行（[[merged]]）と、標準の名前（[standard_names]）は、末尾に書く。
+# まとめた行（[[merged]]）、属する区分（[sections]）、標準の名前
+# （[standard_names]）は、末尾に書く。
 
 [items.cash_and_deposits]
 concepts."日本基準" = ["jppfs_cor:CashAndDeposits"]
@@ -433,6 +434,85 @@ names = ["仕掛品及び原材料"]
 items = ["goodwill", "intangible_assets"]
 concepts = ["jpigp_cor:GoodwillAndIntangibleAssetsIFRS"]
 names = ["のれん及び無形資産"]
+
+# 属する区分（002-SPEC-10）。区分の合計の要素名ごとに、その内訳になる項目を書く。
+# 2つの区分に書いた項目は、両方の合計が合うときだけ0にする。
+# どの区分にもない項目は、0にしない（合計の項目、研究開発費、米国基準の全部など）。
+# 売上高と売上原価は、業種ごとの別の名前（完成工事高など）の行が区分にあると
+# 誤って0になるので書かない。IFRS の支払利息は、金融費用の中にあるので書かない。
+[sections."日本基準"]
+"jppfs_cor:CurrentAssets" = [
+    "cash_and_deposits",
+    "securities",
+    "trade_receivables",
+    "finished_goods",
+    "work_in_process",
+    "raw_materials",
+]
+"jppfs_cor:NoncurrentAssets" = ["property_plant_equipment", "intangible_assets"]
+"jppfs_cor:IntangibleAssets" = ["goodwill"]
+"jppfs_cor:CurrentLiabilities" = [
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "bonds",
+    "lease_obligations",
+]
+"jppfs_cor:NoncurrentLiabilities" = [
+    "long_term_borrowings",
+    "bonds",
+    "lease_obligations",
+]
+"jppfs_cor:ShareholdersEquity" = ["retained_earnings", "treasury_shares"]
+"jppfs_cor:NetAssets" = ["equity"]
+"jppfs_cor:OperatingIncome" = ["sga_expenses"]
+"jppfs_cor:NonOperatingExpenses" = ["interest_expense"]
+"jppfs_cor:IncomeBeforeIncomeTaxes" = ["extraordinary_income", "extraordinary_loss"]
+"jppfs_cor:SubtotalOpeCF" = ["depreciation"]
+"jppfs_cor:NetCashProvidedByUsedInInvestmentActivities" = ["capex"]
+"jppfs_cor:NetCashProvidedByUsedInFinancingActivities" = [
+    "dividends_paid",
+    "share_buybacks",
+]
+
+[sections."IFRS"]
+"jpigp_cor:CurrentAssetsIFRS" = [
+    "cash_and_deposits",
+    "securities",
+    "trade_receivables",
+    "finished_goods",
+    "work_in_process",
+    "raw_materials",
+]
+"jpigp_cor:NonCurrentAssetsIFRS" = [
+    "property_plant_equipment",
+    "goodwill",
+    "intangible_assets",
+]
+"jpigp_cor:TotalCurrentLiabilitiesIFRS" = [
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "bonds",
+    "lease_obligations",
+]
+# Liabilities のつづりは、タクソノミの要素名のとおり。
+"jpigp_cor:NonCurrentLabilitiesIFRS" = [
+    "long_term_borrowings",
+    "bonds",
+    "lease_obligations",
+]
+"jpigp_cor:EquityAttributableToOwnersOfParentIFRS" = [
+    "retained_earnings",
+    "treasury_shares",
+]
+"jpigp_cor:OperatingProfitLossIFRS" = ["sga_expenses"]
+"jpigp_cor:SubtotalOpeCFIFRS" = ["depreciation"]
+"jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS" = ["capex"]
+"jpigp_cor:NetCashProvidedByUsedInFinancingActivitiesIFRS" = [
+    "dividends_paid",
+    "share_buybacks",
+]
 
 # 書類に行の名前がないときに使う、タクソノミの標準の名前。
 [standard_names]

@@ -106,6 +106,24 @@ class ItemMap:
     merged: tuple[MergedLine, ...] = ()
     # 書類に行の名前がないときに使う、要素のタクソノミの標準の名前。
     standardNames: dict[str, str] = field(default_factory=dict)
+    # {会計基準: {区分の合計の要素名: その内訳になる項目}}。
+    sectionItems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+    def sections(self, x_item: str, x_standard: str | None) -> tuple[str, ...]:
+        """項目が属する区分の、合計の要素名。0の確認をしない項目は空。"""
+        return tuple(
+            total
+            for total, names in self.sectionItems.get(x_standard, {}).items()
+            if x_item in names
+        )
+
+    def isKnownLine(self, x_concept: str, x_rowName: str | None) -> bool:
+        """対応表で、項目かまとめた行と分かる行か。"""
+        return (
+            x_concept in self.allConcepts()
+            or self.itemOfName(x_rowName) is not None
+            or bool(self.mergedItems(x_concept, x_rowName))
+        )
 
     def mergedItems(self, x_concept: str, x_rowName: str | None) -> tuple[str, ...]:
         """まとめた行に含まれる項目。要素名が先で、次に行の名前。なければ空。"""
@@ -182,7 +200,11 @@ def load_item_map(x_path: Path) -> ItemMap:
         p_document = tomllib.load(p_file)
     p_tables = p_document["items"]
     p_merged = tuple(MergedLine(**table) for table in p_document.get("merged", ()))
-    p_names = set(p_tables).union(*(line.items for line in p_merged))
+    p_sectionItems = p_document.get("sections", {})
+    p_names = set(p_tables).union(
+        *(line.items for line in p_merged),
+        *(names for totals in p_sectionItems.values() for names in totals.values()),
+    )
     p_unknown = sorted(p_names - set(ITEMS))
     if p_unknown:
         raise UnknownItem(f"知らない項目名: {', '.join(p_unknown)}")
@@ -190,4 +212,5 @@ def load_item_map(x_path: Path) -> ItemMap:
         {name: ItemEntry(**table) for name, table in p_tables.items()},
         p_merged,
         p_document.get("standard_names", {}),
+        p_sectionItems,
     )
