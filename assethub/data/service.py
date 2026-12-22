@@ -17,6 +17,8 @@ from assethub.integrations.http import FetchError, HttpClient
 from assethub.logs import DayLog
 
 MISSING_KEY_REASON = f"足りない設定：{config.JQUANTS_KEY_NAME}"
+MISSING_EDINET_KEY_REASON = f"足りない設定：{config.EDINET_KEY_NAME}"
+NO_REPORT_REASON = "有価証券報告書がない"
 ITEM_MAP_PATH = Path(__file__).with_name("item_map.toml")
 
 
@@ -58,7 +60,7 @@ def run_fetch(
     """一覧を取り直してから、指定の順に各社の財務と株価を保存する（002-SPEC-03）。
 
     x_refetch は書類の取り直しの指定。まだ使わない。
-    EDINET の鍵がなければ、財務は取らない。
+    片方の連携先が失敗しても、もう片方は続ける（002-SPEC-28）。
     """
     p_startedAt = x_deps.clock.now()
     p_dayLog, p_rawFiles = startRun(x_deps, "fetch")
@@ -77,7 +79,8 @@ def run_fetch(
     with closing(db.connect(x_deps.settings.data_dir / "assethub.db")) as p_conn:
         p_listed = store.load_companies(p_conn)
         p_scanFailure = None
-        if p_edinetKey is not None:
+        # 指定がすべて「一覧にない」なら、書類一覧は引かない。
+        if p_edinetKey is not None and any(code in p_listed for code in p_codes):
             p_scanFailure = updateDocumentList(
                 x_deps, p_edinetClient, p_dayLog, p_conn, p_startedAt
             )
@@ -89,9 +92,17 @@ def run_fetch(
             elif code not in p_listed:
                 p_companyFailures.append(result.Failure(code, "一覧にない"))
             else:
-                if p_scanFailure is not None:
+                if p_edinetKey is None:
+                    p_companyFailures.append(
+                        result.Failure(code, MISSING_EDINET_KEY_REASON, "EDINET")
+                    )
+                elif p_scanFailure is not None:
                     p_companyFailures.append(replace(p_scanFailure, target=code))
-                elif p_edinetKey is not None:
+                elif not documents.hasReportOrSavedYear(p_conn, code, p_startedAt):
+                    p_companyFailures.append(
+                        result.Failure(code, NO_REPORT_REASON, "EDINET")
+                    )
+                else:
                     p_companyFailures += updateFinancials(
                         x_deps,
                         p_edinetClient,
@@ -110,14 +121,17 @@ def run_fetch(
             for failure in p_companyFailures:
                 addFailure(p_failures, p_dayLog, failure)
             p_succeeded = not p_companyFailures
-            p_companies.append(loadCompanyResult(p_conn, code, p_succeeded))
+            p_company = loadCompanyResult(p_conn, code, p_succeeded)
+            for notice in p_company.notices:
+                p_dayLog.warning(code, result.noticeText(notice))
+            p_companies.append(p_company)
     p_run = result.RunResult(
         startedAt=p_startedAt,
         command="fetch",
         codes=p_codes,
         companies=p_companies,
         failures=p_failures,
-        missingSettings=findMissingSettings(x_deps.settings),
+        missingSettings=x_deps.settings.missing_keys(),
     )
     return finishRun(x_deps, p_run, p_dayLog)
 
@@ -328,6 +342,10 @@ def savePreparedYears(
             p_failure = saveFailure(x_code, p_err)
             p_failures.append(replace(p_failure, period_end=year.plan.period_end))
             continue
+        except store.MissingDocumentId as p_err:
+            p_failedIds.update(year.docIds)
+            p_failures.append(result.missingIdFailure(p_err, year.plan.period_end))
+            continue
         p_savedCount += 1
         p_savedIds.update(year.docIds)
 
@@ -471,7 +489,7 @@ def saveFailure(x_target: str, x_error: Exception) -> result.Failure:
 
 
 def findMissingSettings(x_settings: config.Settings) -> list[str]:
-    """呼び出す連携先のうち、`.env` に鍵がないものの項目名。"""
+    """一覧の命令が呼び出す連携先のうち、`.env` に鍵がないものの項目名。"""
     return [config.JQUANTS_KEY_NAME] if x_settings.jquants_api_key is None else []
 
 

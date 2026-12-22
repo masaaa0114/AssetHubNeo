@@ -322,6 +322,10 @@ def test_002_AC_14_02_failed_calls_show_no_keys(
     assert {failure.side for failure in p_run.failures} == {"EDINET", "J-Quants"}
     p_reasons = " ".join(failure.reason for failure in p_run.failures)
     assert "fake" not in p_reasons
+    # エラーの文がログに実際に出たうえで、鍵がないこと。
+    [p_logPath] = (dataDir / "logs").iterdir()
+    p_log = p_logPath.read_text(encoding="utf-8")
+    assert all(failure.reason in p_log for failure in p_run.failures)
     assertNoKeys(dataDir, capsys.readouterr())
 
 

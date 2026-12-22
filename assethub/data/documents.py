@@ -216,6 +216,19 @@ def plan_years(
     return p_plans
 
 
+def hasReportOrSavedYear(
+    x_conn: sqlite3.Connection, x_code: str, x_now: datetime
+) -> bool:
+    """対象にできる有価証券報告書か、保存済みの年度がある（002-SPEC-06）。
+
+    取下げ、不開示、10年の範囲より前の書類は、一覧にないとみなす。
+    保存済みの年度がある企業は、書類が取り下げられても失敗にしない。
+    """
+    p_first = firstDay(x_now.astimezone(JST).date())
+    p_reports = loadCompany(x_conn, x_code, p_first)[2]
+    return bool(p_reports) or bool(loadSavedYears(x_conn, x_code))
+
+
 def find_notices(x_conn: sqlite3.Connection, x_code: str) -> list[Notice]:
     """結果ファイルに出す、書類の4つの注意。成否には影響しない。
 

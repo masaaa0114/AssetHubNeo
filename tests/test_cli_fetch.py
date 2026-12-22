@@ -764,11 +764,11 @@ def savePrices(x_dataDir, x_clock, x_code, x_tradeDate):
 
 
 def test_002_AC_24_01_no_saved_list_and_list_error_fails_all_companies(
-    deps, fakeClock, fakeOpener, dataDir, capsys
+    finDeps, fakeClock, fakeOpener, dataDir, capsys
 ):
     replyFourTimes(fakeOpener)
 
-    p_code = cli.main(["fetch", "1301", "8035"], deps)
+    p_code = cli.main(["fetch", "1301", "8035"], finDeps)
 
     assert p_code == 1
     assert [request.full_url for request in fakeOpener.requests] == [MASTER_URL] * 4
