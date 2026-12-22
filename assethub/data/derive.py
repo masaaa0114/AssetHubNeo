@@ -50,6 +50,10 @@ class ItemResult:
     doc_id: str | None = None
 
 
+def notWritten() -> ItemResult:
+    return ItemResult(None, MISSING, "書類に記載がない")
+
+
 def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     """45項目の名前ごとの結果。並びは ITEMS の順。"""
     # 「－」の行は、記載がないものと同じ。
@@ -81,9 +85,9 @@ def confirmZero(
     属する区分のすべてで、合計と内訳の和が合えば0にする。
     """
     p_used = []
-    p_totals = x_itemMap.sections(x_item, x_standard)
-    p_isConfirmable = bool(p_totals)
-    for total in p_totals:
+    p_sections = x_itemMap.sections(x_item, x_standard)
+    p_isConfirmable = bool(p_sections)
+    for total in p_sections:
         p_lines = [row for row in x_rows if row.section == total]
         p_totalRow = next((row for row in p_lines if row.is_total), None)
         # 合計の行がなければ（計算リンクがない場合を含む）、確かめられない。
@@ -97,7 +101,7 @@ def confirmZero(
             return ItemResult(None, MISSING, "書類に記載がなく、合計で確かめられない")
         p_used.extend([p_totalRow, *p_parts])
     if not p_isConfirmable:
-        return ItemResult(None, MISSING, "書類に記載がない")
+        return notWritten()
     return ItemResult(
         0,
         HAS_VALUE,
@@ -151,7 +155,7 @@ def findRow(
 def buildResult(x_row: Row | None, x_kind: str) -> ItemResult:
     """1行で表す項目の結果。"""
     if x_row is None:
-        return ItemResult(None, MISSING, "書類に記載がない")
+        return notWritten()
     if x_row.written is not None:
         return ItemResult(
             None,
