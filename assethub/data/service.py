@@ -28,28 +28,21 @@ class Deps:
 
 def run_list(x_deps: Deps) -> result.RunResult:
     """上場企業の一覧を取り直して保存し、結果ファイルを作る（002-SPEC-01）。"""
-    p_settings = x_deps.settings
     p_startedAt = x_deps.clock.now()
-    p_secrets = p_settings.secrets()
-    p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
-    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_dayLog)
-    p_rawFiles.deleteOld()
-    p_dayLog.deleteOld()
-    p_dayLog.info("data list", "始め")
+    p_dayLog, p_rawFiles = startRun(x_deps, "list")
 
     p_client = createClient(x_deps)
+    p_failures = []
     p_missingSettings = []
-    if p_settings.jquants_api_key is None:
+    if x_deps.settings.jquants_api_key is None:
         p_missingSettings.append(config.JQUANTS_KEY_NAME)
         p_reason = f"足りない設定：{config.JQUANTS_KEY_NAME}"
         p_failure = result.Failure(result.LIST_TARGET, p_reason, "J-Quants")
     else:
         p_failure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
 
-    p_failures = []
     if p_failure is not None:
-        p_failures.append(p_failure)
-        p_dayLog.error(p_failure.target, p_failure.reason)
+        addFailure(p_failures, p_dayLog, p_failure)
     p_run = result.RunResult(
         startedAt=p_startedAt,
         command="list",
@@ -68,35 +61,28 @@ def run_fetch(
 
     x_refetch は書類の取り直しの指定。株価はいつも取り直すので、ここでは使わない。
     """
-    p_settings = x_deps.settings
     p_startedAt = x_deps.clock.now()
-    p_secrets = p_settings.secrets()
-    p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
-    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_dayLog)
-    p_rawFiles.deleteOld()
-    p_dayLog.deleteOld()
-    p_dayLog.info("data fetch", "始め")
+    p_dayLog, p_rawFiles = startRun(x_deps, "fetch")
 
     p_client = createClient(x_deps)
     p_failures = []
     p_listFailure = updateCompanies(x_deps, p_client, p_rawFiles, p_dayLog)
     if p_listFailure is not None:
-        p_failures.append(p_listFailure)
-        p_dayLog.error(p_listFailure.target, p_listFailure.reason)
+        addFailure(p_failures, p_dayLog, p_listFailure)
 
     p_codes = list(dict.fromkeys(x_codes))
     p_companies = []
-    with closing(db.connect(p_settings.data_dir / "assethub.db")) as p_conn:
-        p_saved = store.load_companies(p_conn)
+    with closing(db.connect(x_deps.settings.data_dir / "assethub.db")) as p_conn:
+        p_listed = store.load_companies(p_conn)
         for code in p_codes:
-            if code in p_saved:
+            p_isListed = code in p_listed
+            if p_isListed:
                 updatePrices(x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code)
             else:
                 p_failure = result.Failure(code, "一覧にない")
-                p_failures.append(p_failure)
-                p_dayLog.error(p_failure.target, p_failure.reason)
+                addFailure(p_failures, p_dayLog, p_failure)
             p_prices = store.load_prices(p_conn, code)
-            p_companies.append(result.CompanyResult(code, code in p_saved, p_prices))
+            p_companies.append(result.CompanyResult(code, p_isListed, p_prices))
     p_run = result.RunResult(
         startedAt=p_startedAt,
         command="fetch",
@@ -106,6 +92,25 @@ def run_fetch(
         missingSettings=[],
     )
     return finishRun(x_deps, p_run, p_dayLog)
+
+
+def startRun(x_deps: Deps, x_command: str) -> tuple[DayLog, RawFiles]:
+    """古い生ファイルとログを消し、始めのログを残す。"""
+    p_settings = x_deps.settings
+    p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_settings.secrets())
+    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_dayLog)
+    p_rawFiles.deleteOld()
+    p_dayLog.deleteOld()
+    p_dayLog.info(f"data {x_command}", "始め")
+    return p_dayLog, p_rawFiles
+
+
+def addFailure(
+    x_failures: list[result.Failure], x_dayLog: DayLog, x_failure: result.Failure
+) -> None:
+    """失敗を集め、ログにも残す。"""
+    x_failures.append(x_failure)
+    x_dayLog.error(x_failure.target, x_failure.reason)
 
 
 def finishRun(
