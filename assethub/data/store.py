@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from assethub import db
-from assethub.data.derive import Basis, ItemResult
+from assethub.data.derive import HAS_VALUE, MISSING, Basis, ItemResult
 from assethub.data.documents import YearPlan
 from assethub.data.extract import Row, YearRows
 from assethub.data.items import ITEMS
@@ -15,8 +15,6 @@ from assethub.integrations.jquants import CompanyRow, PriceRow
 
 JQUANTS_SOURCE = "J-Quants"
 EDINET_SOURCE = "EDINET"
-HAS_VALUE = "値あり"
-MISSING = "データ不足"
 EMPTY_REASON = "値が空"
 # 株価の3つの値。Price の属性、price の列、履歴の item に同じ名前を使う。
 PRICE_ITEMS = ("close", "adj_close", "adj_factor")
