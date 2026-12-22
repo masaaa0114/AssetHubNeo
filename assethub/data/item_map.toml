@@ -328,17 +328,21 @@ concepts."IFRS" = ["jpigp_cor:PaymentsForPurchaseOfTreasurySharesFinCFIFRS"]
 
 [items.shares_issued]
 company = true
+# 提出日現在の数は最後。決算期末の数（事業年度末現在と経営指標の表）がないときだけ使う。
 concepts."日本基準" = [
     "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
     "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
 ]
 concepts."IFRS" = [
     "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
     "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
 ]
 concepts."米国基準" = [
     "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
     "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
 ]
 
 # まとめた行（002-SPEC-14）。名前から45項目が2つ以上含まれると分かる行。

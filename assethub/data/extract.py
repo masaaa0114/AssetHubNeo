@@ -20,12 +20,13 @@ BOND_SECTION = "社債の明細"
 # 以下の要素名は、EDINET タクソノミの要素一覧（ESE140114 の「9」）で確かめた。
 _SHARE_AXIS = "jpcrp_cor:ClassesOfSharesAxis"
 _SHARE_CLASS = "jpcrp_cor:ClassIssuedSharesTotalNumberOfSharesEtc"
-# 株式の明細（発行済株式の表）の、種類ごとの値。
-_SHARE_SCHEDULE = (
-    _SHARE_CLASS,
+# 発行済株式の表の株式数。事業年度末現在の数も、提出日の時点の文脈で書かれる。
+_SHARE_COUNTS = (
     "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
     "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
 )
+# 株式の明細（発行済株式の表）の、種類ごとの値。
+_SHARE_SCHEDULE = (_SHARE_CLASS, *_SHARE_COUNTS)
 # 社債明細表。キーは連結かどうか。
 _BOND_SCHEDULES = {
     True: "jpcrp_cor:AnnexedConsolidatedDetailedScheduleOfCorporateBondsTextBlock",
@@ -214,6 +215,17 @@ def selectFacts(
         p_sides = ((), _SINGLE) if fact.concept in p_companyConcepts else (p_side,)
         if p_context.members in p_sides:
             p_facts.setdefault(fact.concept, fact)
+    # 決算期末の値がない株式数は、提出日の時点の値を当期の値にする。
+    if x_period == x_filing.current:
+        for fact in x_filing.facts:
+            p_context = fact.context
+            if (
+                fact.concept in _SHARE_COUNTS
+                and p_context.start is None
+                and p_context.end > x_period.end
+                and p_context.members in ((), _SINGLE)
+            ):
+                p_facts.setdefault(fact.concept, fact)
     return p_facts
 
 
