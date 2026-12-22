@@ -994,6 +994,193 @@ def test_prefers_the_detail_line_to_the_summary():
     assert itemValue(p_rows, "total_assets") == 2
 
 
+SHARE_SECTION = "株式の明細"
+BOND_SECTION = "社債の明細"
+# 連結の社債明細表の見出し（様式第九号）。
+BOND_HEADER = ("会社名", "銘柄", "発行年月日", "当期首残高\n（百万円）")
+
+
+def scheduleNames(x_rows, x_section):
+    return [x_row.row_name for x_row in x_rows.rows if x_row.section == x_section]
+
+
+def bondFact(*x_lines, **x_options):
+    p_html = builders.buildScheduleTable([BOND_HEADER, *x_lines])
+    return builders.buildBondSchedule(p_html, **x_options)
+
+
+def balanceFacts():
+    return [
+        builders.buildFact("jppfs_cor:BondsPayable", "5000000"),
+        builders.buildFact("jppfs_cor:BondsPayable", "4000000", "Prior1YearInstant"),
+    ]
+
+
+def test_002_AC_22_01_keeps_the_share_classes_and_bond_names_as_rows():
+    p_rows = extractYear(
+        [
+            *balanceFacts(),
+            builders.buildShareClass("OrdinaryShareMember", "普通株式"),
+            bondFact(("架空商事", "第1回無担保社債", "2021年6月1日", "5,000")),
+        ]
+    )
+
+    assert scheduleNames(p_rows, SHARE_SECTION) == ["普通株式"]
+    assert scheduleNames(p_rows, BOND_SECTION) == ["第1回無担保社債"]
+    p_schedule = [
+        x_row for x_row in p_rows.rows if x_row.section in (SHARE_SECTION, BOND_SECTION)
+    ]
+    assert [
+        (x_row.section, x_row.concept, x_row.value, x_row.written, x_row.is_total)
+        for x_row in p_schedule
+    ] == [
+        (SHARE_SECTION, "1", None, None, False),
+        (BOND_SECTION, "1", None, None, False),
+    ]
+
+
+def test_002_AC_22_02_keeps_preferred_shares_and_subordinated_bond_names():
+    p_rows = extractYear(
+        [
+            *balanceFacts(),
+            builders.buildShareClass("OrdinaryShareMember", "普通株式"),
+            builders.buildShareClass("ClassAPreferredSharesMember", "Ａ種優先株式"),
+            bondFact(
+                ("架空商事", "第1回無担保社債", "2021年6月1日", "5,000"),
+                ("架空商事", "第2回無担保社債\n（劣後特約付）", "2022年6月1日", "1"),
+            ),
+        ]
+    )
+
+    assert scheduleNames(p_rows, SHARE_SECTION) == ["普通株式", "Ａ種優先株式"]
+    assert scheduleNames(p_rows, BOND_SECTION) == [
+        "第1回無担保社債",
+        "第2回無担保社債（劣後特約付）",
+    ]
+    assert [
+        x_row.concept for x_row in p_rows.rows if x_row.section == BOND_SECTION
+    ] == [
+        "1",
+        "2",
+    ]
+
+
+def test_002_AC_22_01_reads_bond_names_across_merged_cells_and_skips_totals():
+    p_rows = extractYear(
+        [
+            *balanceFacts(),
+            bondFact(
+                # 会社名は縦に結合され、2行目より後は銘柄のセルが左端になる。
+                (("架空商事", 2, 1), "第1回社債", "2021年6月1日", "1"),
+                ("第2回社債", "2022年6月1日", "1"),
+                ("架空物産", "第3回社債", "2023年6月1日", "1"),
+                ("小計", "－", "－", "3"),
+                ("", "合 計", "－", "3"),
+                (("合計", 1, 2), "－", "3"),
+                (("（注）1　劣後の借入はない。", 1, 4),),
+            ),
+        ]
+    )
+
+    assert scheduleNames(p_rows, BOND_SECTION) == [
+        "第1回社債",
+        "第2回社債",
+        "第3回社債",
+    ]
+
+
+def test_002_AC_22_01_reads_the_single_schedule_of_a_single_filing():
+    p_html = builders.buildScheduleTable(
+        [("銘柄", "発行年月日"), ("第1回社債", "2021年6月1日")]
+    )
+    p_fact = builders.buildBondSchedule(
+        p_html, x_single=True, x_context="CurrentYearDuration_NonConsolidatedMember"
+    )
+
+    p_rows = extractYear(
+        [
+            builders.buildFact(
+                "jppfs_cor:BondsPayable",
+                "5000000",
+                "CurrentYearInstant_NonConsolidatedMember",
+            ),
+            p_fact,
+        ],
+        x_consolidated=False,
+    )
+
+    assert scheduleNames(p_rows, BOND_SECTION) == ["第1回社債"]
+
+
+def test_002_AC_22_01_does_not_take_the_single_schedule_of_a_consolidated_filing():
+    p_rows = extractYear(
+        [
+            *balanceFacts(),
+            bondFact(("架空商事", "第1回社債", "2021年6月1日", "1"), x_single=True),
+        ]
+    )
+
+    assert scheduleNames(p_rows, BOND_SECTION) == []
+
+
+@pytest.mark.parametrize(
+    "x_html",
+    [
+        None,
+        "<p>該当事項はありません。</p>",
+        # 銘柄の列がない表。
+        "<table><tr><td>区分</td></tr><tr><td>社債</td></tr></table>",
+        # 見出しと合計だけの表。
+        "<table><tr><td>銘柄</td></tr><tr><td>合計</td></tr></table>",
+    ],
+    ids=["nil", "none", "no_column", "no_line"],
+)
+def test_002_AC_22_03_has_no_bond_row_when_the_schedule_cannot_be_read(x_html):
+    p_rows = extractYear([*balanceFacts(), builders.buildBondSchedule(x_html)])
+
+    assert scheduleNames(p_rows, BOND_SECTION) == []
+
+
+def test_002_AC_22_03_has_no_share_row_when_a_class_has_no_name():
+    # 名前の分からない種類がある明細は、普通株式だけとは言えない。
+    p_rows = extractYear(
+        [
+            *balanceFacts(),
+            builders.buildShareClass("OrdinaryShareMember", "普通株式"),
+            builders.buildFact(
+                "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEnd"
+                "IssuedSharesTotalNumberOfSharesEtc",
+                "1000",
+                "FilingDateInstant_ClassAPreferredSharesMember",
+            ),
+        ]
+    )
+
+    assert scheduleNames(p_rows, SHARE_SECTION) == []
+
+
+def test_002_AC_22_03_does_not_use_the_schedules_for_the_prior_year():
+    p_facts = [
+        *balanceFacts(),
+        builders.buildShareClass("OrdinaryShareMember", "普通株式"),
+        bondFact(("架空商事", "第1回社債", "2021年6月1日", "1")),
+    ]
+
+    p_prior = extractYear(p_facts, "prior")
+
+    assert scheduleNames(p_prior, SHARE_SECTION) == []
+    assert scheduleNames(p_prior, BOND_SECTION) == []
+
+
+def test_002_AC_22_03_does_not_make_a_year_from_the_schedules_alone():
+    p_facts = [
+        builders.buildShareClass("OrdinaryShareMember", "普通株式"),
+        bondFact(("架空商事", "第1回社債", "2021年6月1日", "1")),
+    ]
+
+    assert extractYear(p_facts) is None
+
+
 def test_rejects_an_unknown_item_name_in_a_merged_line(tmp_path):
     p_path = tmp_path / "item_map.toml"
     p_path.write_text(

@@ -112,6 +112,7 @@ XBRL_PERIODS = {
 XBRL_MEMBER_AXES = {
     "NonConsolidatedMember": "jppfs_cor:ConsolidatedOrNonConsolidatedAxis",
     "OrdinaryShareMember": "jpcrp_cor:ClassesOfSharesAxis",
+    "ClassAPreferredSharesMember": "jpcrp_cor:ClassesOfSharesAxis",
 }
 _XML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n'
 _LINK_NAMESPACES = (
@@ -141,6 +142,45 @@ def buildFact(
         "decimals": x_decimals,
         "unit": x_unit,
     }
+
+
+def buildShareClass(x_member, x_name):
+    """株式の明細の「種類」の値。実物と同じく、提出日の時点にタグ付けする。"""
+    return buildFact(
+        "jpcrp_cor:ClassIssuedSharesTotalNumberOfSharesEtc",
+        x_name,
+        f"FilingDateInstant_{x_member}",
+        x_unit=None,
+    )
+
+
+def buildScheduleTable(x_rows):
+    """社債明細表の表。セルは文字か (文字, 結合する行数, 結合する列数)。"""
+    p_lines = []
+    for x_cells in x_rows:
+        p_line = ""
+        for x_cell in x_cells:
+            p_text, p_rows, p_columns = (
+                x_cell if isinstance(x_cell, tuple) else (x_cell, 1, 1)
+            )
+            # 実物のセルは、段落と文字の飾りで包まれる。改行は <br/> になる。
+            p_body = "<br/>".join(escape(x_part) for x_part in p_text.split("\n"))
+            p_line += (
+                f'<td rowspan="{p_rows}" colspan="{p_columns}">'
+                f"<p><span>{p_body}</span></p></td>"
+            )
+        p_lines.append(f"<tr>\n{p_line}\n</tr>")
+    return f"<table><tbody>{''.join(p_lines)}</tbody></table>"
+
+
+def buildBondSchedule(x_html, x_single=False, x_context="CurrentYearDuration"):
+    """社債明細表のテキストブロック。x_single は単体の財務諸表の明細表。"""
+    p_name = (
+        "AnnexedDetailedScheduleOfCorporateBondsFinancialStatementsTextBlock"
+        if x_single
+        else "AnnexedConsolidatedDetailedScheduleOfCorporateBondsTextBlock"
+    )
+    return buildFact(f"jpcrp_cor:{p_name}", x_html, x_context, x_unit=None)
 
 
 def buildXbrlZip(
