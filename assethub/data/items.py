@@ -101,6 +101,14 @@ class MergedLine:
 
 
 @dataclass(frozen=True)
+class KnownLines:
+    """どの項目にも含めないが、意味の分かっている行。"""
+
+    concepts: list[str] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class ItemMap:
     entries: dict[str, ItemEntry]
     merged: tuple[MergedLine, ...] = ()
@@ -108,6 +116,7 @@ class ItemMap:
     standardNames: dict[str, str] = field(default_factory=dict)
     # {会計基準: {区分の合計の要素名: その内訳になる項目}}。
     sectionItems: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    knownLines: KnownLines = field(default_factory=KnownLines)
 
     def sections(self, x_item: str, x_standard: str | None) -> tuple[str, ...]:
         """項目が属する区分の、合計の要素名。0の確認をしない項目は空。"""
@@ -118,9 +127,11 @@ class ItemMap:
         )
 
     def isKnownLine(self, x_concept: str, x_rowName: str | None) -> bool:
-        """対応表で、項目かまとめた行と分かる行か。"""
+        """対応表で、項目かまとめた行か、項目に含めない行と分かる行か。"""
         return (
-            x_concept in self.allConcepts()
+            x_concept in self.knownLines.concepts
+            or hasName(self.knownLines.names, x_rowName)
+            or x_concept in self.allConcepts()
             or self.itemOfName(x_rowName) is not None
             or bool(self.mergedItems(x_concept, x_rowName))
         )
@@ -213,4 +224,5 @@ def load_item_map(x_path: Path) -> ItemMap:
         p_merged,
         p_document.get("standard_names", {}),
         p_sectionItems,
+        KnownLines(**p_document.get("known_lines", {})),
     )

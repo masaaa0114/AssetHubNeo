@@ -13,8 +13,8 @@
 #
 # IFRS と米国基準の「…SummaryOfBusinessResults」は、明細にタグのない年度に使う
 # 経営指標の表の値。明細の要素名より後に置く。
-# まとめた行（[[merged]]）、属する区分（[sections]）、標準の名前
-# （[standard_names]）は、末尾に書く。
+# まとめた行（[[merged]]）、項目に含めない行（[known_lines]）、属する区分
+# （[sections]）、標準の名前（[standard_names]）は、末尾に書く。
 
 [items.cash_and_deposits]
 concepts."日本基準" = ["jppfs_cor:CashAndDeposits"]
@@ -434,6 +434,12 @@ names = ["仕掛品及び原材料"]
 items = ["goodwill", "intangible_assets"]
 concepts = ["jpigp_cor:GoodwillAndIntangibleAssetsIFRS"]
 names = ["のれん及び無形資産"]
+
+# どの項目にも含めないが、意味の分かっている行（002-SPEC-10）。借入金などの
+# 未対応の行とは扱わない。短期社債は社債に含めない（002-SPEC-07）。
+[known_lines]
+concepts = ["jppfs_cor:ShortTermBondsPayable"]
+names = ["短期社債"]
 
 # 属する区分（002-SPEC-10）。区分の合計の要素名ごとに、その内訳になる項目を書く。
 # 2つの区分に書いた項目は、両方の合計が合うときだけ0にする。
