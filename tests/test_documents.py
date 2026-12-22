@@ -502,6 +502,18 @@ def test_002_SPEC_05_company_is_found_by_the_newest_edinet_code(conn, index):
     assert [plan[2] for plan in planYears(conn)] == ["S2026", "SUNLISTED", "SUNLISTED"]
 
 
+def test_002_SPEC_20_saved_source_of_a_former_edinet_code_is_kept(conn, index):
+    index(buildReport("SFORMER", 2025, edinetCode="E00001"))
+    markSaved(conn, "2025-03-31", "SFORMER")
+    markFetched(conn, "SFORMER")
+    index(
+        buildReport("S2026", 2026),
+        buildCorrection("SCORR", "SFORMER", "2026-12-22 09:00", edinetCode="E00001"),
+    )
+
+    assert planYears(conn)[1] == ("2025-03-31", CURRENT, "SFORMER", ["SCORR"], True)
+
+
 def test_002_SPEC_05_newest_report_is_used_for_the_same_period(conn, index):
     index(
         buildReport("SFIRST", 2026),
