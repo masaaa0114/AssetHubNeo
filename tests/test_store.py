@@ -1,13 +1,15 @@
-"""保存の土台と保存の単位（002-SPEC-26）、企業の一覧の保存と読み出し。"""
+"""保存の土台と保存の単位（002-SPEC-26）、企業の一覧と株価の保存と読み出し。"""
 
 import sqlite3
 from contextlib import closing
+from datetime import date
+from decimal import Decimal
 
 import pytest
 
 from assethub import db
 from assethub.data import store
-from assethub.integrations.jquants import CompanyRow
+from assethub.integrations.jquants import CompanyRow, PriceRow
 
 # plan §3 の表。表の名前: (主キーの列, 主キーでない列)
 PLAN_TABLES = {
@@ -266,3 +268,212 @@ def test_002_SPEC_26_failed_save_of_companies_keeps_previous_list(dataDir, fakeC
         assert store.load_companies(p_conn) == {
             row.code: buildSaved(row, p_firstTime) for row in THREE_COMPANIES
         }
+
+
+DAY1 = date(2026, 12, 17)
+DAY2 = date(2026, 12, 18)
+DAY3 = date(2026, 12, 21)
+
+
+def buildPrice(x_date, x_close="1234.5", x_adjClose="1234.5", x_adjFactor="1"):
+    """値は文字列で指定する。None は空の値。"""
+    p_values = [
+        None if value is None else Decimal(value)
+        for value in (x_close, x_adjClose, x_adjFactor)
+    ]
+    return PriceRow(x_date, *p_values)
+
+
+def pickValues(x_price):
+    """読み出した1日分のうち、取引日と3つの値。"""
+    return PriceRow(
+        x_price.trade_date, x_price.close, x_price.adj_close, x_price.adj_factor
+    )
+
+
+def readHistory(x_conn):
+    return x_conn.execute(
+        "SELECT changed_at, code, item, target, origin, old_value, new_value"
+        " FROM change_log ORDER BY id"
+    ).fetchall()
+
+
+def test_002_AC_08_01_price_is_read_back_as_the_same_decimal(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        assert store.load_prices(p_conn, "8035") == []
+        store.save_prices(p_conn, "8035", [buildPrice(DAY1)], fakeClock.now())
+
+    with openDb(dataDir) as p_conn:
+        [p_price] = store.load_prices(p_conn, "8035")
+
+    assert p_price.close == Decimal("1234.5")
+    assert type(p_price.close) is Decimal
+    assert type(p_price.adj_close) is Decimal
+    assert type(p_price.adj_factor) is Decimal
+
+
+def test_002_SPEC_09_numbers_are_stored_as_text(dataDir, fakeClock):
+    p_row = PriceRow(DAY1, Decimal("0.1"), 1000, Decimal(0))
+    with openDb(dataDir) as p_conn:
+        store.save_prices(p_conn, "8035", [p_row], fakeClock.now())
+
+        p_stored = p_conn.execute("SELECT close, adj_close, adj_factor FROM price")
+        assert p_stored.fetchall() == [("0.1", "1000", "0")]
+        [p_price] = store.load_prices(p_conn, "8035")
+        assert pickValues(p_price) == p_row
+        assert type(p_price.adj_close) is Decimal
+
+
+@pytest.mark.parametrize("x_value", [1234.5, "1234.5", True])
+def test_002_SPEC_09_value_other_than_decimal_or_int_is_rejected(
+    dataDir, fakeClock, x_value
+):
+    p_rows = [buildPrice(DAY1), PriceRow(DAY2, x_value, None, None)]
+    with openDb(dataDir) as p_conn:
+        with pytest.raises(TypeError):
+            store.save_prices(p_conn, "8035", p_rows, fakeClock.now())
+
+        assert store.load_prices(p_conn, "8035") == []
+
+
+def test_002_SPEC_22_prices_are_saved_by_date_with_source_and_time(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        store.save_prices(
+            p_conn, "8035", [buildPrice(DAY2), buildPrice(DAY1)], fakeClock.now()
+        )
+        store.save_prices(p_conn, "1301", [buildPrice(DAY3, "500")], fakeClock.now())
+
+        p_prices = store.load_prices(p_conn, "8035")
+
+    assert [price.trade_date for price in p_prices] == [DAY1, DAY2]
+    for price in p_prices:
+        assert price.source == "J-Quants"
+        assert price.fetched_at == fakeClock.now()
+        assert (price.close_status, price.close_reason) == ("値あり", None)
+
+
+def test_002_SPEC_23_empty_value_is_saved_as_missing_with_reason(dataDir, fakeClock):
+    p_rows = [buildPrice(DAY1), buildPrice(DAY2, None, "1200", None)]
+    with openDb(dataDir) as p_conn:
+        store.save_prices(p_conn, "8035", p_rows, fakeClock.now())
+
+        p_price = store.load_prices(p_conn, "8035")[1]
+
+    assert pickValues(p_price) == p_rows[1]
+    assert (p_price.close_status, p_price.close_reason) == ("データ不足", "値が空")
+    assert (p_price.adj_close_status, p_price.adj_close_reason) == ("値あり", None)
+    assert (p_price.adj_factor_status, p_price.adj_factor_reason) == (
+        "データ不足",
+        "値が空",
+    )
+
+
+def test_002_AC_09_01_changed_value_is_replaced_and_kept_in_history(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        store.save_prices(p_conn, "8035", [buildPrice(DAY1)], fakeClock.now())
+        assert readHistory(p_conn) == []
+        fakeClock.advance(86400)
+
+        p_new = buildPrice(DAY1, x_adjClose="617.25")
+        store.save_prices(p_conn, "8035", [p_new], fakeClock.now())
+
+        [p_price] = store.load_prices(p_conn, "8035")
+        assert pickValues(p_price) == p_new
+        assert readHistory(p_conn) == [
+            (
+                "2026-12-23T10:00:00+09:00",
+                "8035",
+                "adj_close",
+                "2026-12-17",
+                "J-Quants",
+                "1234.5",
+                "617.25",
+            )
+        ]
+
+
+def test_002_SPEC_18_change_from_and_to_missing_is_kept_in_history(dataDir, fakeClock):
+    p_first = buildPrice(DAY1, x_close=None)
+    p_second = buildPrice(DAY1, x_adjFactor=None)
+    with openDb(dataDir) as p_conn:
+        store.save_prices(p_conn, "8035", [p_first], fakeClock.now())
+        store.save_prices(p_conn, "8035", [p_second], fakeClock.now())
+
+        p_changes = [(row[2], row[5], row[6]) for row in readHistory(p_conn)]
+        assert p_changes == [
+            ("close", "データ不足", "1234.5"),
+            ("adj_factor", "1", "データ不足"),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("x_first", "x_again"),
+    [("1234.5", "1234.5"), ("1234.5", "1234.50"), (None, None)],
+)
+def test_002_AC_09_02_same_value_adds_no_history(dataDir, fakeClock, x_first, x_again):
+    with openDb(dataDir) as p_conn:
+        p_row = buildPrice(DAY1, x_close=x_first)
+        store.save_prices(p_conn, "8035", [p_row], fakeClock.now())
+        fakeClock.advance(86400)
+
+        p_row = buildPrice(DAY1, x_close=x_again)
+        store.save_prices(p_conn, "8035", [p_row], fakeClock.now())
+
+        assert readHistory(p_conn) == []
+        [p_price] = store.load_prices(p_conn, "8035")
+        assert p_price.fetched_at == fakeClock.now()
+
+
+def test_002_AC_10_03_values_across_a_split_are_saved_as_given(dataDir, fakeClock):
+    # DAY2 が 1:2 の分割の日。
+    p_rows = [
+        buildPrice(DAY1, "2000", "1000", "1"),
+        buildPrice(DAY2, "1010", "1010", "0.5"),
+    ]
+    with openDb(dataDir) as p_conn:
+        store.save_prices(p_conn, "8035", p_rows, fakeClock.now())
+
+        p_saved = store.load_prices(p_conn, "8035")
+
+    assert [pickValues(price) for price in p_saved] == p_rows
+
+
+def test_002_AC_10_04_prices_older_than_the_new_period_are_kept(dataDir, fakeClock):
+    p_firstRows = [buildPrice(DAY1), buildPrice(DAY2)]
+    with openDb(dataDir) as p_conn:
+        p_firstTime = fakeClock.now()
+        store.save_prices(p_conn, "8035", p_firstRows, p_firstTime)
+        p_old = store.load_prices(p_conn, "8035")[0]
+        fakeClock.advance(86400)
+
+        # 取れる期間の初日が DAY2 に進んだ。
+        p_rows = [buildPrice(DAY2), buildPrice(DAY3, "1300")]
+        store.save_prices(p_conn, "8035", p_rows, fakeClock.now())
+
+        p_saved = store.load_prices(p_conn, "8035")
+        assert p_saved[0] == p_old
+        assert [pickValues(price) for price in p_saved[1:]] == p_rows
+        assert [price.fetched_at for price in p_saved] == [
+            p_firstTime,
+            fakeClock.now(),
+            fakeClock.now(),
+        ]
+
+
+def test_002_SPEC_26_failed_history_keeps_all_previous_prices(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        store.save_prices(p_conn, "8035", [buildPrice(DAY2)], fakeClock.now())
+        p_before = store.load_prices(p_conn, "8035")
+        # 履歴の表への追加を失敗させる。
+        p_conn.execute(
+            "CREATE TEMP TRIGGER failHistory BEFORE INSERT ON change_log"
+            " BEGIN SELECT RAISE(ABORT, 'history failed'); END"
+        )
+        fakeClock.advance(86400)
+
+        # DAY1 は新しい行、DAY2 は値が変わる行。
+        p_rows = [buildPrice(DAY1), buildPrice(DAY2, "999")]
+        with pytest.raises(sqlite3.IntegrityError, match="history failed"):
+            store.save_prices(p_conn, "8035", p_rows, fakeClock.now())
+
+        assert store.load_prices(p_conn, "8035") == p_before
