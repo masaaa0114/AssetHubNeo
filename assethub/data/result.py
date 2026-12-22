@@ -67,9 +67,7 @@ def writeResult(
 
 def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
     p_listReasons = [
-        failure.reason
-        for failure in x_result.failures
-        if failure.target == LIST_TARGET
+        failure.reason for failure in x_result.failures if failure.target == LIST_TARGET
     ]
     p_runRow = (
         x_result.startedAt.isoformat(timespec="seconds"),
