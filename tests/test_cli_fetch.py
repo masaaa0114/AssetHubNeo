@@ -2630,6 +2630,34 @@ def test_002_SPEC_17_correction_stays_unfetched_until_every_year_is_saved(
     assert loadFetchedIds(dataDir) == ["S1002026", "S100COR1"]
 
 
+def test_002_SPEC_17_correction_reaches_a_saved_year_older_than_ten_years(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    # 9件の書類と、最も古い書類の前期の値で、2016年までの10年度。
+    p_years = range(2025, 2016, -1)
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(year) for year in p_years],
+        [buildYearZip(year) for year in p_years],
+    )
+    # 2026年の書類が加わると、2016年は11番目になる。
+    p_correction = buildReport("S100COR1", "1301", 2017, x_parentId="S1002017")
+    p_facts = buildCorrectionFacts({"NetSales": 2500}, {"NetSales": 1700})
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildYearReport(2026), p_correction],
+        [buildYearZip(2026), buildXbrlZip(p_facts, x_yearsBack=9)],
+    )
+
+    assert p_run.failures == []
+    p_sales = savedValues(dataDir, "net_sales")
+    assert (p_sales[2017], p_sales[2016]) == ([25 * 10**8], [17 * 10**8])
+
+
 FLAGS = ("has_preferred_shares", "has_subordinated_bonds")
 
 
