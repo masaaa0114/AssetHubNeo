@@ -1,23 +1,22 @@
 """生ファイル（EDINET の書類と J-Quants の応答）。名前に取得日時を入れる。"""
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from assethub.clock import JST, Clock
-from assethub.logs import DayLog
+from assethub.logs import KEEP_PERIOD, DayLog
 
-KEEP_PERIOD = timedelta(hours=90 * 24)
 TIME_FORMAT = "%Y%m%dT%H%M%S"
 NAME_PATTERN = re.compile(r"(\d{8}T\d{6})_.+")
 
 
 class RawFiles:
-    def __init__(self, x_rawDir: Path, x_clock: Clock, x_log: DayLog) -> None:
+    def __init__(self, x_rawDir: Path, x_clock: Clock, x_dayLog: DayLog) -> None:
         self.edinetDir = x_rawDir / "edinet"
         self.jquantsDir = x_rawDir / "jquants"
         self.clock = x_clock
-        self.dayLog = x_log
+        self.dayLog = x_dayLog
 
     def saveDocument(self, x_docId: str, x_content: bytes) -> Path:
         return self.save(self.edinetDir, f"{x_docId}.zip", x_content)
