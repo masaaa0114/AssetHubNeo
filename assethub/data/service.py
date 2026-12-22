@@ -8,7 +8,7 @@ from urllib.request import OpenerDirector
 
 from assethub import config, db
 from assethub.clock import Clock
-from assethub.data import result, store
+from assethub.data import documents, result, store
 from assethub.data.raw_files import RawFiles
 from assethub.integrations import jquants
 from assethub.integrations.http import FetchError, HttpClient
@@ -81,9 +81,8 @@ def run_fetch(
                 )
             if p_failure is not None:
                 addFailure(p_failures, p_dayLog, p_failure)
-            p_prices = store.load_prices(p_conn, code)
             p_succeeded = p_failure is None
-            p_companies.append(result.CompanyResult(code, p_succeeded, p_prices))
+            p_companies.append(loadCompanyResult(p_conn, code, p_succeeded))
     p_run = result.RunResult(
         startedAt=p_startedAt,
         command="fetch",
@@ -93,6 +92,19 @@ def run_fetch(
         missingSettings=findMissingSettings(x_deps.settings),
     )
     return finishRun(x_deps, p_run, p_dayLog)
+
+
+def loadCompanyResult(
+    x_conn: sqlite3.Connection, x_code: str, x_succeeded: bool
+) -> result.CompanyResult:
+    """結果ファイルに出す、1社の保存されている内容と書類の注意。"""
+    return result.CompanyResult(
+        x_code,
+        x_succeeded,
+        store.load_prices(x_conn, x_code),
+        store.load_years(x_conn, x_code),
+        documents.find_notices(x_conn, x_code),
+    )
 
 
 def startRun(x_deps: Deps, x_command: str) -> tuple[DayLog, RawFiles]:
