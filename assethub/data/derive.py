@@ -104,11 +104,12 @@ def checkFormulas(x_results: dict[str, ItemResult]) -> None:
     """合計が合わない式の3つの値を、値は変えずに「要確認」にする。"""
     for name, terms, total in _FORMULAS:
         p_items = [*terms, total]
-        p_results = [x_results[item] for item in p_items]
-        if any(result.value is None for result in p_results):
+        p_compared = [x_results[item] for item in p_items]
+        if any(result.value is None for result in p_compared):
             continue
         p_sum = sum(x_results[item].value * sign for item, sign in terms.items())
-        p_allowed = max(result.unit for result in p_results) * 2
+        # 式はどちらも、足した項目の数が2。
+        p_allowed = max(result.unit for result in p_compared) * 2
         if abs(x_results[total].value - p_sum) <= p_allowed:
             continue
         for item in p_items:
