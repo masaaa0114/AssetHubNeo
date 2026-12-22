@@ -284,10 +284,11 @@ def updateFinancials(
     x_itemMap: items.ItemMap,
     x_startedAt: datetime,
 ) -> list[result.Failure]:
-    """1社の、まだ保存していない年度の財務を保存し、失敗を返す。
+    """1社の、まだ保存していない年度と、新しい訂正のある保存済みの年度を保存する。
 
-    対象は新しい順に10年度まで。保存済み、読めるデータがない、失敗した年度も数え、
-    前期の値がない年度は数えない（002-SPEC-05、002-SPEC-21）。
+    失敗を返す。対象は新しい順に10年度まで。保存済み、読めるデータがない、
+    失敗した年度も数え、前期の値がない年度は数えない（002-SPEC-05、002-SPEC-21）。
+    保存済みの年度の新しい訂正は、10年度より古くなっても重ねる（002-SPEC-17）。
     年度ごとに、書類をすべてそろえて訂正を重ね、1回だけ保存する。
     読み取り、計算、保存の想定外の例外は、その年度だけの失敗にする。中断
     （KeyboardInterrupt など）は捕まえない（002-SPEC-04）。
@@ -299,17 +300,33 @@ def updateFinancials(
     p_failedIds = set()
     p_prepared = []
     p_yearCount = 0
+    p_savedRows = {
+        year.rows.period_end: year.rows for year in store.load_years(x_conn, x_code)
+    }
     for plan in documents.plan_years(x_conn, x_code, False, x_startedAt):
-        if p_yearCount == documents.YEARS:
-            break
-        p_yearCount += 1
-        # 保存済みの年度は変えない。読めるデータがない書類はダウンロードしない
-        # （注意は find_notices が出す）。
-        if plan.saved or not plan.base.has_xbrl:
+        p_isCorrected = plan.saved and bool(plan.corrections)
+        if p_yearCount >= documents.YEARS and not p_isCorrected:
             continue
-        p_docIds = [row.doc_id for row in (plan.base, *plan.corrections)]
+        p_yearCount += 1
+        # 訂正のない保存済みの年度は変えない。読めるデータがない書類は
+        # ダウンロードしない（注意は find_notices が出す）。
+        if (plan.saved and not p_isCorrected) or not plan.base.has_xbrl:
+            continue
+        # 保存済みの年度は、元の書類を読まない（002-SPEC-20）。
+        p_documents = [] if plan.saved else [plan.base]
+        p_documents += plan.corrections
+        p_docIds = [row.doc_id for row in p_documents]
         try:
-            p_rows = readYear(x_deps, x_client, x_rawFiles, plan, x_itemMap, p_filings)
+            p_rows = readYear(
+                x_deps,
+                x_client,
+                x_rawFiles,
+                plan,
+                p_documents,
+                p_savedRows.get(plan.period_end),
+                x_itemMap,
+                p_filings,
+            )
             if p_rows is None:
                 # 前期の値がない年度は作らず、次に古い決算期で補う。
                 p_yearCount -= 1
@@ -400,26 +417,40 @@ def readYear(
     x_client: HttpClient,
     x_rawFiles: RawFiles,
     x_plan: documents.YearPlan,
+    x_documents: Sequence[edinet.DocumentRow],
+    x_savedRows: extract.YearRows | None,
     x_itemMap: items.ItemMap,
     x_filings: dict,
 ) -> extract.YearRows | None:
-    """1年度の書類をそろえ、訂正を重ねた行を返す。
+    """1年度の書類 x_documents をそろえ、訂正を重ねた行を返す。
 
-    元の書類に前期の値がなければ None。当期の値がなければ、読み取りの失敗にする。
+    保存済みの年度は、保存してある行 x_savedRows に重ねる。そうでなければ、
+    x_documents の先頭が元の書類。元の書類に前期の値がなければ None。
+    当期の値がなければ、読み取りの失敗にする。
     """
-    p_documents = [x_plan.base, *x_plan.corrections]
-    p_read = [
-        readDocument(x_deps, x_client, x_rawFiles, document.doc_id, x_filings)
-        for document in p_documents
-    ]
+    p_read = []
+    p_error = None
+    # 失敗があっても残りの書類は取り、次の実行は取れなかった書類だけにする。
+    for document in x_documents:
+        try:
+            p_read.append(
+                readDocument(x_deps, x_client, x_rawFiles, document.doc_id, x_filings)
+            )
+        except DocumentError as p_err:
+            p_error = p_error or p_err
+    if p_error is not None:
+        raise p_error
     p_which = "current" if x_plan.value_kind == documents.CURRENT_VALUE else "prior"
     p_years = []
-    for document, (filing, fetchedAt) in zip(p_documents, p_read, strict=True):
+    for document, (filing, fetchedAt) in zip(x_documents, p_read, strict=True):
         p_rows = extract.extract_year(filing, x_itemMap, p_which)
         p_years.append(
             None if p_rows is None else addOrigin(p_rows, document, fetchedAt)
         )
-    p_merged, *p_corrections = p_years
+    if x_savedRows is None:
+        p_merged, *p_corrections = p_years
+    else:
+        p_merged, p_corrections = x_savedRows, p_years
     if p_merged is None:
         if x_plan.value_kind == documents.CURRENT_VALUE:
             raise DocumentError(
