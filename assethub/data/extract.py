@@ -78,8 +78,17 @@ class YearRows:
     rows: list[Row]
 
 
-def extract_year(x_filing: Filing, x_itemMap: ItemMap, x_which: str) -> YearRows | None:
-    """当期（"current"）か前期（"prior"）の行。値がなければ None。"""
+def extract_year(
+    x_filing: Filing,
+    x_itemMap: ItemMap,
+    x_which: str,
+    x_isCorrection: bool = False,
+) -> YearRows | None:
+    """当期（"current"）か前期（"prior"）の行。値がなければ None。
+
+    訂正（x_isCorrection）は書かれた行だけを重ねるので、
+    数値の値がなくても行を返す。
+    """
     p_period = {"current": x_filing.current, "prior": x_filing.prior}[x_which]
     if p_period is None:
         return None
@@ -88,7 +97,7 @@ def extract_year(x_filing: Filing, x_itemMap: ItemMap, x_which: str) -> YearRows
     p_companyConcepts = x_itemMap.companyConcepts()
     p_facts = selectFacts(x_filing, p_period, p_concepts, x_itemMap)
     # 会社単位の記載や「－」だけでは、その年度の財務があるとしない。
-    if not any(
+    if not x_isCorrection and not any(
         fact.value != ""
         for concept, fact in p_facts.items()
         if concept not in p_companyConcepts

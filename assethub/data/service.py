@@ -447,7 +447,8 @@ def readYear(
     p_which = "current" if x_plan.value_kind == documents.CURRENT_VALUE else "prior"
     p_years = []
     for document, (filing, fetchedAt) in zip(p_documents, p_read, strict=True):
-        p_rows = extract.extract_year(filing, x_itemMap, p_which)
+        p_isCorrection = document in x_plan.corrections
+        p_rows = extract.extract_year(filing, x_itemMap, p_which, p_isCorrection)
         p_years.append(
             None if p_rows is None else addOrigin(p_rows, document, fetchedAt)
         )
