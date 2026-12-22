@@ -121,34 +121,45 @@ def readArchive(x_zip: zipfile.ZipFile) -> Filing:
         raise UnreadableFiling("当期の期間の記載がない")
 
     p_sections = {}
-    p_labels = {}
-    p_bodyNames = {}
     for name in p_names:
         if name.endswith("_cal.xml"):
             addSections(p_sections, parseXml(x_zip.read(name)))
-        elif name.endswith("_lab.xml"):
-            p_labels.update(readLabels(parseXml(x_zip.read(name))))
-        elif name.endswith("_ixbrl.htm"):
-            # ファイル名の順（財務諸表が注記より先）で、最初の見出しを使う。
-            for concept, contextId, rowName in readRows(parseXml(x_zip.read(name))):
-                p_bodyNames.setdefault((concept, p_contexts[contextId]), rowName)
-
-    p_rowNames = {}
-    for fact in p_facts:
-        p_key = (fact.concept, fact.context)
-        p_rowName = p_bodyNames.get(p_key) or p_labels.get(fact.concept)
-        if p_rowName:
-            p_rowNames[p_key] = p_rowName
 
     return Filing(
         facts=p_facts,
         sections=p_sections,
-        row_names=p_rowNames,
+        row_names=readRowNames(x_zip, p_names, p_contexts, p_facts),
         standard=p_texts.get("jpdei_cor:AccountingStandardsDEI") or None,
         consolidated=p_consolidated == "true",
         current=p_current,
         prior=readPeriod(p_contexts, "Prior1YearDuration"),
     )
+
+
+def readRowNames(
+    x_zip: zipfile.ZipFile,
+    x_names: list[str],
+    x_contexts: dict[str, Context],
+    x_facts: tuple[Fact, ...],
+) -> dict[tuple[str, Context], str]:
+    """値ごとの行の名前。本文の見出しを使い、なければ名称リンクの名前。"""
+    p_labels = {}
+    p_bodyNames = {}
+    for name in x_names:
+        if name.endswith("_lab.xml"):
+            p_labels.update(readLabels(parseXml(x_zip.read(name))))
+        elif name.endswith("_ixbrl.htm"):
+            # ファイル名の順（財務諸表が注記より先）で、最初の見出しを使う。
+            for concept, contextId, rowName in readRows(parseXml(x_zip.read(name))):
+                p_bodyNames.setdefault((concept, x_contexts[contextId]), rowName)
+
+    p_rowNames = {}
+    for fact in x_facts:
+        p_key = (fact.concept, fact.context)
+        p_rowName = p_bodyNames.get(p_key) or p_labels.get(fact.concept)
+        if p_rowName:
+            p_rowNames[p_key] = p_rowName
+    return p_rowNames
 
 
 def parseXml(x_content: bytes) -> ElementTree.Element:
