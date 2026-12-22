@@ -817,3 +817,110 @@ def test_002_SPEC_05_other_companies_are_not_noticed(conn, index):
     )
 
     assert findNotices(conn) == []
+
+
+@pytest.mark.parametrize(
+    "x_unused",
+    [
+        # 取下げ後に、同じ決算期の有価証券報告書を出し直した。
+        [buildReport("SGONE", 2026), buildWithdrawalNotice("SWDR", "SGONE")],
+        [buildReport("SGONE", 2026, disclosureStatus="2")],
+    ],
+)
+def test_002_AC_09_03_correction_without_parent_ignores_unused_reports(
+    conn, index, x_unused
+):
+    index(
+        *x_unused,
+        buildReport("SNEW", 2026, submitDateTime="2026-08-01 10:00"),
+        buildCorrection("SCORR", None, "2026-09-01 10:00"),
+    )
+
+    assert planYears(conn)[0] == ("2026-03-31", CURRENT, "SNEW", ["SCORR"], False)
+    assert findNotices(conn) == []
+
+
+def markReflected(x_conn, x_table, x_periodEnd, x_docId):
+    """x_docId の値が保存に残っている状態にする。"""
+    if x_table == "fin_row":
+        x_conn.execute(
+            "INSERT INTO fin_row (code, period_end, section, concept, doc_id)"
+            " VALUES (?, ?, 'BS', ?, ?)",
+            (CODE, x_periodEnd, x_docId, x_docId),
+        )
+    else:
+        x_conn.execute(
+            "INSERT INTO fin_value (code, period_end, item, doc_id)"
+            " VALUES (?, ?, ?, ?)",
+            (CODE, x_periodEnd, x_docId, x_docId),
+        )
+
+
+@pytest.mark.parametrize("x_table", ["fin_row", "fin_value"])
+def test_002_AC_09_03_withdrawn_reflected_correction_is_noticed(conn, index, x_table):
+    index(
+        buildReport("S2026", 2026),
+        buildCorrection("SCORR", "S2026", "2026-07-01 10:00"),
+    )
+    markSaved(conn, "2026-03-31", "S2026")
+    markSaved(conn, "2025-03-31", "S2026", PRIOR)
+    markReflected(conn, x_table, "2026-03-31", "SCORR")
+    markReflected(conn, x_table, "2025-03-31", "SCORR")
+
+    assert findNotices(conn) == []
+
+    index(buildWithdrawalNotice("SWDR", "SCORR"))
+
+    assert sorted(findNotices(conn), key=str) == [
+        (WITHDRAWN_SOURCE, "2025-03-31", "SCORR"),
+        (WITHDRAWN_SOURCE, "2026-03-31", "SCORR"),
+    ]
+
+    # 取り直しで取り下げられた訂正の値が消えたら、注意は出さない。
+    conn.execute(f"UPDATE {x_table} SET doc_id = 'S2026'")
+
+    assert findNotices(conn) == []
+
+
+def test_002_SPEC_17_withdrawn_correction_not_reflected_is_not_noticed(conn, index):
+    index(
+        buildReport("S2026", 2026),
+        buildCorrection("SDONE", "S2026", "2026-07-01 10:00"),
+        buildCorrection("SGONE", "S2026", "2026-08-01 10:00"),
+    )
+    markSaved(conn, "2026-03-31", "S2026")
+    markReflected(conn, "fin_row", "2026-03-31", "SDONE")
+    index(buildWithdrawalNotice("SWDR", "SGONE"))
+
+    assert findNotices(conn) == []
+
+
+def test_002_SPEC_17_undisclosed_reflected_correction_is_not_noticed(conn, index):
+    index(
+        buildReport("S2026", 2026),
+        buildCorrection("SCORR", "S2026", "2026-07-01 10:00", disclosureStatus="2"),
+    )
+    markSaved(conn, "2026-03-31", "S2026")
+    markReflected(conn, "fin_row", "2026-03-31", "SCORR")
+
+    assert findNotices(conn) == []
+
+
+@pytest.mark.parametrize(
+    ("x_submitted", "x_isNoticed"),
+    [("2016-12-22 15:00", False), ("2016-12-23 09:00", True)],
+)
+def test_002_SPEC_17_withdrawn_correction_is_noticed_only_within_ten_years(
+    conn, index, x_submitted, x_isNoticed
+):
+    # 書類一覧を最後に引いた日は 2026-12-22。
+    index(
+        buildReport("SOLD", 2016),
+        buildCorrection("SCORR", "SOLD", x_submitted),
+    )
+    markSaved(conn, "2016-03-31", "SOLD")
+    markReflected(conn, "fin_row", "2016-03-31", "SCORR")
+    index(buildWithdrawalNotice("SWDR", "SCORR"))
+
+    p_expected = [(WITHDRAWN_SOURCE, "2016-03-31", "SCORR")] if x_isNoticed else []
+    assert findNotices(conn) == p_expected
