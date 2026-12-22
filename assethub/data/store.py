@@ -2,20 +2,22 @@
 
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 
 from assethub import db
-from assethub.data.derive import HAS_VALUE, MISSING, Basis, ItemResult
+from assethub.data.derive import HAS_VALUE, MISSING, Basis, ItemResult, newestDocId
 from assethub.data.documents import YearPlan
-from assethub.data.extract import Row, YearRows
+from assethub.data.extract import BOND_SECTION, SHARE_SECTION, Row, YearRows
 from assethub.data.items import ITEMS
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
 JQUANTS_SOURCE = "J-Quants"
 EDINET_SOURCE = "EDINET"
 EMPTY_REASON = "値が空"
+# 履歴で、書類の行がないことを表す値。
+NOT_LISTED = "記載なし"
 # 株価の3つの値。Price の属性、price の列、履歴の item に同じ名前を使う。
 PRICE_ITEMS = ("close", "adj_close", "adj_factor")
 PRICE_COLUMNS = (
@@ -138,20 +140,35 @@ def logPriceChanges(
         p_newValue = getattr(x_new, item)
         # 文字列ではなく数として比べる（1234.5 と 1234.50 は同じ）。
         if p_oldValue != p_newValue:
-            x_conn.execute(
-                "INSERT INTO change_log"
-                " (changed_at, code, item, target, origin, old_value, new_value)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    x_changedAt,
-                    x_code,
-                    item,
-                    x_new.trade_date.isoformat(),
-                    JQUANTS_SOURCE,
-                    MISSING if p_oldValue is None else toText(p_oldValue),
-                    MISSING if p_newValue is None else toText(p_newValue),
-                ),
+            insertChange(
+                x_conn,
+                x_changedAt,
+                x_code,
+                item,
+                x_new.trade_date.isoformat(),
+                JQUANTS_SOURCE,
+                MISSING if p_oldValue is None else toText(p_oldValue),
+                MISSING if p_newValue is None else toText(p_newValue),
             )
+
+
+def insertChange(
+    x_conn: sqlite3.Connection,
+    x_changedAt: str,
+    x_code: str,
+    x_item: str,
+    x_target: str,
+    x_origin: str,
+    x_oldValue: str,
+    x_newValue: str,
+) -> None:
+    """履歴を1件足す。取引の中で呼ぶ。"""
+    x_conn.execute(
+        "INSERT INTO change_log"
+        " (changed_at, code, item, target, origin, old_value, new_value)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (x_changedAt, x_code, x_item, x_target, x_origin, x_oldValue, x_newValue),
+    )
 
 
 def load_prices(x_conn: sqlite3.Connection, x_code: str) -> list[Price]:
@@ -208,7 +225,10 @@ def save_year(
     x_now: datetime,
     x_fetchedDocIds: Sequence[str] = (),
 ) -> None:
-    """1社の1年度分を保存し、x_fetchedDocIds の書類を取得済みにする。"""
+    """1社の1年度分を保存し、x_fetchedDocIds の書類を取得済みにする。
+
+    保存済みの年度は、違うところだけを置き換え、変わった数字を履歴に残す。
+    """
     p_missing = [
         item
         for item, result in x_items.items()
@@ -219,28 +239,204 @@ def save_year(
     p_key = (x_code, x_rows.period_end.isoformat())
     p_now = x_now.isoformat(timespec="seconds")
     with db.transaction(x_conn):
-        x_conn.execute(
-            "INSERT INTO fin_year (code, period_end, period_start, standard,"
-            " consolidated, value_kind, doc_id, submitted_at, source, fetched_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        p_saved = next(
             (
-                *p_key,
-                x_rows.period_start.isoformat(),
-                x_rows.standard,
-                int(x_rows.consolidated),
-                x_plan.value_kind,
-                x_plan.base.doc_id,
-                x_plan.base.submitted_at.isoformat(timespec="seconds"),
-                EDINET_SOURCE,
-                p_now,
+                year
+                for year in load_years(x_conn, x_code)
+                if year.rows.period_end == x_rows.period_end
             ),
+            None,
         )
-        insertValues(x_conn, p_key, x_rows.rows, x_items)
-        insertLines(x_conn, p_key, x_rows.rows)
+        # 初めての年度には、履歴を作らない。
+        if p_saved is not None:
+            logItemChanges(x_conn, x_code, p_saved, x_rows, x_items, p_now)
+            logLineChanges(x_conn, x_code, p_saved, x_rows, p_now)
+        replaceYearInfo(x_conn, p_key, p_saved, x_plan, x_rows, p_now)
+        replaceValues(x_conn, p_key, p_saved, x_rows.rows, x_items)
+        replaceLines(x_conn, p_key, p_saved, x_rows.rows)
         x_conn.executemany(
             "UPDATE edinet_document SET fetched_at = ? WHERE doc_id = ?",
             [(p_now, docId) for docId in x_fetchedDocIds],
         )
+
+
+def logItemChanges(
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_saved: FinYear,
+    x_rows: YearRows,
+    x_items: dict[str, ItemResult],
+    x_changedAt: str,
+) -> None:
+    """値か状態が変わった項目を履歴に残す。取引の中で呼ぶ。"""
+    p_newestDocId = newestDocId(x_rows.rows)
+    for item, result in x_items.items():
+        p_old = x_saved.items.get(item)
+        if p_old is None or (p_old.status, p_old.value) == (
+            result.status,
+            result.value,
+        ):
+            continue
+        # 値が同じで状態だけが変わるのは、ほかの行が変わったため。
+        p_isNewValue = p_old.value != result.value and result.doc_id
+        insertChange(
+            x_conn,
+            x_changedAt,
+            x_code,
+            item,
+            x_rows.period_end.isoformat(),
+            result.doc_id if p_isNewValue else p_newestDocId,
+            toHistoryText(p_old),
+            toHistoryText(result),
+        )
+
+
+def toHistoryText(x_result: ItemResult) -> str:
+    """履歴に残す項目の値。値がない、または確かでないときは状態の名前を入れる。"""
+    if x_result.status == HAS_VALUE:
+        return str(x_result.value)
+    if x_result.value is None:
+        return x_result.status
+    return f"{x_result.status}:{x_result.value}"
+
+
+def logLineChanges(
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_saved: FinYear,
+    x_rows: YearRows,
+    x_changedAt: str,
+) -> None:
+    """書類の行の数字の変化を履歴に残す。取引の中で呼ぶ。"""
+    p_newestDocId = newestDocId(x_rows.rows)
+    # 数字は要素名ごとに1つ。明細の行は数字ではないので、残さない。
+    p_old, p_new = (
+        {
+            row.concept: row
+            for row in lines
+            if row.section not in (SHARE_SECTION, BOND_SECTION)
+        }
+        for lines in (x_saved.rows.rows, x_rows.rows)
+    )
+    for concept in {**p_old, **p_new}:
+        p_before = p_old.get(concept)
+        p_after = p_new.get(concept)
+        if (
+            p_before is not None
+            and p_after is not None
+            and (p_before.value, p_before.written) == (p_after.value, p_after.written)
+        ):
+            continue
+        p_line = p_after or p_before
+        insertChange(
+            x_conn,
+            x_changedAt,
+            x_code,
+            f"行:{p_line.row_name or concept}",
+            x_rows.period_end.isoformat(),
+            p_after.doc_id if p_after else p_newestDocId,
+            toLineText(p_before),
+            toLineText(p_after),
+        )
+
+
+def toLineText(x_line: Row | None) -> str:
+    """履歴に残す行の値。数値でなければ書類の文字。"""
+    if x_line is None:
+        return NOT_LISTED
+    return x_line.written if x_line.value is None else toText(x_line.value)
+
+
+def replaceYearInfo(
+    x_conn: sqlite3.Connection,
+    x_key: tuple[str, str],
+    x_saved: FinYear | None,
+    x_plan: YearPlan,
+    x_rows: YearRows,
+    x_fetchedAt: str,
+) -> None:
+    """年度の共通の情報が違えば置き換える。取引の中で呼ぶ。"""
+    if x_saved is not None and (
+        x_saved.rows.period_start,
+        x_saved.rows.standard,
+        x_saved.rows.consolidated,
+        x_saved.value_kind,
+        x_saved.doc_id,
+        x_saved.submitted_at,
+    ) == (
+        x_rows.period_start,
+        x_rows.standard,
+        x_rows.consolidated,
+        x_plan.value_kind,
+        x_plan.base.doc_id,
+        x_plan.base.submitted_at,
+    ):
+        return
+    x_conn.execute("DELETE FROM fin_year WHERE code = ? AND period_end = ?", x_key)
+    x_conn.execute(
+        "INSERT INTO fin_year (code, period_end, period_start, standard,"
+        " consolidated, value_kind, doc_id, submitted_at, source, fetched_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            *x_key,
+            x_rows.period_start.isoformat(),
+            x_rows.standard,
+            int(x_rows.consolidated),
+            x_plan.value_kind,
+            x_plan.base.doc_id,
+            x_plan.base.submitted_at.isoformat(timespec="seconds"),
+            EDINET_SOURCE,
+            x_fetchedAt,
+        ),
+    )
+
+
+def replaceValues(
+    x_conn: sqlite3.Connection,
+    x_key: tuple[str, str],
+    x_saved: FinYear | None,
+    x_lines: list[Row],
+    x_items: dict[str, ItemResult],
+) -> None:
+    """保存済みと違う項目だけを置き換える。取引の中で呼ぶ。"""
+    p_savedItems = {} if x_saved is None else x_saved.items
+    # 数は数として比べる。根拠や書類 ID だけの違いも置き換える。
+    p_changed = {
+        item: result
+        for item, result in x_items.items()
+        if p_savedItems.get(item) != result
+    }
+    for table in ("fin_value", "fin_basis"):
+        x_conn.executemany(
+            f"DELETE FROM {table} WHERE code = ? AND period_end = ? AND item = ?",
+            [(*x_key, item) for item in p_changed],
+        )
+    insertValues(x_conn, x_key, x_lines, p_changed)
+
+
+def replaceLines(
+    x_conn: sqlite3.Connection,
+    x_key: tuple[str, str],
+    x_saved: FinYear | None,
+    x_lines: list[Row],
+) -> None:
+    """行を x_lines にする。中身が同じ行は、前の取得日時のまま。取引の中で呼ぶ。"""
+    p_savedLines = {
+        (row.section, row.concept): row
+        for row in ([] if x_saved is None else x_saved.rows.rows)
+    }
+    p_lines = []
+    for row in x_lines:
+        p_old = p_savedLines.get((row.section, row.concept))
+        p_isSame = p_old is not None and dropOrigin(p_old) == dropOrigin(row)
+        p_lines.append(p_old if p_isSame else row)
+    x_conn.execute("DELETE FROM fin_row WHERE code = ? AND period_end = ?", x_key)
+    insertLines(x_conn, x_key, p_lines)
+
+
+def dropOrigin(x_line: Row) -> Row:
+    """行の中身を比べるために、取得の情報を除く。"""
+    return replace(x_line, source=None, fetched_at=None, submitted_at=None)
 
 
 def insertValues(

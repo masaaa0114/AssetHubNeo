@@ -912,7 +912,7 @@ def test_002_AC_09_03_corrected_sales_replace_saved_ones_with_history(
 
     # 違うところだけを置き換える。変わらない値と行の取得日時は前のまま。
     assert p_sources == {
-        "net_sales": ("S100BBBB", "2026-12-22T10:00:00+09:00"),
+        "net_sales": ("S100BBBB", "2026-12-23T10:00:00+09:00"),
         "eps": ("S100AAAA", "2026-12-21T10:00:00+09:00"),
     }
     p_earlier = p_firstTime - timedelta(days=1)
