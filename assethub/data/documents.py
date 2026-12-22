@@ -16,12 +16,7 @@ FINISHED_AFTER = timedelta(days=2)
 def days_to_scan(x_conn: sqlite3.Connection, x_now: datetime) -> list[date]:
     """範囲（10年前の翌日から今日まで）の中の、見終わっていない日。古い順。"""
     p_today = x_now.astimezone(JST).date()
-    p_rows = x_conn.execute("SELECT file_date, scanned_at FROM edinet_scan")
-    p_finished = {
-        date.fromisoformat(fileDate)
-        for fileDate, scannedAt in p_rows
-        if isFinished(date.fromisoformat(fileDate), datetime.fromisoformat(scannedAt))
-    }
+    p_finished = finishedDays(x_conn)
     p_day = firstDay(p_today)
     p_days = []
     while p_day <= p_today:
@@ -41,8 +36,16 @@ def firstDay(x_today: date) -> date:
     return p_sameDay + timedelta(days=1)
 
 
-def isFinished(x_fileDate: date, x_scannedAt: datetime) -> bool:
-    return x_scannedAt >= datetime.combine(x_fileDate + FINISHED_AFTER, time(), JST)
+def finishedDays(x_conn: sqlite3.Connection) -> set[date]:
+    """翌々日の0時以後に引いた日。それより早く引いた日は引き直す。"""
+    p_days = set()
+    p_rows = x_conn.execute("SELECT file_date, scanned_at FROM edinet_scan")
+    for fileDate, scannedAt in p_rows:
+        p_fileDate = date.fromisoformat(fileDate)
+        p_finishedAt = datetime.combine(p_fileDate + FINISHED_AFTER, time(), JST)
+        if datetime.fromisoformat(scannedAt) >= p_finishedAt:
+            p_days.add(p_fileDate)
+    return p_days
 
 
 def scanDocuments(
