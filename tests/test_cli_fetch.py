@@ -1,7 +1,12 @@
 """命令から結果ファイルまでの通し。"""
 
+import os
+import shutil
+import subprocess
+import sys
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from builders import buildCompany, buildPage
@@ -11,10 +16,12 @@ from assethub.data import result, store
 from assethub.integrations import jquants
 
 # isort: off
-from assethub.data import service
+from assethub import __main__ as entry
+from assethub.data import cli, service
 
 # isort: on
 
+ROOT = Path(__file__).resolve().parents[1]
 FAKE_KEY = "fake key/+|1"
 MASTER_URL = "https://api.jquants.com/v2/equities/master"
 
@@ -146,9 +153,156 @@ def test_002_SPEC_01_empty_list_keeps_saved_companies(
     fakeClock.advance(60)
     fakeOpener.reply(200, buildPage([]))
 
-    service.run_list(deps)
+    p_run = service.run_list(deps)
 
+    p_reason = "J-Quants の取得に失敗: 一覧が0件"
     assert loadCompanies(dataDir) == p_saved
+    assert p_run.failures == [result.Failure(result.LIST_TARGET, p_reason, "J-Quants")]
+    assert readResult(dataDir)["一覧の取得"][2:] == [f"| 失敗 | {p_reason} |"]
+    assert readLog(dataDir, fakeClock) == [
+        ("情報", "data list", "始め"),
+        ("エラー", "企業の一覧", p_reason),
+        ("情報", "data list", "終わり: 成功0件、失敗1件"),
+    ]
+
+
+def test_002_AC_01_01_data_list_command_saves_and_shows_counts_and_path(
+    deps, fakeOpener, dataDir, capsys
+):
+    fakeOpener.reply(200, buildPage([buildCompany("13010", "架空水産")]))
+
+    p_code = entry.main(["data", "list"], deps)
+
+    assert p_code == 0
+    assert loadCompanies(dataDir)["1301"].name == "架空水産"
+    [p_path] = (dataDir / "results").iterdir()
+    p_captured = capsys.readouterr()
+    assert p_captured.out.splitlines() == [
+        "成功1件、失敗0件",
+        f"結果ファイル: {p_path}",
+    ]
+    assert p_captured.err == ""
+
+
+def test_002_SPEC_31_failed_list_command_exits_with_1(
+    deps, fakeOpener, dataDir, capsys
+):
+    for _ in range(4):
+        fakeOpener.reply(500, b"{}")
+
+    p_code = cli.main(["list"], deps)
+
+    assert p_code == 1
+    [p_path] = (dataDir / "results").iterdir()
+    assert capsys.readouterr().out.splitlines() == [
+        "成功0件、失敗1件",
+        f"結果ファイル: {p_path}",
+    ]
+
+
+def test_002_SPEC_27_command_shows_missing_setting(
+    fakeClock, fakeOpener, dataDir, capsys
+):
+    p_deps = buildDeps(fakeClock, fakeOpener, dataDir, x_jquantsKey=None)
+
+    p_code = cli.main(["list"], p_deps)
+
+    assert p_code == 1
+    assert fakeOpener.requests == []
+    p_lines = capsys.readouterr().out.splitlines()
+    assert p_lines[:2] == [
+        "足りない設定：ASSETHUB_JQUANTS_API_KEY",
+        "成功0件、失敗1件",
+    ]
+
+
+def test_002_SPEC_31_unwritable_result_file_is_shown_and_data_remains(
+    deps, fakeClock, fakeOpener, dataDir, capsys
+):
+    dataDir.mkdir()
+    # フォルダの場所にファイルを置いて、結果ファイルを書けなくする。
+    (dataDir / "results").write_bytes(b"")
+    fakeOpener.reply(200, buildPage([buildCompany("13010")]))
+
+    p_code = cli.main(["list"], deps)
+
+    assert p_code == 1
+    assert list(loadCompanies(dataDir)) == ["1301"]
+    p_captured = capsys.readouterr()
+    assert p_captured.out.splitlines() == ["成功1件、失敗0件"]
+    assert p_captured.err.splitlines() == ["結果ファイルを書けない: FileExistsError"]
+    assert readLog(dataDir, fakeClock)[-1] == (
+        "エラー",
+        "結果ファイル",
+        "結果ファイルを書けない: FileExistsError",
+    )
+
+
+@pytest.mark.parametrize(
+    "x_argv",
+    [
+        [],
+        ["data"],
+        ["other", "list"],
+        ["data", "unknown"],
+        ["data", "list", "1301"],
+        ["data", "fetch"],
+    ],
+)
+def test_002_SPEC_03_wrong_command_shows_usage_and_does_nothing(
+    deps, fakeOpener, dataDir, capsys, x_argv
+):
+    p_code = entry.main(x_argv, deps)
+
+    assert p_code == 2
+    assert fakeOpener.requests == []
+    assert not dataDir.exists()
+    assert "使い方" in capsys.readouterr().err
+
+
+def test_002_SPEC_03_wrong_command_does_not_read_settings(monkeypatch):
+    def failToBuild():
+        raise AssertionError("設定を読んではいけません")
+
+    monkeypatch.setattr(cli, "buildDeps", failToBuild)
+
+    assert cli.main(["unknown"]) == 2
+
+
+def test_002_SPEC_31_python_m_assethub_returns_the_exit_code():
+    # 書き方の誤りだけを動かす（本物の .env を読まず、通信もしない）。
+    p_result = subprocess.run(
+        [sys.executable, "-m", "assethub", "data"],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+    assert p_result.returncode == 2
+    assert "使い方: python -m assethub data list" in p_result.stderr
+
+
+def test_002_AC_01_01_command_reads_env_and_config_under_the_root(
+    monkeypatch, tmp_path, fakeOpener, capsys
+):
+    (tmp_path / ".env").write_text(
+        f"ASSETHUB_JQUANTS_API_KEY='{FAKE_KEY}'\n", encoding="utf-8"
+    )
+    (tmp_path / "config").mkdir()
+    shutil.copy(ROOT / "config" / "data.toml", tmp_path / "config" / "data.toml")
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "buildOpener", lambda: fakeOpener)
+    fakeOpener.reply(200, buildPage([buildCompany("13010")]))
+
+    p_code = cli.main(["list"])
+
+    assert p_code == 0
+    assert list(loadCompanies(tmp_path / "data")) == ["1301"]
+    assert fakeOpener.requests[0].get_header("X-api-key") == FAKE_KEY
+    assert fakeOpener.timeouts == [30]
+    assert "成功1件、失敗0件" in capsys.readouterr().out
 
 
 def test_002_SPEC_26_save_error_is_reported_as_save_failure(

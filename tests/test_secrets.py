@@ -11,6 +11,13 @@ from conftest import ExternalConnectionBlocked
 
 from assethub import clock, config, masking
 
+# isort: off
+from test_cli_fetch import FAKE_KEY, buildDeps
+from assethub import __main__ as entry
+from assethub.data import cli
+
+# isort: on
+
 ROOT = Path(__file__).resolve().parents[1]
 EDINET_NAME = "ASSETHUB_EDINET_API_KEY"
 JQUANTS_NAME = "ASSETHUB_JQUANTS_API_KEY"
@@ -102,9 +109,9 @@ def test_002_SPEC_27_settings_do_not_show_keys(tmp_path):
 
     p_settings = loadWith(tmp_path, p_envText)
 
-    for p_text in (repr(p_settings), str(p_settings)):
-        assert FAKE_EDINET_KEY not in p_text
-        assert "fake-jquants-key-0002" not in p_text
+    for text in (repr(p_settings), str(p_settings)):
+        assert FAKE_EDINET_KEY not in text
+        assert "fake-jquants-key-0002" not in text
 
 
 def test_002_SPEC_25_settings_come_from_config_file(tmp_path):
@@ -189,6 +196,41 @@ def test_002_SPEC_27_tests_cannot_connect_outside():
         socket.getaddrinfo("example.com", 443)
     with socket.socket() as p_socket, pytest.raises(ExternalConnectionBlocked):
         p_socket.connect(("192.0.2.1", 443))
+
+
+def test_002_SPEC_27_unexpected_error_is_one_line_without_key(
+    fakeClock, fakeOpener, dataDir, capsys
+):
+    p_deps = buildDeps(fakeClock, fakeOpener, dataDir)
+    p_encoded = quote(FAKE_KEY, safe="")
+    fakeOpener.fail(RuntimeError(f"壊れた {FAKE_KEY}\nkey={p_encoded}"))
+
+    p_code = cli.main(["list"], p_deps)
+
+    assert p_code == 1
+    p_captured = capsys.readouterr()
+    assert p_captured.out == ""
+    p_message = "予想外のエラー: RuntimeError: 壊れた *** key=***"
+    assert p_captured.err.splitlines() == [p_message]
+    [p_logPath] = (dataDir / "logs").iterdir()
+    p_log = p_logPath.read_text(encoding="utf-8")
+    assert f"エラー\tdata list\t{p_message}" in p_log
+    assert FAKE_KEY not in p_log
+    assert p_encoded not in p_log
+
+
+def test_002_SPEC_27_error_before_keys_are_known_shows_only_its_type(
+    monkeypatch, capsys
+):
+    def failToBuild():
+        raise ValueError(f"読めません {FAKE_KEY}\n2行目")
+
+    monkeypatch.setattr(cli, "buildDeps", failToBuild)
+
+    p_code = entry.main(["data", "list"])
+
+    assert p_code == 1
+    assert capsys.readouterr().err.splitlines() == ["予想外のエラー: ValueError"]
 
 
 def test_002_SPEC_25_fake_clock_advances_without_waiting(fakeClock):
