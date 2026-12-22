@@ -1,0 +1,273 @@
+# 45項目と、EDINET タクソノミの要素名の対応（002-SPEC-07・12）。
+#
+# 要素名は、金融庁の2026年版 EDINET タクソノミの一覧で確かめたものだけを書く。
+#   jppfs_cor: 勘定科目リスト（ESE140115）の「一般商工業」のシート。
+#   jpigp_cor: 国際会計基準タクソノミ要素リスト（ESE140184）の「様式ツリー」「詳細ツリー」。
+#   jpcrp_cor: 様式ごとの要素一覧（ESE140114）の「9」（第三号様式 有価証券報告書）。
+# 過去の版のタクソノミの要素名は、確かめていない。
+#
+# concepts は1行で表すときの要素名（優先順）、single は単体の書類だけで足す候補、
+# parts は足す行ごとの要素名、company は会社単位の記載。
+# 株式と社債の明細で決める2項目と、自己株式数は、ここに書かない。
+
+[items.cash_and_deposits]
+concepts."日本基準" = ["jppfs_cor:CashAndDeposits"]
+concepts."IFRS" = ["jpigp_cor:CashAndCashEquivalentsIFRS"]
+
+[items.securities]
+concepts."日本基準" = ["jppfs_cor:ShortTermInvestmentSecurities"]
+concepts."IFRS" = [
+    "jpigp_cor:MarketableSecuritiesCAIFRS",
+    "jpigp_cor:MarketableSecuritiesAssetsIFRS",
+]
+
+[items.short_term_borrowings]
+concepts."日本基準" = ["jppfs_cor:ShortTermLoansPayable"]
+
+[items.commercial_papers]
+concepts."日本基準" = ["jppfs_cor:CommercialPapersLiabilities"]
+
+[items.current_portion_of_long_term_borrowings]
+concepts."日本基準" = ["jppfs_cor:CurrentPortionOfLongTermLoansPayable"]
+concepts."IFRS" = ["jpigp_cor:CurrentPortionOfLongTermBorrowingsCLIFRS"]
+
+[items.long_term_borrowings]
+concepts."日本基準" = ["jppfs_cor:LongTermLoansPayable"]
+# 非流動負債の「借入金」。
+concepts."IFRS" = ["jpigp_cor:BorrowingsNCLIFRS"]
+
+[items.bonds]
+concepts."IFRS" = ["jpigp_cor:BondsPayableLiabilitiesIFRS"]
+parts."日本基準" = [
+    ["jppfs_cor:CurrentPortionOfBonds"],
+    ["jppfs_cor:CurrentPortionOfConvertibleBonds"],
+    ["jppfs_cor:CurrentPortionOfBondsWithSubscriptionRightsToShares"],
+    ["jppfs_cor:BondsPayable"],
+    ["jppfs_cor:ConvertibleBonds"],
+    ["jppfs_cor:ConvertibleBondTypeBondsWithSubscriptionRightsToShares"],
+    ["jppfs_cor:BondsWithSubscriptionRightsToSharesNCL"],
+]
+parts."IFRS" = [
+    ["jpigp_cor:BondsPayableCLIFRS"],
+    ["jpigp_cor:BondsPayableNCLIFRS"],
+]
+
+[items.lease_obligations]
+concepts."IFRS" = ["jpigp_cor:LeaseLiabilitiesLiabilitiesIFRS"]
+parts."日本基準" = [
+    ["jppfs_cor:LeaseObligationsCL"],
+    ["jppfs_cor:LeaseObligationsNCL"],
+]
+parts."IFRS" = [
+    ["jpigp_cor:LeaseLiabilitiesCLIFRS"],
+    ["jpigp_cor:LeaseLiabilitiesNCLIFRS"],
+]
+
+[items.trade_receivables]
+concepts."日本基準" = [
+    "jppfs_cor:NotesAndAccountsReceivableTradeAndContractAssets",
+    "jppfs_cor:NotesAndAccountsReceivableTrade",
+]
+concepts."IFRS" = [
+    "jpigp_cor:TradeReceivablesCAIFRS",
+    "jpigp_cor:TradeReceivables2CAIFRS",
+    "jpigp_cor:TradeReceivablesAssetsIFRS",
+    "jpigp_cor:TradeReceivables2AssetsIFRS",
+]
+parts."日本基準" = [
+    ["jppfs_cor:NotesReceivableTrade"],
+    ["jppfs_cor:AccountsReceivableTrade"],
+]
+
+[items.finished_goods]
+concepts."日本基準" = ["jppfs_cor:MerchandiseAndFinishedGoods"]
+concepts."IFRS" = ["jpigp_cor:MerchandiseAndFinishedGoodsCAIFRS"]
+parts."日本基準" = [["jppfs_cor:Merchandise"], ["jppfs_cor:FinishedGoods"]]
+parts."IFRS" = [["jpigp_cor:MerchandiseCAIFRS"], ["jpigp_cor:FinishedGoodsCAIFRS"]]
+
+[items.work_in_process]
+concepts."日本基準" = ["jppfs_cor:WorkInProcess"]
+concepts."IFRS" = ["jpigp_cor:WorkInProcessCAIFRS"]
+
+[items.raw_materials]
+# 「原材料及び貯蔵品」は、項目1つと表にない科目の行（002-SPEC-32）。
+concepts."日本基準" = [
+    "jppfs_cor:RawMaterials",
+    "jppfs_cor:RawMaterialsAndSupplies",
+]
+concepts."IFRS" = [
+    "jpigp_cor:RawMaterialsCAIFRS",
+    "jpigp_cor:RawMaterialsAndSuppliesCAIFRS",
+]
+
+[items.total_assets]
+concepts."日本基準" = ["jppfs_cor:Assets"]
+concepts."IFRS" = ["jpigp_cor:AssetsIFRS"]
+
+[items.current_assets]
+concepts."日本基準" = ["jppfs_cor:CurrentAssets"]
+concepts."IFRS" = ["jpigp_cor:CurrentAssetsIFRS"]
+
+[items.current_liabilities]
+concepts."日本基準" = ["jppfs_cor:CurrentLiabilities"]
+concepts."IFRS" = ["jpigp_cor:TotalCurrentLiabilitiesIFRS"]
+
+[items.property_plant_equipment]
+concepts."日本基準" = ["jppfs_cor:PropertyPlantAndEquipment"]
+concepts."IFRS" = ["jpigp_cor:PropertyPlantAndEquipmentIFRS"]
+
+[items.goodwill]
+concepts."日本基準" = ["jppfs_cor:Goodwill"]
+concepts."IFRS" = ["jpigp_cor:GoodwillIFRS"]
+
+[items.intangible_assets]
+concepts."日本基準" = ["jppfs_cor:IntangibleAssets"]
+concepts."IFRS" = ["jpigp_cor:IntangibleAssetsIFRS"]
+
+[items.total_liabilities]
+concepts."日本基準" = ["jppfs_cor:Liabilities"]
+concepts."IFRS" = ["jpigp_cor:LiabilitiesIFRS"]
+
+[items.net_assets]
+concepts."日本基準" = ["jppfs_cor:NetAssets"]
+concepts."IFRS" = ["jpigp_cor:EquityIFRS"]
+
+[items.equity]
+concepts."IFRS" = ["jpigp_cor:EquityAttributableToOwnersOfParentIFRS"]
+# 連結の「その他の包括利益累計額」も、この要素名。
+parts."日本基準" = [
+    ["jppfs_cor:ShareholdersEquity"],
+    ["jppfs_cor:ValuationAndTranslationAdjustments"],
+]
+
+[items.retained_earnings]
+concepts."日本基準" = ["jppfs_cor:RetainedEarnings"]
+concepts."IFRS" = ["jpigp_cor:RetainedEarningsIFRS"]
+
+[items.treasury_shares]
+concepts."日本基準" = ["jppfs_cor:TreasuryStock"]
+concepts."IFRS" = ["jpigp_cor:TreasurySharesIFRS"]
+
+[items.net_sales]
+concepts."日本基準" = ["jppfs_cor:NetSales", "jppfs_cor:OperatingRevenue1"]
+concepts."IFRS" = [
+    "jpigp_cor:RevenueIFRS",
+    "jpigp_cor:NetSalesIFRS",
+    "jpigp_cor:Revenue2IFRS",
+]
+
+[items.cost_of_sales]
+concepts."日本基準" = ["jppfs_cor:CostOfSales", "jppfs_cor:OperatingCost"]
+concepts."IFRS" = ["jpigp_cor:CostOfSalesIFRS"]
+
+[items.gross_profit]
+concepts."日本基準" = ["jppfs_cor:GrossProfit"]
+concepts."IFRS" = ["jpigp_cor:GrossProfitIFRS"]
+
+[items.sga_expenses]
+concepts."日本基準" = ["jppfs_cor:SellingGeneralAndAdministrativeExpenses"]
+concepts."IFRS" = ["jpigp_cor:SellingGeneralAndAdministrativeExpensesIFRS"]
+
+[items.rd_expenses]
+# 販売費及び一般管理費の中の研究開発費（ResearchAndDevelopmentExpensesSGA）は、
+# 一部だけなので使わない。
+concepts."日本基準" = [
+    "jpcrp_cor:ResearchAndDevelopmentExpensesIncludedInGeneralAndAdministrativeExpensesAndManufacturingCostForCurrentPeriod",
+    "jpcrp_cor:ResearchAndDevelopmentExpensesResearchAndDevelopmentActivities",
+]
+concepts."IFRS" = [
+    "jpigp_cor:ResearchAndDevelopmentExpenditureRecognizedAsExpenseDuringPeriodIFRS",
+    "jpcrp_cor:ResearchAndDevelopmentExpensesResearchAndDevelopmentActivities",
+]
+
+[items.operating_income]
+concepts."日本基準" = ["jppfs_cor:OperatingIncome"]
+concepts."IFRS" = ["jpigp_cor:OperatingProfitLossIFRS"]
+
+[items.interest_expense]
+concepts."日本基準" = ["jppfs_cor:InterestExpensesNOE"]
+concepts."IFRS" = ["jpigp_cor:InterestExpensesIFRS"]
+
+[items.extraordinary_income]
+concepts."日本基準" = ["jppfs_cor:ExtraordinaryIncome"]
+
+[items.extraordinary_loss]
+concepts."日本基準" = ["jppfs_cor:ExtraordinaryLoss"]
+
+[items.income_before_tax]
+concepts."日本基準" = ["jppfs_cor:IncomeBeforeIncomeTaxes"]
+concepts."IFRS" = ["jpigp_cor:ProfitLossBeforeTaxIFRS"]
+
+[items.net_income]
+# 連結は親会社の持ち主の分だけを使う。
+concepts."日本基準" = ["jppfs_cor:ProfitLossAttributableToOwnersOfParent"]
+concepts."IFRS" = ["jpigp_cor:ProfitLossAttributableToOwnersOfParentIFRS"]
+single."日本基準" = ["jppfs_cor:ProfitLoss"]
+single."IFRS" = ["jpigp_cor:ProfitLossIFRS"]
+
+[items.eps]
+# 潜在株式を調整していない値だけ。
+concepts."日本基準" = ["jpcrp_cor:BasicEarningsLossPerShareSummaryOfBusinessResults"]
+concepts."IFRS" = [
+    "jpigp_cor:BasicEarningsLossPerShareIFRS",
+    "jpigp_cor:BasicAndDilutedEarningsLossPerShareIFRS",
+    "jpcrp_cor:BasicEarningsLossPerShareIFRSSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:BasicEarningsLossPerShareUSGAAPSummaryOfBusinessResults",
+]
+
+[items.operating_cf]
+concepts."日本基準" = ["jppfs_cor:NetCashProvidedByUsedInOperatingActivities"]
+concepts."IFRS" = ["jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS"]
+
+[items.investing_cf]
+concepts."日本基準" = ["jppfs_cor:NetCashProvidedByUsedInInvestmentActivities"]
+concepts."IFRS" = ["jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS"]
+
+[items.depreciation]
+concepts."日本基準" = [
+    "jppfs_cor:DepreciationAndAmortizationOpeCF",
+    "jppfs_cor:DepreciationAndOtherAmortizationOpeCF",
+]
+concepts."IFRS" = [
+    "jpigp_cor:DepreciationAndAmortizationOpeCFIFRS",
+    "jpigp_cor:DepreciationAndAmortizationOfIntangibleAssetsOpeCFIFRS",
+    "jpigp_cor:DepreciationExpenseOpeCFIFRS",
+]
+
+[items.capex]
+concepts."日本基準" = [
+    "jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF",
+    "jppfs_cor:PurchaseOfPropertyPlantAndEquipmentAndIntangibleAssetsInvCF",
+]
+concepts."IFRS" = [
+    "jpigp_cor:PurchaseOfPropertyPlantAndEquipmentInvCFIFRS",
+    "jpigp_cor:PurchaseOfPropertyPlantAndEquipmentAndIntangibleAssetsInvCFIFRS",
+]
+
+[items.dividends_paid]
+concepts."日本基準" = ["jppfs_cor:CashDividendsPaidFinCF"]
+concepts."IFRS" = [
+    "jpigp_cor:DividendsPaidFinCFIFRS",
+    "jpigp_cor:DividendsPaidToOwnersOfParentFinCFIFRS",
+]
+
+[items.share_buybacks]
+concepts."日本基準" = ["jppfs_cor:PurchaseOfTreasuryStockFinCF"]
+concepts."IFRS" = ["jpigp_cor:PaymentsForPurchaseOfTreasurySharesFinCFIFRS"]
+
+[items.shares_issued]
+company = true
+concepts."日本基準" = [
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
+    "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+]
+concepts."IFRS" = [
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
+    "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+]
+concepts."米国基準" = [
+    "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
+    "jpcrp_cor:TotalNumberOfIssuedSharesSummaryOfBusinessResults",
+]
