@@ -1,14 +1,17 @@
-"""保存の土台と保存の単位（002-SPEC-26）、企業の一覧と株価の保存と読み出し。"""
+"""保存の土台と保存の単位（002-SPEC-26）、企業の一覧、株価、財務の保存と読み出し。"""
 
 import sqlite3
 from contextlib import closing
-from datetime import date
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from assethub import db
-from assethub.data import store
+from assethub.clock import JST
+from assethub.data import derive, documents, extract, store
+from assethub.integrations import edinet
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
 # plan §3 の表。表の名前: (主キーの列, 主キーでない列)
@@ -477,3 +480,390 @@ def test_002_SPEC_26_failed_history_keeps_all_previous_prices(dataDir, fakeClock
             store.save_prices(p_conn, "8035", p_rows, fakeClock.now())
 
         assert store.load_prices(p_conn, "8035") == p_before
+
+
+# 架空の書類。S100AAAA は有価証券報告書、S100BBBB はその訂正、S100CCCC は別の年度。
+REPORT = edinet.DocumentRow(
+    "S100AAAA",
+    "E00001",
+    "80350",
+    "120",
+    None,
+    date(2025, 4, 1),
+    date(2026, 3, 31),
+    datetime(2026, 6, 20, 9, 0, tzinfo=JST),
+    True,
+)
+CORRECTION = replace(
+    REPORT,
+    doc_id="S100BBBB",
+    doc_type="130",
+    parent_doc_id="S100AAAA",
+    submitted_at=datetime(2026, 8, 1, 15, 30, tzinfo=JST),
+)
+OLDER_REPORT = replace(
+    REPORT,
+    doc_id="S100CCCC",
+    period_start=date(2024, 4, 1),
+    period_end=date(2025, 3, 31),
+    submitted_at=datetime(2025, 6, 20, 9, 0, tzinfo=JST),
+)
+
+
+def addDocuments(x_conn):
+    documents.saveDay(
+        x_conn,
+        date(2026, 8, 1),
+        [REPORT, CORRECTION, OLDER_REPORT],
+        datetime(2026, 8, 3, 10, 0, tzinfo=JST),
+    )
+
+
+def readFetchedAt(x_conn):
+    return dict(
+        x_conn.execute("SELECT doc_id, fetched_at FROM edinet_document").fetchall()
+    )
+
+
+def buildPlan(x_base=REPORT):
+    return documents.YearPlan(
+        x_base.period_end, documents.CURRENT_VALUE, x_base, [], False
+    )
+
+
+def buildLine(x_document, x_fetchedAt, x_section, x_concept, x_value, **x_overrides):
+    """書類を知る呼び出し側が、取得元などを入れた後の行。"""
+    p_fields = {
+        "section": x_section,
+        "concept": x_concept,
+        "is_total": False,
+        "row_name": x_concept,
+        "value": x_value,
+        "written": None,
+        "sign": 1,
+        "unit": 1_000_000,
+        "doc_id": x_document.doc_id,
+        "source": "EDINET",
+        "fetched_at": x_fetchedAt,
+        "submitted_at": x_document.submitted_at,
+    }
+    p_fields.update(x_overrides)
+    return extract.Row(**p_fields)
+
+
+def buildYear(x_fetchedAt, x_report=REPORT, x_correction=CORRECTION):
+    """訂正を重ねた後の1年度の行と項目。取得日時は書類ごとに違う。"""
+    p_earlier = x_fetchedAt - timedelta(days=1)
+    p_rows = [
+        buildLine(x_report, p_earlier, "c:Total", "c:Total", 1000, is_total=True),
+        buildLine(x_report, p_earlier, "c:Total", "c:Part", 1000),
+        buildLine(x_correction, x_fetchedAt, "-", "c:Sales", 500),
+        buildLine(x_report, p_earlier, "-", "c:Eps", Decimal("123.45"), unit=1),
+        buildLine(x_report, p_earlier, "-", "c:Dash", None, written=extract.DASH),
+        buildLine(
+            x_report,
+            p_earlier,
+            "-",
+            "c:Merged",
+            30,
+            sign=-1,
+            merged_items=("bonds", "long_term_borrowings"),
+        ),
+        buildLine(x_report, p_earlier, extract.SHARE_SECTION, "1", None, unit=1),
+    ]
+    p_items = {
+        "net_sales": derive.ItemResult(
+            500,
+            derive.HAS_VALUE,
+            unit=1_000_000,
+            row_name="売上高",
+            doc_id=x_correction.doc_id,
+        ),
+        "eps": derive.ItemResult(
+            Decimal("123.45"),
+            derive.HAS_VALUE,
+            unit=Decimal("0.01"),
+            row_name="1株当たり当期純利益",
+            doc_id=x_report.doc_id,
+        ),
+        "short_term_borrowings": derive.ItemResult(
+            0,
+            derive.HAS_VALUE,
+            unit=1_000_000,
+            basis=[
+                derive.Basis(derive.ZERO_BY_TOTAL, "c:Total", "c:Total"),
+                derive.Basis(derive.ZERO_BY_TOTAL, "c:Total", "c:Part"),
+            ],
+            doc_id=x_report.doc_id,
+        ),
+        "trade_receivables": derive.ItemResult(
+            1000,
+            derive.HAS_VALUE,
+            unit=1_000_000,
+            basis=[
+                derive.Basis(derive.ADDED_LINE, "c:Total", "c:Part"),
+                derive.Basis(derive.ZERO_BY_TOTAL, "c:Total", "c:Total"),
+                derive.Basis(derive.ZERO_BY_TOTAL, "c:Total", "c:Part"),
+            ],
+            doc_id=x_report.doc_id,
+        ),
+        "operating_income": derive.ItemResult(
+            None,
+            derive.NEEDS_REVIEW,
+            "数値として読めない：1,000",
+            unit=1_000_000,
+            row_name="営業利益",
+            doc_id=x_report.doc_id,
+        ),
+        "gross_profit": derive.notWritten(),
+        "has_preferred_shares": derive.ItemResult(
+            "なし", derive.HAS_VALUE, doc_id=x_report.doc_id
+        ),
+    }
+    p_year = extract.YearRows(
+        x_report.period_start, x_report.period_end, "日本基準", True, p_rows
+    )
+    return p_year, p_items
+
+
+def saveFirstYear(x_conn, x_now):
+    """前の年度（2025年3月期）の保存。"""
+    p_year, p_items = buildYear(x_now, OLDER_REPORT, OLDER_REPORT)
+    store.save_year(
+        x_conn,
+        "8035",
+        buildPlan(OLDER_REPORT),
+        p_year,
+        p_items,
+        x_now,
+        [OLDER_REPORT.doc_id],
+    )
+
+
+FINANCIAL_TABLES = ("fin_year", "fin_value", "fin_row", "fin_basis", "change_log")
+
+
+def dumpFinancials(x_conn):
+    """財務の表と書類の中身のすべて。"""
+    return {
+        table: x_conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+        for table in (*FINANCIAL_TABLES, "edinet_document")
+    }
+
+
+def test_002_AC_05_01_every_saved_number_has_source_time_and_document(
+    dataDir, fakeClock
+):
+    p_now = fakeClock.now()
+    p_year, p_items = buildYear(p_now)
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        store.save_year(p_conn, "8035", buildPlan(), p_year, p_items, p_now)
+
+        p_yearRows = p_conn.execute(
+            "SELECT doc_id, submitted_at, source, fetched_at FROM fin_year"
+        ).fetchall()
+        p_values = p_conn.execute(
+            "SELECT item, source, fetched_at, doc_id FROM fin_value"
+            " WHERE value IS NOT NULL"
+        ).fetchall()
+        p_lines = p_conn.execute(
+            "SELECT source, fetched_at, doc_id FROM fin_row"
+        ).fetchall()
+
+    p_nowText = "2026-12-22T10:00:00+09:00"
+    p_earlierText = "2026-12-21T10:00:00+09:00"
+    assert p_yearRows == [
+        ("S100AAAA", "2026-06-20T09:00:00+09:00", "EDINET", p_nowText)
+    ]
+    p_report = ("EDINET", p_earlierText, "S100AAAA")
+    assert {item: tuple(rest) for item, *rest in p_values} == {
+        "net_sales": ("EDINET", p_nowText, "S100BBBB"),
+        "eps": p_report,
+        "short_term_borrowings": p_report,
+        "trade_receivables": p_report,
+        "has_preferred_shares": p_report,
+    }
+    assert len(p_lines) == len(p_year.rows)
+    assert all(all(line) for line in p_lines)
+
+
+def test_002_AC_08_01_eps_and_price_are_read_back_without_float(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        store.save_year(p_conn, "8035", buildPlan(), p_year, p_items, fakeClock.now())
+        store.save_prices(p_conn, "8035", [buildPrice(DAY1)], fakeClock.now())
+
+    with openDb(dataDir) as p_conn:
+        [p_saved] = store.load_years(p_conn, "8035")
+        [p_price] = store.load_prices(p_conn, "8035")
+
+    p_eps = p_saved.items["eps"]
+    assert (p_eps.value, type(p_eps.value)) == (Decimal("123.45"), Decimal)
+    assert (p_eps.unit, type(p_eps.unit)) == (Decimal("0.01"), Decimal)
+    assert (p_price.close, type(p_price.close)) == (Decimal("1234.5"), Decimal)
+    p_sales = p_saved.items["net_sales"]
+    assert (type(p_sales.value), type(p_sales.unit)) == (int, int)
+    assert type(p_saved.items["short_term_borrowings"].value) is int
+    p_numbers = [row.value for row in p_saved.rows.rows if row.value is not None]
+    assert [type(value) for value in p_numbers] == [int, int, int, Decimal, int]
+
+
+def test_002_SPEC_09_float_in_financial_value_is_rejected(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    p_items["eps"] = replace(p_items["eps"], value=123.45)
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        p_before = dumpFinancials(p_conn)
+
+        with pytest.raises(TypeError):
+            store.save_year(
+                p_conn, "8035", buildPlan(), p_year, p_items, fakeClock.now()
+            )
+
+        assert dumpFinancials(p_conn) == p_before
+
+
+def test_002_AC_17_01_saved_years_are_read_back_newest_first(dataDir, fakeClock):
+    p_now = fakeClock.now()
+    p_year, p_items = buildYear(p_now)
+    with openDb(dataDir) as p_conn:
+        assert store.load_years(p_conn, "8035") == []
+        addDocuments(p_conn)
+        saveFirstYear(p_conn, p_now)
+        store.save_year(p_conn, "8035", buildPlan(), p_year, p_items, p_now)
+
+    with openDb(dataDir) as p_conn:
+        p_newer, p_older = store.load_years(p_conn, "8035")
+        assert store.load_years(p_conn, "9433") == []
+
+    assert p_newer == store.FinYear(
+        rows=p_year,
+        items=p_items,
+        value_kind=documents.CURRENT_VALUE,
+        doc_id="S100AAAA",
+        submitted_at=REPORT.submitted_at,
+        source="EDINET",
+        fetched_at=p_now,
+    )
+    assert p_older.rows == buildYear(p_now, OLDER_REPORT, OLDER_REPORT)[0]
+    assert p_older.doc_id == "S100CCCC"
+
+
+def test_002_SPEC_08_fetched_time_is_set_only_on_the_given_documents(
+    dataDir, fakeClock
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveFirstYear(p_conn, fakeClock.now())
+        fakeClock.advance(86400)
+
+        store.save_year(
+            p_conn,
+            "8035",
+            buildPlan(),
+            p_year,
+            p_items,
+            fakeClock.now(),
+            x_fetchedDocIds=["S100BBBB"],
+        )
+
+        assert readFetchedAt(p_conn) == {
+            "S100AAAA": None,
+            "S100BBBB": "2026-12-23T10:00:00+09:00",
+            "S100CCCC": "2026-12-22T10:00:00+09:00",
+        }
+
+
+@pytest.mark.parametrize("x_docId", [None, ""])
+def test_002_AC_05_02_value_without_document_id_is_not_saved(
+    dataDir, fakeClock, x_docId
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    p_items["net_sales"] = replace(p_items["net_sales"], doc_id=x_docId)
+    p_items["has_preferred_shares"] = replace(
+        p_items["has_preferred_shares"], doc_id=x_docId
+    )
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        p_before = dumpFinancials(p_conn)
+
+        with pytest.raises(store.MissingDocumentId) as p_info:
+            store.save_year(
+                p_conn,
+                "8035",
+                buildPlan(),
+                p_year,
+                p_items,
+                fakeClock.now(),
+                ["S100AAAA"],
+            )
+
+        assert dumpFinancials(p_conn) == p_before
+
+    assert p_info.value.code == "8035"
+    assert p_info.value.names == ("net_sales", "has_preferred_shares")
+    p_reason = str(p_info.value)
+    assert all(
+        word in p_reason
+        for word in ("8035", "net_sales", "has_preferred_shares", "書類 ID がない")
+    )
+
+
+def test_002_AC_05_02_line_without_document_id_is_not_saved(dataDir, fakeClock):
+    p_year, p_items = buildYear(fakeClock.now())
+    p_year.rows[2] = replace(p_year.rows[2], doc_id=None)
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        p_before = dumpFinancials(p_conn)
+
+        with pytest.raises(store.MissingDocumentId) as p_info:
+            store.save_year(
+                p_conn, "8035", buildPlan(), p_year, p_items, fakeClock.now()
+            )
+
+        assert dumpFinancials(p_conn) == p_before
+
+    assert p_info.value.names == ("行:c:Sales",)
+
+
+@pytest.mark.parametrize(
+    "x_failure",
+    [
+        "INSERT ON fin_value",
+        "INSERT ON fin_row",
+        "INSERT ON fin_basis",
+        "UPDATE ON edinet_document",
+    ],
+)
+def test_002_AC_17_02_failed_year_leaves_previous_data_and_unfetched_documents(
+    dataDir, fakeClock, x_failure
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveFirstYear(p_conn, fakeClock.now())
+        p_before = dumpFinancials(p_conn)
+        p_conn.execute(
+            f"CREATE TEMP TRIGGER failSave BEFORE {x_failure}"
+            " BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+        )
+
+        with pytest.raises(sqlite3.IntegrityError, match="save failed"):
+            store.save_year(
+                p_conn,
+                "8035",
+                buildPlan(),
+                p_year,
+                p_items,
+                fakeClock.now(),
+                ["S100AAAA", "S100BBBB"],
+            )
+
+    with openDb(dataDir) as p_conn:
+        assert dumpFinancials(p_conn) == p_before
+        [p_saved] = store.load_years(p_conn, "8035")
+        assert p_saved.rows.period_end == date(2025, 3, 31)
+        assert readFetchedAt(p_conn)["S100AAAA"] is None
