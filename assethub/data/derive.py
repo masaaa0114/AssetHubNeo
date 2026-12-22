@@ -80,6 +80,52 @@ def notWritten() -> ItemResult:
     return ItemResult(None, MISSING, NOT_WRITTEN)
 
 
+def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
+    """訂正の書類の行を重ねる。引数は変えない。
+
+    後に提出された書類の行だけが置き換えるので、重ねる順が違っても同じになる。
+    """
+    # 値は要素名ごと、行の置き場所（区分）は区分と要素名ごとに、新しいものを残す。
+    p_values = {}
+    p_places = {}
+    for row in x_rows.rows + x_correction.rows:
+        if row.section in (SHARE_SECTION, BOND_SECTION):
+            continue
+        for p_newest, p_key in (
+            (p_values, row.concept),
+            (p_places, (row.section, row.concept)),
+        ):
+            if p_key not in p_newest or filingOrder(row) > filingOrder(p_newest[p_key]):
+                p_newest[p_key] = row
+    p_merged = [
+        # 計算リンクのない訂正でも、区分の中の行の値を置き換える。
+        replace(
+            p_values[row.concept],
+            section=row.section,
+            is_total=row.is_total,
+            sign=row.sign,
+        )
+        for row in p_places.values()
+    ]
+    # 明細は丸ごと置き換える。明細のない書類は、前の明細を変えない。
+    for section in (SHARE_SECTION, BOND_SECTION):
+        p_schedules = [
+            [row for row in year.rows if row.section == section]
+            for year in (x_rows, x_correction)
+        ]
+        p_merged += max(
+            filter(None, p_schedules),
+            key=lambda x_schedule: filingOrder(x_schedule[0]),
+            default=[],
+        )
+    return replace(x_rows, rows=p_merged)
+
+
+def filingOrder(x_row: Row) -> tuple:
+    """行の書類の提出の順。提出日時が同じなら書類 ID の順。"""
+    return (x_row.submitted_at is not None, x_row.submitted_at, x_row.doc_id)
+
+
 def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     """45項目の名前ごとの結果。並びは ITEMS の順。"""
     # 「－」の行は、記載がないものと同じ。
