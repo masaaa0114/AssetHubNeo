@@ -307,6 +307,8 @@ def test_002_SPEC_31_unwritable_result_file_is_shown_and_data_remains(
         ["other", "list"],
         ["data", "unknown"],
         ["data", "list", "1301"],
+        # --refetch は fetch だけの指定（002-AC-18-01、002-SPEC-31）。
+        ["data", "list", "--refetch"],
         ["data", "fetch"],
         ["data", "fetch", "--refetch"],
         ["data", "fetch", "--unknown", "1301"],
