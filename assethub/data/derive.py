@@ -289,7 +289,7 @@ def confirmSections(
             p_failure = NOT_WRITTEN
             continue
         p_parts = [row for row in p_lines if not row.is_total]
-        if not matchesTotal(p_totalRow, p_parts) or mayHoldDebt(
+        if not matchesTotal(p_totalRow, p_parts) or mayHoldBalance(
             x_item, p_parts, x_itemMap
         ):
             return p_used, UNCONFIRMED_TOTAL
@@ -310,22 +310,22 @@ def matchesTotal(x_total: Row, x_parts: list[Row]) -> bool:
     return abs(p_difference) <= max(row.unit for row in p_rows) * len(x_parts)
 
 
-def mayHoldDebt(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
+def mayHoldBalance(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
     """区分の内訳に、項目の残高を含むかもしれない行があるか。"""
     # コマーシャル・ペーパーは、借入金や社債のまとめた行に含まれることもある。
     if x_item == "commercial_papers":
         return any(
             set(row.merged_items) & set(_BORROWING_ITEMS) for row in x_rows
-        ) or hasUnknownDebtLine(x_rows, _BORROWING_WORDS, x_itemMap)
+        ) or hasUnknownLine(x_rows, _BORROWING_WORDS, x_itemMap)
     if x_item == "securities":
         p_rows = [
             row for row in x_rows if not hasName(_OTHER_SECURITIES_NAMES, row.row_name)
         ]
-        return hasUnknownDebtLine(p_rows, _SECURITIES_WORDS, x_itemMap)
-    return x_item in _DEBT_ITEMS and hasUnknownDebtLine(x_rows, _DEBT_WORDS, x_itemMap)
+        return hasUnknownLine(p_rows, _SECURITIES_WORDS, x_itemMap)
+    return x_item in _DEBT_ITEMS and hasUnknownLine(x_rows, _DEBT_WORDS, x_itemMap)
 
 
-def hasUnknownDebtLine(
+def hasUnknownLine(
     x_rows: list[Row], x_words: tuple[str, ...], x_itemMap: ItemMap
 ) -> bool:
     """名前に x_words のどれかがある、対応表にない行があるか。"""
