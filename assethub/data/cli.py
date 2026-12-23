@@ -24,7 +24,8 @@ USAGE = (
 def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
     """`data` より後ろの語を受け取り、終了コードを返す。"""
     p_command, p_codes = x_argv[:1], x_argv[1:]
-    p_isRefetch = p_codes[:1] == ["--refetch"]
+    # list では --refetch を取り除かないので、下で書き方の誤りになる。
+    p_isRefetch = p_command == ["fetch"] and p_codes[:1] == ["--refetch"]
     if p_isRefetch:
         p_codes = p_codes[1:]
     p_isList = p_command == ["list"] and not p_codes
