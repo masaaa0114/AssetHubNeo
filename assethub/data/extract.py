@@ -5,7 +5,7 @@
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -25,6 +25,14 @@ _SHARE_COUNTS = (
     "jpcrp_cor:NumberOfIssuedSharesAsOfFiscalYearEndIssuedSharesTotalNumberOfSharesEtc",
     "jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
 )
+# 自己株式等の表。行ごとの値には、行の番号の軸が付く。
+_ROW_AXIS = "jpcrp_cor:SequentialNumbersAxis"
+_HOLDER_NAME = "jpcrp_cor:NameOfShareholderTreasurySharesEtc"
+_HOLDER_TOTAL = "jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"
+# 表紙の提出会社名。
+_FILER_NAME = "jpcrp_cor:CompanyNameCoverPage"
+# 所有者の名前の後ろに付く注記（"(注)1,2"、"※1" など）。全角は半角にしてから除く。
+_HOLDER_NOTE = re.compile(r"(?:(?:\((?:注|※|\*)[^()]*\)|注(?=\d)|[※*])[\d,、.]*)+$")
 # 株式の明細（発行済株式の表）の、種類ごとの値。
 _SHARE_SCHEDULE = (_SHARE_CLASS, *_SHARE_COUNTS)
 # 社債明細表。キーは連結かどうか。
@@ -235,7 +243,65 @@ def selectFacts(
                 and p_context.members in ((), _SINGLE)
             ):
                 p_facts.setdefault(fact.concept, fact)
+    # 自己株式数は表の「計」でなく、提出会社自身の行を使う（「計」は他社の分も含む）。
+    p_facts.pop(_HOLDER_TOTAL, None)
+    p_ownShares = selectOwnShares(x_filing, x_period)
+    if p_ownShares is not None:
+        p_facts[_HOLDER_TOTAL] = p_ownShares
     return p_facts
+
+
+def selectOwnShares(x_filing: Filing, x_period: Period) -> Fact | None:
+    """自己株式等の表の、提出会社自身の行の合計。行を見分けられなければ None。"""
+    p_filerNames = {
+        normalizeHolder(fact.value)
+        for fact in x_filing.facts
+        if fact.concept == _FILER_NAME
+    }
+    p_names = {}
+    p_totals = {}
+    for fact in x_filing.facts:
+        p_context = fact.context
+        if (
+            p_context.start is not None
+            or p_context.end != x_period.end
+            or [axis for axis, _ in p_context.members] != [_ROW_AXIS]
+        ):
+            continue
+        if fact.concept == _HOLDER_NAME:
+            p_names[p_context] = normalizeHolder(fact.value)
+        elif fact.concept == _HOLDER_TOTAL:
+            p_totals[p_context] = fact
+    # 株数があるのに名前のない行は、提出会社の分かもしれない。
+    if any(
+        fact.value != "" and not p_names.get(context)
+        for context, fact in p_totals.items()
+    ):
+        return None
+    p_own = [
+        fact
+        for context, fact in p_totals.items()
+        if p_names.get(context) in p_filerNames
+    ]
+    if not p_own:
+        return None
+    p_unreadable = next((fact for fact in p_own if isinstance(fact.value, str)), None)
+    if p_unreadable is not None:
+        return p_unreadable
+    return replace(
+        p_own[0],
+        value=sum(fact.value for fact in p_own),
+        unit=max(fact.unit for fact in p_own),
+    )
+
+
+def normalizeHolder(x_name: str) -> str:
+    """会社名を比べる形。空白、全角と半角、㈱、注記の違いをなくす。
+
+    「株式会社」の位置が違えば別の会社なので、位置は変えない。
+    """
+    p_name = normalizeName(x_name).replace("(株)", "株式会社")
+    return _HOLDER_NOTE.sub("", p_name)
 
 
 def balanceName(x_filing: Filing, x_fact: Fact) -> str | None:

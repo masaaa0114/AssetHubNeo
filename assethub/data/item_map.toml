@@ -327,7 +327,7 @@ concepts."IFRS" = [
 concepts."日本基準" = ["jppfs_cor:PurchaseOfTreasuryStockFinCF"]
 concepts."IFRS" = ["jpigp_cor:PaymentsForPurchaseOfTreasurySharesFinCFIFRS"]
 
-# 自己株式等の表の所有株式数の合計。軸のない値が会社全体の値。
+# 自己株式等の表の、提出会社自身の行の所有株式数の合計。行は extract が選ぶ。
 [items.treasury_share_count]
 company = true
 concepts."日本基準" = ["jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"]
