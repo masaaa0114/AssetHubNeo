@@ -40,6 +40,8 @@ class CompanyResult:
     years: Sequence[store.FinYear] = ()
     # 書類の注意。成否には影響しない。
     notices: Sequence[documents.Notice] = ()
+    # 保存されている内容を読み出せなかった。年度と株価は「保存なし」にしない。
+    isUnreadable: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,11 +153,13 @@ def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
 def companyRow(x_company: CompanyResult) -> tuple[str | None, ...]:
     p_years = " ".join(year.rows.period_end.isoformat() for year in x_company.years)
     p_latest = max((price.trade_date for price in x_company.prices), default=None)
+    p_savedYears = p_years or NOT_SAVED
+    p_latestDate = NOT_SAVED if p_latest is None else p_latest.isoformat()
     return (
         x_company.code,
         "成功" if x_company.succeeded else "失敗",
-        p_years or NOT_SAVED,
-        NOT_SAVED if p_latest is None else p_latest.isoformat(),
+        None if x_company.isUnreadable else p_savedYears,
+        None if x_company.isUnreadable else p_latestDate,
         " / ".join(noticeText(notice) for notice in x_company.notices) or None,
     )
 

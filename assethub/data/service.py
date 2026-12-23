@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from urllib.request import OpenerDirector
 
@@ -95,27 +96,51 @@ def run_fetch(
             elif code not in p_listed:
                 p_companyFailures.append(result.Failure(code, "一覧にない"))
             else:
-                p_companyFailures += updateEdinetSide(
-                    x_deps,
-                    p_edinetClient,
-                    p_rawFiles,
-                    p_dayLog,
-                    p_conn,
+                # 片方の想定外の例外で、もう片方を止めない（002-SPEC-04）。
+                p_edinetFailures, p_edinetError = runStage(
                     code,
-                    p_itemMap,
-                    p_scanFailure,
-                    p_startedAt,
-                    x_refetch,
+                    "EDINET",
+                    partial(
+                        updateEdinetSide,
+                        x_deps,
+                        p_edinetClient,
+                        p_rawFiles,
+                        p_dayLog,
+                        p_conn,
+                        code,
+                        p_itemMap,
+                        p_scanFailure,
+                        p_startedAt,
+                        x_refetch,
+                    ),
                 )
-                p_priceFailure = updatePrices(
-                    x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
+                p_priceFailure, p_priceError = runStage(
+                    code,
+                    "J-Quants",
+                    partial(
+                        updatePrices,
+                        x_deps,
+                        p_client,
+                        p_rawFiles,
+                        p_dayLog,
+                        p_conn,
+                        code,
+                    ),
                 )
-                if p_priceFailure is not None:
-                    p_companyFailures.append(p_priceFailure)
+                p_companyFailures += p_edinetFailures or []
+                p_found = (p_edinetError, p_priceFailure, p_priceError)
+                p_companyFailures += [
+                    failure for failure in p_found if failure is not None
+                ]
             for failure in p_companyFailures:
                 addFailure(p_failures, p_dayLog, failure)
             p_succeeded = not p_companyFailures
-            p_company = loadCompanyResult(p_conn, code, p_succeeded)
+            p_company, p_loadError = runStage(
+                code, "保存", partial(loadCompanyResult, p_conn, code, p_succeeded)
+            )
+            if p_loadError is not None:
+                addFailure(p_failures, p_dayLog, p_loadError)
+                p_company = result.CompanyResult(code, False, [], isUnreadable=True)
             for notice in p_company.notices:
                 p_dayLog.warning(code, result.noticeText(notice))
             p_companies.append(p_company)
@@ -128,6 +153,23 @@ def run_fetch(
         missingSettings=x_deps.settings.missing_keys(),
     )
     return finishRun(x_deps, p_run, p_dayLog)
+
+
+def runStage[T](
+    x_code: str, x_side: str, x_stage: Callable[[], T]
+) -> tuple[T | None, result.Failure | None]:
+    """1社の処理の1段階の (戻り値, 失敗)。
+
+    例外は、その企業の失敗にして、次に進めるようにする（002-SPEC-04）。中断
+    （KeyboardInterrupt など）は捕まえない。
+    """
+    try:
+        return x_stage(), None
+    except (OSError, sqlite3.Error) as p_err:
+        return None, saveFailure(x_code, p_err)
+    except Exception as p_err:  # noqa: BLE001 その企業だけの失敗（002-SPEC-04）
+        p_reason = unexpectedReason(p_err, [])
+        return None, result.Failure(x_code, p_reason, x_side)
 
 
 def loadCompanyResult(
@@ -537,7 +579,7 @@ def readDocument(
 
 
 def unexpectedReason(x_error: Exception, x_docIds: Sequence[str]) -> str:
-    """想定外の例外の理由。種類名、書類 ID、起きた場所（ファイル名と行番号）。
+    """想定外の例外の理由。種類名、書類 ID（分かるときだけ）、起きた場所。
 
     例外の文は、鍵や書類の中身が入りうるので出さない。
     """
@@ -554,8 +596,10 @@ def unexpectedReason(x_error: Exception, x_docIds: Sequence[str]) -> str:
     p_last = p_frames[-1]
     if (p_last.filename, p_last.lineno) != (p_own.filename, p_own.lineno):
         p_place += f"、発生元 {Path(p_last.filename).name}:{p_last.lineno}"
-    p_ids = "、".join(x_docIds)
-    return f"予想外のエラー: {type(x_error).__name__}（書類 ID {p_ids}、{p_place}）"
+    p_details = [p_place]
+    if x_docIds:
+        p_details.insert(0, f"書類 ID {'、'.join(x_docIds)}")
+    return f"予想外のエラー: {type(x_error).__name__}（{'、'.join(p_details)}）"
 
 
 def addOrigin(
