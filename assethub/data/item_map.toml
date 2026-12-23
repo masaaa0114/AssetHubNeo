@@ -9,7 +9,7 @@
 # concepts は1行で表すときの要素名（優先順）、single は単体の書類だけで足す候補、
 # parts は足す行ごとの要素名、company は会社単位の記載。
 # names は、要素名が対応にない行（会社独自の要素など）を、この項目とする行の名前。
-# 株式と社債の明細で決める2項目と、自己株式数は、ここに書かない。
+# 株式と社債の明細で決める2項目は、ここに書かない。
 #
 # IFRS と米国基準の「…SummaryOfBusinessResults」は、明細にタグのない年度に使う
 # 経営指標の表の値。明細の要素名より後に置く。
@@ -326,6 +326,13 @@ concepts."IFRS" = [
 [items.share_buybacks]
 concepts."日本基準" = ["jppfs_cor:PurchaseOfTreasuryStockFinCF"]
 concepts."IFRS" = ["jpigp_cor:PaymentsForPurchaseOfTreasurySharesFinCFIFRS"]
+
+# 自己株式等の表の所有株式数の合計。軸のない値が会社全体の値。
+[items.treasury_share_count]
+company = true
+concepts."日本基準" = ["jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"]
+concepts."IFRS" = ["jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"]
+concepts."米国基準" = ["jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"]
 
 [items.shares_issued]
 company = true
