@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from assethub.data import extract, items, xbrl
+from assethub.data import derive, extract, items, xbrl
 from tests import builders
 
 CONSOLIDATED_AXIS = "jppfs_cor:ConsolidatedOrNonConsolidatedAxis"
@@ -680,8 +680,15 @@ def test_002_AC_04_06_takes_single_values_and_records_that_they_are_single():
                 "Prior1YearInstant_NonConsolidatedMember",
             )
         ],
+        [
+            builders.buildFact(
+                "jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc",
+                "1500",
+                "Prior1YearInstant",
+            )
+        ],
     ],
-    ids=["nothing", "dash-only", "shares-only"],
+    ids=["nothing", "dash-only", "shares-only", "treasury-count-only"],
 )
 def test_returns_none_when_the_year_has_no_value(x_priorFacts):
     p_facts = [builders.buildFact("jppfs_cor:Assets", "1"), *x_priorFacts]
@@ -1278,3 +1285,65 @@ def test_002_AC_22_01_does_not_take_other_items_at_the_filing_date():
 
     assert itemValue(p_rows, "treasury_shares") is None
     assert itemValue(p_rows, "shares_issued") is None
+
+
+# ここから、自己株式数（自己株式等の表の合計。軸のない値）。
+TREASURY_COUNT = "jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"
+
+
+def treasuryCount(x_rows):
+    return derive.derive_items(x_rows, itemMap())["treasury_share_count"]
+
+
+@pytest.mark.parametrize("x_standard", ["Japan GAAP", "IFRS", "US GAAP"])
+def test_002_AC_04_01_takes_the_total_of_the_treasury_share_table(x_standard):
+    p_facts = [
+        *balanceFacts(),
+        # 区分の付いた内訳の値は、会社全体の値にしない。
+        shareFact(TREASURY_COUNT, "900", "CurrentYearInstant_OrdinaryShareMember"),
+        shareFact(TREASURY_COUNT, "1500", "CurrentYearInstant"),
+    ]
+
+    p_result = treasuryCount(extractYear(p_facts, x_standard=x_standard))
+
+    assert (p_result.value, p_result.status) == (1500, derive.HAS_VALUE)
+
+
+def test_002_AC_04_01_takes_the_treasury_share_count_of_a_single_filing():
+    p_facts = [
+        builders.buildFact(
+            "jppfs_cor:Assets", "1", "CurrentYearInstant_NonConsolidatedMember"
+        ),
+        shareFact(TREASURY_COUNT, "1500", "CurrentYearInstant"),
+    ]
+
+    p_rows = extractYear(p_facts, x_consolidated=False)
+
+    assert treasuryCount(p_rows).value == 1500
+
+
+def test_002_AC_04_01_does_not_put_the_current_treasury_count_in_the_prior_year():
+    p_facts = [
+        *balanceFacts(),
+        builders.buildFact("jppfs_cor:Assets", "1", "Prior1YearInstant"),
+        shareFact(TREASURY_COUNT, "1500", "CurrentYearInstant"),
+    ]
+
+    p_current = treasuryCount(extractYear(p_facts))
+    p_prior = treasuryCount(extractYear(p_facts, "prior"))
+
+    assert p_current.value == 1500
+    assert (p_prior.value, p_prior.status) == (None, derive.MISSING)
+
+
+@pytest.mark.parametrize("x_written", [None, "", "－"], ids=["nil", "empty", "dash"])
+def test_002_AC_04_01_leaves_an_unwritten_treasury_count_missing(x_written):
+    p_facts = [*balanceFacts(), shareFact(TREASURY_COUNT, x_written)]
+
+    p_result = treasuryCount(extractYear(p_facts))
+
+    assert (p_result.value, p_result.status, p_result.reason) == (
+        None,
+        derive.MISSING,
+        derive.NOT_WRITTEN,
+    )
