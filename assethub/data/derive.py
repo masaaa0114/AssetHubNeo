@@ -32,14 +32,15 @@ _SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION)
 _SHARE_NOTE = re.compile(r"\(?[注※*].*")
 
 # 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
-_DEBT_ITEMS = (
+_BORROWING_ITEMS = (
     "short_term_borrowings",
     "current_portion_of_long_term_borrowings",
     "long_term_borrowings",
     "bonds",
-    "lease_obligations",
 )
-_DEBT_WORDS = ("借入", "社債", "リース")
+_BORROWING_WORDS = ("借入", "社債")
+_DEBT_ITEMS = (*_BORROWING_ITEMS, "lease_obligations")
+_DEBT_WORDS = (*_BORROWING_WORDS, "リース")
 
 # 合計の確認の式。(名前, 左辺 {項目: 符号}, 右辺の項目)。
 _FORMULAS = (
@@ -285,8 +286,8 @@ def confirmSections(
             p_failure = NOT_WRITTEN
             continue
         p_parts = [row for row in p_lines if not row.is_total]
-        if not matchesTotal(p_totalRow, p_parts) or (
-            x_item in _DEBT_ITEMS and hasUnknownDebtLine(p_parts, x_itemMap)
+        if not matchesTotal(p_totalRow, p_parts) or mayHoldDebt(
+            x_item, p_parts, x_itemMap
         ):
             return p_used, UNCONFIRMED_TOTAL
         p_used.extend([p_totalRow, *p_parts])
@@ -306,11 +307,23 @@ def matchesTotal(x_total: Row, x_parts: list[Row]) -> bool:
     return abs(p_difference) <= max(row.unit for row in p_rows) * len(x_parts)
 
 
-def hasUnknownDebtLine(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
-    """借入金、社債、リースらしい名前の、対応表にない行があるか。"""
+def mayHoldDebt(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
+    """区分の内訳に、項目の残高を含むかもしれない行があるか。"""
+    # コマーシャル・ペーパーは、借入金や社債のまとめた行に含まれることもある。
+    if x_item == "commercial_papers":
+        return any(
+            set(row.merged_items) & set(_BORROWING_ITEMS) for row in x_rows
+        ) or hasUnknownDebtLine(x_rows, _BORROWING_WORDS, x_itemMap)
+    return x_item in _DEBT_ITEMS and hasUnknownDebtLine(x_rows, _DEBT_WORDS, x_itemMap)
+
+
+def hasUnknownDebtLine(
+    x_rows: list[Row], x_words: tuple[str, ...], x_itemMap: ItemMap
+) -> bool:
+    """名前に x_words のどれかがある、対応表にない行があるか。"""
     return any(
         row.row_name is not None
-        and any(word in normalizeName(row.row_name) for word in _DEBT_WORDS)
+        and any(word in normalizeName(row.row_name) for word in x_words)
         and not x_itemMap.isKnownLine(row.concept, row.row_name)
         for row in x_rows
     )
