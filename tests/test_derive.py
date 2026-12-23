@@ -414,7 +414,65 @@ def test_002_SPEC_11_does_not_put_zero_next_to_an_unmapped_debt_line(x_name):
             assertZero(p_results[item])
         else:
             assertUnconfirmed(p_results[item])
-    # 借入金、社債、リースでない項目は、合計の一致で0にする。
+    # コマーシャル・ペーパーは借入、社債の名前だけを疑う。リースの行には含まれない。
+    if "ﾘｰｽ" in x_name:
+        assertZero(p_results["commercial_papers"])
+    else:
+        assertUnconfirmed(p_results["commercial_papers"])
+
+
+IFRS_CURRENT = "jpigp_cor:TotalCurrentLiabilitiesIFRS"
+IFRS_NONCURRENT = "jpigp_cor:NonCurrentLabilitiesIFRS"
+
+
+def buildIfrsSection(x_total, x_concept, x_name):
+    """内訳が1行の区分。まとめた行かどうかは、対応表で決める。"""
+    return [
+        buildRow(x_total, 100 * OKU, section=x_total, is_total=True),
+        buildRow(
+            x_concept,
+            100 * OKU,
+            section=x_total,
+            row_name=x_name,
+            merged_items=itemMap().mergedItems(x_concept, x_name),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_concept", "x_name"),
+    [
+        ("jpigp_cor:BondsAndBorrowingsCLIFRS", "借入金及び社債"),
+        ("jpigp_cor:BorrowingsCLIFRS", "借入金"),
+        (f"{builders.COMPANY_PREFIX}:MergedCL", "社債及び借入金"),
+    ],
+)
+def test_002_AC_06_02_does_not_put_zero_into_commercial_papers_beside_merged_debt(
+    x_concept, x_name
+):
+    p_results = deriveRows(
+        *buildIfrsSection(IFRS_CURRENT, x_concept, x_name), x_standard="IFRS"
+    )
+    assertUnconfirmed(p_results["commercial_papers"])
+
+
+@pytest.mark.parametrize(
+    ("x_concept", "x_name"),
+    [
+        # 固定負債のまとめた行には、コマーシャル・ペーパーは含まれない。
+        ("jpigp_cor:BondsAndBorrowingsNCLIFRS", "借入金及び社債"),
+        # 借入、社債でないまとめた行。
+        ("jpigp_cor:GoodwillAndIntangibleAssetsIFRS", "のれん及び無形資産"),
+    ],
+)
+def test_002_AC_06_02_keeps_commercial_papers_zero_without_merged_current_debt(
+    x_concept, x_name
+):
+    p_results = deriveRows(
+        *buildIfrsSection(IFRS_CURRENT, "jpigp_cor:ProvisionsCLIFRS", "引当金"),
+        *buildIfrsSection(IFRS_NONCURRENT, x_concept, x_name),
+        x_standard="IFRS",
+    )
     assertZero(p_results["commercial_papers"])
 
 
@@ -787,7 +845,8 @@ def test_002_AC_19_01_keeps_the_items_of_a_merged_line_as_missing():
         assertUnconfirmed(p_results[item], INCLUDED + MERGED_DEBT)
     # 名前から含まれると分からない項目は、合計の一致で0にする。
     assertZero(p_results["lease_obligations"])
-    assertZero(p_results["commercial_papers"])
+    # コマーシャル・ペーパーは、借入、社債のまとめた行の横では0にしない。
+    assertUnconfirmed(p_results["commercial_papers"])
     # まとめた行の名前と値は、行として残る。
     assert [
         (row.row_name, row.value, set(row.merged_items))
