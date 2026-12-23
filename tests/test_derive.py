@@ -476,6 +476,63 @@ def test_002_AC_06_02_keeps_commercial_papers_zero_without_merged_current_debt(
     assertZero(p_results["commercial_papers"])
 
 
+JGAAP_CURRENT_ASSETS = "jppfs_cor:CurrentAssets"
+IFRS_CURRENT_ASSETS = "jpigp_cor:CurrentAssetsIFRS"
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_total", "x_name"),
+    [
+        ("IFRS", IFRS_CURRENT_ASSETS, "金融事業の有価証券"),
+        ("日本基準", JGAAP_CURRENT_ASSETS, "金融事業の有価証券"),
+        # 「投資有価証券」そのものではない行は、除かない。
+        ("日本基準", JGAAP_CURRENT_ASSETS, "営業投資有価証券"),
+    ],
+)
+def test_002_AC_06_02_does_not_put_zero_into_securities_beside_unmapped_securities(
+    x_standard, x_total, x_name
+):
+    p_concept = f"{builders.COMPANY_PREFIX}:UnmappedSecuritiesCA"
+    p_results = deriveRows(
+        *buildIfrsSection(x_total, p_concept, x_name), x_standard=x_standard
+    )
+    assertUnconfirmed(p_results["securities"])
+    # 同じ区分の、有価証券でない項目は0のまま。
+    assertZero(p_results["cash_and_deposits"])
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_total", "x_concept", "x_name"),
+    [
+        (
+            "日本基準",
+            JGAAP_CURRENT_ASSETS,
+            "jppfs_cor:InvestmentSecurities",
+            "投資有価証券",
+        ),
+        (
+            "IFRS",
+            IFRS_CURRENT_ASSETS,
+            f"{builders.COMPANY_PREFIX}:InvestmentSecuritiesCA",
+            "投資有価証券",
+        ),
+        (
+            "日本基準",
+            JGAAP_CURRENT_ASSETS,
+            "jppfs_cor:OtherCA",
+            "その他",
+        ),
+    ],
+)
+def test_002_AC_06_03_confirms_zero_securities_beside_investment_securities(
+    x_standard, x_total, x_concept, x_name
+):
+    p_results = deriveRows(
+        *buildIfrsSection(x_total, x_concept, x_name), x_standard=x_standard
+    )
+    assertZero(p_results["securities"])
+
+
 @pytest.mark.parametrize(
     ("x_concept", "x_name"),
     [
