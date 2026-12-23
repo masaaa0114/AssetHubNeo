@@ -1,5 +1,6 @@
 """通信（間隔、再試行、タイムアウト、理由の文、転送）。"""
 
+import inspect
 import threading
 import traceback
 from http.client import InvalidURL
@@ -113,6 +114,12 @@ def test_002_AC_13_01_retry_keeps_interval_longer_than_retry_wait(
     assert fakeOpener.startTimes == [0, 8]
 
 
+def test_002_AC_13_01_rate_limit_argument_follows_naming_rule():
+    p_names = list(inspect.signature(http.FetchError).parameters)
+
+    assert p_names == ["x_reason", "x_rateLimited"]
+
+
 def test_002_AC_13_02_gives_up_after_four_calls_with_reason(fakeClock, fakeOpener):
     for _ in range(4):
         fakeOpener.reply(500)
@@ -156,7 +163,7 @@ def test_002_AC_13_02_error_from_check_is_retried(fakeClock, fakeOpener):
 def test_rate_limit_reported_by_check_on_200_waits_65_seconds(fakeClock, fakeOpener):
     def checkRateLimit(x_response):
         if x_response.body == b"limit":
-            raise http.FetchError("StatusCode 429", rate_limited=True)
+            raise http.FetchError("StatusCode 429", x_rateLimited=True)
 
     fakeOpener.reply(200, b"limit")
     fakeOpener.reply(200, b"ok")
