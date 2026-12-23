@@ -462,7 +462,13 @@ def savePreparedYears(
         p_savedCount += 1
         p_savedIds.update(year.docIds)
 
-    x_dayLog.info(x_code, f"財務 成功 書類{len(p_savedIds)}件 {p_savedCount}年度")
+    # 読み取りの失敗があれば x_failedIds が、保存の失敗があれば p_failures がある。
+    p_hasFailure = bool(x_failedIds or p_failures)
+    if not p_hasFailure or p_savedCount:
+        p_status = "一部失敗" if p_hasFailure else "成功"
+        x_dayLog.info(
+            x_code, f"財務 {p_status} 書類{len(p_savedIds)}件 {p_savedCount}年度"
+        )
     return p_failures
 
 
