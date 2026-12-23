@@ -1287,21 +1287,52 @@ def test_002_AC_22_01_does_not_take_other_items_at_the_filing_date():
     assert itemValue(p_rows, "shares_issued") is None
 
 
-# ここから、自己株式数（自己株式等の表の合計。軸のない値）。
+# ここから、自己株式数（自己株式等の表の、提出会社自身の名義の行の合計）。
 TREASURY_COUNT = "jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc"
+FILER_NAME = "架空商事株式会社"
+OTHER_NAME = "架空運輸株式会社"
 
 
 def treasuryCount(x_rows):
     return derive.derive_items(x_rows, itemMap())["treasury_share_count"]
 
 
+def filerName(x_name=FILER_NAME):
+    """表紙の提出会社名。"""
+    return builders.buildFact(
+        "jpcrp_cor:CompanyNameCoverPage", x_name, "FilingDateInstant", x_unit=None
+    )
+
+
+def holderRow(x_number, x_name, x_total):
+    """自己株式等の表の1行。所有者の名前と、所有株式数の合計。"""
+    p_context = f"CurrentYearInstant_Row{x_number}Member"
+    p_total = shareFact(TREASURY_COUNT, x_total, p_context)
+    if x_name is None:
+        return [p_total]
+    p_name = builders.buildFact(
+        "jpcrp_cor:NameOfShareholderTreasurySharesEtc",
+        x_name,
+        p_context,
+        x_unit=None,
+    )
+    return [p_name, p_total]
+
+
+def tableTotal(x_total):
+    """表の「計」の行。軸がない。"""
+    return shareFact(TREASURY_COUNT, x_total, "CurrentYearInstant")
+
+
 @pytest.mark.parametrize("x_standard", ["Japan GAAP", "IFRS", "US GAAP"])
-def test_002_AC_04_01_takes_the_total_of_the_treasury_share_table(x_standard):
+def test_002_AC_04_01_takes_only_the_filers_own_row_of_the_treasury_table(x_standard):
     p_facts = [
         *balanceFacts(),
-        # 区分の付いた内訳の値は、会社全体の値にしない。
-        shareFact(TREASURY_COUNT, "900", "CurrentYearInstant_OrdinaryShareMember"),
-        shareFact(TREASURY_COUNT, "1500", "CurrentYearInstant"),
+        filerName(),
+        *holderRow(1, FILER_NAME, "1500"),
+        # 相互保有株式の行は含めない。
+        *holderRow(2, OTHER_NAME, "900"),
+        tableTotal("2400"),
     ]
 
     p_result = treasuryCount(extractYear(p_facts, x_standard=x_standard))
@@ -1309,12 +1340,90 @@ def test_002_AC_04_01_takes_the_total_of_the_treasury_share_table(x_standard):
     assert (p_result.value, p_result.status) == (1500, derive.HAS_VALUE)
 
 
+@pytest.mark.parametrize(
+    ("x_coverName", "x_rowName"),
+    [
+        (FILER_NAME, "架空商事\n\n\n株式会社"),
+        (FILER_NAME, "架空商事　株式会社"),
+        (FILER_NAME, "架空商事㈱"),
+        ("株式会社架空商事", "㈱架空商事"),
+        ("株式会社架空商事", "（株）架空商事"),
+        ("ＡＢＣ株式会社", "ABC株式会社"),
+        (FILER_NAME, "架空商事株式会社（注）"),
+        (FILER_NAME, "架空商事株式会社（注）１、２"),
+        (FILER_NAME, "架空商事株式会社（注１）"),
+        (FILER_NAME, "架空商事株式会社（※）"),
+        (FILER_NAME, "架空商事株式会社※1"),
+        (FILER_NAME, "架空商事株式会社注2"),
+    ],
+)
+def test_002_AC_04_01_finds_the_filers_row_despite_spelling(x_coverName, x_rowName):
+    p_facts = [
+        *balanceFacts(),
+        filerName(x_coverName),
+        *holderRow(1, x_rowName, "1500"),
+        *holderRow(2, OTHER_NAME, "900"),
+        tableTotal("2400"),
+    ]
+
+    assert treasuryCount(extractYear(p_facts)).value == 1500
+
+
+def test_002_AC_04_01_adds_the_filers_rows_together():
+    p_facts = [
+        *balanceFacts(),
+        filerName(),
+        *holderRow(1, FILER_NAME, "1500"),
+        *holderRow(2, OTHER_NAME, "900"),
+        *holderRow(3, FILER_NAME, "20"),
+        tableTotal("2420"),
+    ]
+
+    assert treasuryCount(extractYear(p_facts)).value == 1520
+
+
+@pytest.mark.parametrize(
+    "x_facts",
+    [
+        # 他社の行だけ。
+        [filerName(), *holderRow(1, OTHER_NAME, "900"), tableTotal("900")],
+        # 前株と後株は、別の会社。
+        [filerName(), *holderRow(1, "株式会社架空商事", "900"), tableTotal("900")],
+        # 名義の違う行。
+        [filerName(), *holderRow(1, f"{FILER_NAME}（信託口）", "900")],
+        # 提出会社名が書類にない。
+        [*holderRow(1, FILER_NAME, "900"), tableTotal("900")],
+        # 行がなく、「計」だけ。
+        [filerName(), tableTotal("900")],
+        # 名前のない行があると、提出会社の分か分からない。
+        [filerName(), *holderRow(1, FILER_NAME, "900"), *holderRow(2, None, "5")],
+    ],
+    ids=[
+        "others-only",
+        "company-type-position",
+        "other-holder-name",
+        "no-filer-name",
+        "total-only",
+        "nameless-row",
+    ],
+)
+def test_002_AC_04_01_leaves_the_count_missing_without_the_filers_row(x_facts):
+    p_result = treasuryCount(extractYear([*balanceFacts(), *x_facts]))
+
+    assert (p_result.value, p_result.status, p_result.reason) == (
+        None,
+        derive.MISSING,
+        derive.NOT_WRITTEN,
+    )
+
+
 def test_002_AC_04_01_takes_the_treasury_share_count_of_a_single_filing():
     p_facts = [
         builders.buildFact(
             "jppfs_cor:Assets", "1", "CurrentYearInstant_NonConsolidatedMember"
         ),
-        shareFact(TREASURY_COUNT, "1500", "CurrentYearInstant"),
+        filerName(),
+        *holderRow(1, FILER_NAME, "1500"),
     ]
 
     p_rows = extractYear(p_facts, x_consolidated=False)
@@ -1326,7 +1435,8 @@ def test_002_AC_04_01_does_not_put_the_current_treasury_count_in_the_prior_year(
     p_facts = [
         *balanceFacts(),
         builders.buildFact("jppfs_cor:Assets", "1", "Prior1YearInstant"),
-        shareFact(TREASURY_COUNT, "1500", "CurrentYearInstant"),
+        filerName(),
+        *holderRow(1, FILER_NAME, "1500"),
     ]
 
     p_current = treasuryCount(extractYear(p_facts))
@@ -1338,7 +1448,12 @@ def test_002_AC_04_01_does_not_put_the_current_treasury_count_in_the_prior_year(
 
 @pytest.mark.parametrize("x_written", [None, "", "－"], ids=["nil", "empty", "dash"])
 def test_002_AC_04_01_leaves_an_unwritten_treasury_count_missing(x_written):
-    p_facts = [*balanceFacts(), shareFact(TREASURY_COUNT, x_written)]
+    p_facts = [
+        *balanceFacts(),
+        filerName(),
+        *holderRow(1, FILER_NAME, x_written),
+        tableTotal("900"),
+    ]
 
     p_result = treasuryCount(extractYear(p_facts))
 

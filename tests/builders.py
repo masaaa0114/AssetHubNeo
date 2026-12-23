@@ -113,6 +113,10 @@ XBRL_MEMBER_AXES = {
     "NonConsolidatedMember": "jppfs_cor:ConsolidatedOrNonConsolidatedAxis",
     "OrdinaryShareMember": "jpcrp_cor:ClassesOfSharesAxis",
     "ClassAPreferredSharesMember": "jpcrp_cor:ClassesOfSharesAxis",
+    # 表の行の番号。自己株式等の表の行に付く。
+    "Row1Member": "jpcrp_cor:SequentialNumbersAxis",
+    "Row2Member": "jpcrp_cor:SequentialNumbersAxis",
+    "Row3Member": "jpcrp_cor:SequentialNumbersAxis",
 }
 _XML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n'
 _LINK_NAMESPACES = (
