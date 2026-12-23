@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
@@ -3089,3 +3090,116 @@ def test_002_SPEC_30_refetch_does_not_change_a_year_older_than_ten_years(
     assert documentUrls(fakeOpener) == ["S1002026"]
     assert loadYears(dataDir, "1301")[2:] == p_saved
     assert savedValues(dataDir, "total_assets")[2026] == [15 * 10**8]
+
+
+# ここから1社の処理の想定外の例外は、その企業だけの失敗にする（002-F-09、002-R-04）。
+def failForCode(x_monkeypatch, x_module, x_name, x_code, x_error):
+    """x_module.x_name を、引数に x_code があるときだけ x_error にする。"""
+    p_original = getattr(x_module, x_name)
+
+    def fail(*x_args):
+        if x_code in x_args:
+            raise x_error
+        return p_original(*x_args)
+
+    x_monkeypatch.setattr(x_module, x_name, fail)
+
+
+def replyThreeCompanies(x_opener, x_hasSecondZip, x_hasSecondPrice):
+    """1301、6758、8035。2社目は、例外より後の呼び出しの応答を積まない。"""
+    p_codes = ("1301", "6758", "8035")
+    replyList(x_opener, *(buildCompany(f"{code}0") for code in p_codes))
+    replyDocumentLists(
+        x_opener, *(buildReport(f"S100{code}", code) for code in p_codes)
+    )
+    replyCompany(x_opener, "1301", buildJapanZip())
+    if x_hasSecondZip:
+        replyZip(x_opener, buildJapanZip())
+    if x_hasSecondPrice:
+        replyPrices(x_opener, "6758", "2026-12-21")
+    replyCompany(x_opener, "8035", buildJapanZip())
+
+
+UNEXPECTED_COMPANY_REASON = f"予想外のエラー: RuntimeError（{UNEXPECTED_PLACE}）"
+BROKEN = RuntimeError(f"壊れた {EDINET_KEY} {FAKE_KEY}")
+LOCKED = sqlite3.OperationalError(f"壊れた {EDINET_KEY} {FAKE_KEY}")
+SAVE_REASON = "保存に失敗: OperationalError"
+
+
+# x_saved は、2社目の (保存される年度の数, 保存される株価の日数)。
+@pytest.mark.parametrize(
+    ("x_module", "x_name", "x_error", "x_side", "x_reason", "x_saved"),
+    [
+        (documents, "hasReportOrSavedYear", BROKEN, "EDINET", None, (0, 1)),
+        (documents, "plan_years", BROKEN, "EDINET", None, (0, 1)),
+        (store, "load_years", LOCKED, "保存", SAVE_REASON, None),
+        (documents, "plan_years", LOCKED, "保存", SAVE_REASON, (0, 1)),
+        (jquants, "fetch_prices", BROKEN, "J-Quants", None, (2, 0)),
+        (documents, "find_notices", BROKEN, "保存", None, (2, 1)),
+        (documents, "find_notices", LOCKED, "保存", SAVE_REASON, (2, 1)),
+    ],
+)
+def test_002_AC_03_02_unexpected_error_of_the_second_company_keeps_the_others(
+    finDeps,
+    fakeClock,
+    fakeOpener,
+    dataDir,
+    capsys,
+    monkeypatch,
+    x_module,
+    x_name,
+    x_error,
+    x_side,
+    x_reason,
+    x_saved,
+):
+    # load_years は財務と結果の両方で呼ぶので、2社目の株価だけが進む。
+    p_years, p_prices = (0, 1) if x_saved is None else x_saved
+    replyThreeCompanies(fakeOpener, p_years > 0, p_prices > 0)
+    with monkeypatch.context() as p_patch:
+        failForCode(p_patch, x_module, x_name, "6758", x_error)
+        p_code = cli.main(["fetch", "1301", "6758", "8035"], finDeps)
+
+    assert p_code == 1
+    p_screen = capsys.readouterr()
+    assert p_screen.out.splitlines()[0] == "成功2件、失敗1件"
+    for code in ("1301", "8035"):
+        assert len(loadYears(dataDir, code)) == 2
+        assert len(loadPrices(dataDir, code)) == 1
+    assert len(loadYears(dataDir, "6758")) == p_years
+    assert len(loadPrices(dataDir, "6758")) == p_prices
+    p_sections = readResult(dataDir)
+    p_rows = [row.split(" | ")[:2] for row in p_sections["企業ごと"][2:]]
+    assert p_rows == [["| 1301", "成功"], ["| 6758", "失敗"], ["| 8035", "成功"]]
+    p_expected = UNEXPECTED_COMPANY_REASON if x_reason is None else x_reason
+    p_pattern = rf"\| 6758 \| {x_side} \| - \| ({p_expected}) \|"
+    p_failures = p_sections["失敗"][2:]
+    p_matches = [re.fullmatch(p_pattern, row) for row in p_failures]
+    assert p_matches and all(p_matches), p_failures
+    p_log = readLog(dataDir, fakeClock)
+    assert ("エラー", "6758", p_matches[0][1]) in p_log
+    p_outputs = p_screen.out + p_screen.err + str(p_log) + str(p_sections)
+    assert EDINET_KEY not in p_outputs
+    assert FAKE_KEY not in p_outputs
+
+
+def test_002_AC_03_02_unreadable_company_is_not_shown_as_not_saved(
+    finDeps, fakeOpener, dataDir, monkeypatch
+):
+    replyThreeCompanies(fakeOpener, True, True)
+    failForCode(monkeypatch, documents, "find_notices", "6758", RuntimeError())
+
+    service.run_fetch(finDeps, ["1301", "6758", "8035"], False)
+
+    # 保存はされているので、「保存なし」ではなく「-」（分からない）にする。
+    assert readResult(dataDir)["企業ごと"][3] == "| 6758 | 失敗 | - | - | - |"
+
+
+def test_002_SPEC_04_interrupt_is_not_turned_into_a_company_failure(
+    finDeps, fakeOpener, dataDir, monkeypatch
+):
+    replyThreeCompanies(fakeOpener, False, False)
+    failForCode(monkeypatch, documents, "plan_years", "6758", KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        service.run_fetch(finDeps, ["1301", "6758", "8035"], False)
