@@ -44,6 +44,11 @@ _DEBT_WORDS = (*_BORROWING_WORDS, "リース")
 # 有価証券も、同じ区分の未対応の行で0と確定できない。投資有価証券は別の科目。
 _SECURITIES_WORDS = ("有価証券",)
 _OTHER_SECURITIES_NAMES = ["投資有価証券"]
+# 有価証券は、流動資産の区分に加えて、非流動資産の行も見る。
+_NONCURRENT_ASSETS = {
+    "日本基準": "jppfs_cor:NoncurrentAssets",
+    "IFRS": "jpigp_cor:NonCurrentAssetsIFRS",
+}
 
 # 合計の確認の式。(名前, 左辺 {項目: 符号}, 右辺の項目)。
 _FORMULAS = (
@@ -264,6 +269,10 @@ def confirmZero(
     if not p_sections:
         return notWritten()
     p_used, p_failure = confirmSections(x_rows, x_item, p_sections, x_itemMap)
+    if p_failure is None and x_item == "securities":
+        p_noncurrent = rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
+        if mayHoldSecurities(p_noncurrent, x_itemMap):
+            p_failure = UNCONFIRMED_TOTAL
     if p_failure is not None:
         return ItemResult(None, MISSING, p_failure)
     return ItemResult(
@@ -318,11 +327,30 @@ def mayHoldBalance(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
             set(row.merged_items) & set(_BORROWING_ITEMS) for row in x_rows
         ) or hasUnknownLine(x_rows, _BORROWING_WORDS, x_itemMap)
     if x_item == "securities":
-        p_rows = [
-            row for row in x_rows if not hasName(_OTHER_SECURITIES_NAMES, row.row_name)
-        ]
-        return hasUnknownLine(p_rows, _SECURITIES_WORDS, x_itemMap)
+        return mayHoldSecurities(x_rows, x_itemMap)
     return x_item in _DEBT_ITEMS and hasUnknownLine(x_rows, _DEBT_WORDS, x_itemMap)
+
+
+def mayHoldSecurities(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
+    """投資有価証券でない、対応表にない有価証券の行があるか。"""
+    p_rows = [
+        row for row in x_rows if not hasName(_OTHER_SECURITIES_NAMES, row.row_name)
+    ]
+    return hasUnknownLine(p_rows, _SECURITIES_WORDS, x_itemMap)
+
+
+def rowsBelow(x_rows: list[Row], x_total: str | None) -> list[Row]:
+    """区分の内訳と、その内訳の行が区分であれば、下の階層の内訳。"""
+    p_found = []
+    p_totals = [x_total]
+    # 見ている間に、下の階層の区分が後ろに足される。
+    for total in p_totals:
+        for row in x_rows:
+            if row.section == total and not row.is_total:
+                p_found.append(row)
+                if row.concept not in p_totals:
+                    p_totals.append(row.concept)
+    return p_found
 
 
 def hasUnknownLine(
