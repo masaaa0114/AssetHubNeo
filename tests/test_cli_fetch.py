@@ -3092,6 +3092,66 @@ def test_002_SPEC_30_refetch_does_not_change_a_year_older_than_ten_years(
     assert savedValues(dataDir, "total_assets")[2026] == [15 * 10**8]
 
 
+# S1002022 がなくなると、当期の2022年と、前期の2021年の出どころがなくなる。
+@pytest.mark.parametrize(
+    ("x_reportYears", "x_withdrawn"),
+    [
+        (range(2026, 2016, -1), "S1002020"),
+        ([2026, 2025, 2024, 2023, 2022, 2020, 2019, 2018, 2017], "S1002022"),
+    ],
+)
+def test_002_AC_04_03_refetch_counts_saved_years_of_a_withdrawn_report(
+    finDeps, fakeClock, fakeOpener, dataDir, x_reportYears, x_withdrawn
+):
+    # 保存する10年度のほかに、最も古い書類の前期の値の2016年がある。
+    p_reports = [buildYearReport(year) for year in x_reportYears]
+    p_zips = [buildYearZip(year) for year in x_reportYears]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    p_saved = originsOf(dataDir)
+    p_remaining = [year for year in x_reportYears if f"S100{year}" != x_withdrawn]
+
+    p_run = runRefetch(
+        finDeps,
+        fakeOpener,
+        [buildWithdrawalNotice("S100WDRW", x_withdrawn)],
+        [buildYearZip(year) for year in p_remaining],
+    )
+
+    assert p_run.failures == []
+    assert originsOf(dataDir) == p_saved
+    assert savedPeriods(dataDir) == marchEnds(*range(2026, 2016, -1))
+
+
+def test_002_SPEC_30_refetch_reads_a_corrected_saved_year_after_the_newest_ten(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    # 2025年から2016年の10年度を保存する（2016年は S1002017 の前期の値）。
+    p_years = range(2025, 2016, -1)
+    p_reports = [buildYearReport(year) for year in p_years]
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        p_reports,
+        [buildYearZip(year) for year in p_years],
+    )
+    # 取り直しで2026年が増え、2016年は11番目になる。
+    p_correction = buildCorrection("S100COR1", parentDocID="S1002017")
+
+    p_run = runRefetch(
+        finDeps,
+        fakeOpener,
+        [buildYearReport(2026), p_correction],
+        [
+            *(buildYearZip(year) for year in range(2026, 2016, -1)),
+            buildCorrectionZip({"Assets": 1100}, {"Assets": 950}),
+        ],
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, "total_assets")[2016] == [95 * 10**7]
+
+
 # ここから1社の処理の想定外の例外は、その企業だけの失敗にする（002-F-09、002-R-04）。
 def failForCode(x_monkeypatch, x_module, x_name, x_code, x_error):
     """x_module.x_name を、引数に x_code があるときだけ x_error にする。"""
