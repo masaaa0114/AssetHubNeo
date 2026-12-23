@@ -597,6 +597,71 @@ def test_002_AC_06_03_confirms_zero_securities_beside_other_noncurrent_lines(
     assertZero(p_results["securities"])
 
 
+INVESTING_TOTALS = {
+    "日本基準": "jppfs_cor:NetCashProvidedByUsedInInvestmentActivities",
+    "IFRS": "jpigp_cor:NetCashProvidedByUsedInInvestingActivitiesIFRS",
+}
+
+
+def buildInvesting(x_standard, x_name, x_isBelow=False):
+    """内訳の和が合う投資活動のキャッシュフロー。内訳は1行。
+
+    x_isBelow なら、その行は投資活動の下の階層の区分に置く。
+    """
+    p_total = INVESTING_TOTALS[x_standard]
+    p_concept = f"{builders.COMPANY_PREFIX}:UnmappedInvCF"
+    if not x_isBelow:
+        return buildSection(
+            p_total, -100 * OKU, {p_concept: -100 * OKU}, row_name=x_name
+        )
+    p_parent = f"{builders.COMPANY_PREFIX}:SubtotalInvCF"
+    return [
+        buildRow(p_total, -100 * OKU, section=p_total, is_total=True),
+        buildRow(p_parent, -100 * OKU, section=p_total, row_name="小計"),
+        buildRow(p_parent, -100 * OKU, section=p_parent, is_total=True),
+        buildRow(p_concept, -100 * OKU, section=p_parent, row_name=x_name),
+    ]
+
+
+@pytest.mark.parametrize("x_isBelow", [False, True])
+@pytest.mark.parametrize(
+    ("x_standard", "x_name"),
+    [
+        ("日本基準", "固定資産の取得による支出"),
+        ("IFRS", "固定資産の取得による支出"),
+        # 有形を含む行は、無形固定資産だけの行ではない。
+        ("日本基準", "有形及び無形固定資産の取得による支出"),
+        ("日本基準", "有形固定資産及び無形固定資産の取得による支出"),
+    ],
+)
+def test_002_AC_06_02_does_not_put_zero_into_capex_beside_unmapped_fixed_assets(
+    x_standard, x_name, x_isBelow
+):
+    p_results = deriveRows(
+        *buildInvesting(x_standard, x_name, x_isBelow), x_standard=x_standard
+    )
+    assertUnconfirmed(p_results["capex"])
+
+
+@pytest.mark.parametrize("x_isBelow", [False, True])
+@pytest.mark.parametrize(
+    ("x_standard", "x_name"),
+    [
+        ("日本基準", "無形固定資産の取得による支出"),
+        ("IFRS", "無形固定資産の取得による支出"),
+        ("日本基準", "固定資産の売却による収入"),
+        ("日本基準", "投資有価証券の取得による支出"),
+    ],
+)
+def test_002_AC_06_03_confirms_zero_capex_beside_other_investing_lines(
+    x_standard, x_name, x_isBelow
+):
+    p_results = deriveRows(
+        *buildInvesting(x_standard, x_name, x_isBelow), x_standard=x_standard
+    )
+    assertZero(p_results["capex"])
+
+
 @pytest.mark.parametrize(
     ("x_concept", "x_name"),
     [
