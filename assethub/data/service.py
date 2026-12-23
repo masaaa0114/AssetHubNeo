@@ -419,6 +419,8 @@ def savePreparedYears(
 
     書類は、それを使う最後の年度の保存と同じ取引で取得済みにする。
     x_failedIds の書類と、保存に失敗した年度の書類は、取得済みにしない。
+    読み取りか保存に失敗があるときは、件数の行に「成功」と書かない。保存できた
+    年度がなければ、件数の行は出さない（エラーの行は呼ぶ側が残す）。
     """
     p_lastUses = {
         docId: number for number, year in enumerate(x_prepared) for docId in year.docIds
