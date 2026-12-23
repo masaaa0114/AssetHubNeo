@@ -19,10 +19,10 @@ class Response:
 class FetchError(Exception):
     """取得の失敗。reason には鍵と URL を入れない（002-SPEC-27）。"""
 
-    def __init__(self, x_reason: str, rate_limited: bool = False) -> None:
+    def __init__(self, x_reason: str, x_rateLimited: bool = False) -> None:
         super().__init__(x_reason)
         self.reason = x_reason
-        self.rate_limited = rate_limited
+        self.rate_limited = x_rateLimited
 
 
 class NoRedirectHandler(HTTPRedirectHandler):
@@ -104,7 +104,7 @@ class HttpClient:
             return None, p_err
         if not 200 <= p_response.status < 300:
             p_reason = describeStatus(p_response.status)
-            return None, FetchError(p_reason, rate_limited=p_isRateLimited)
+            return None, FetchError(p_reason, x_rateLimited=p_isRateLimited)
         return p_response, None
 
     def waitInterval(self) -> None:

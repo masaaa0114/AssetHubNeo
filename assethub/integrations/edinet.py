@@ -104,7 +104,7 @@ def raiseIfError(x_status: str) -> None:
     """本文の message は外部の文なので、理由には入れない。"""
     if x_status != "200":
         p_reason = f"EDINET のエラー（{x_status}）"
-        raise FetchError(p_reason, rate_limited=x_status == "429")
+        raise FetchError(p_reason, x_rateLimited=x_status == "429")
 
 
 def parseList(x_body: bytes) -> list[DocumentRow]:
