@@ -271,14 +271,8 @@ def confirmZero(
     if not p_sections:
         return notWritten()
     p_used, p_failure = confirmSections(x_rows, x_item, p_sections, x_itemMap)
-    if p_failure is None and x_item == "securities":
-        p_noncurrent = rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
-        if mayHoldSecurities(p_noncurrent, x_itemMap):
-            p_failure = UNCONFIRMED_TOTAL
-    if p_failure is None and x_item == "capex":
-        p_investing = [row for total in p_sections for row in rowsBelow(x_rows, total)]
-        if mayHoldCapex(p_investing, x_itemMap):
-            p_failure = UNCONFIRMED_TOTAL
+    if p_failure is None and mayHoldDeeper(x_rows, x_item, x_standard, x_itemMap):
+        p_failure = UNCONFIRMED_TOTAL
     if p_failure is not None:
         return ItemResult(None, MISSING, p_failure)
     return ItemResult(
@@ -310,6 +304,25 @@ def confirmSections(
             return p_used, UNCONFIRMED_TOTAL
         p_used.extend([p_totalRow, *p_parts])
     return p_used, p_failure
+
+
+def mayHoldDeeper(
+    x_rows: list[Row], x_item: str, x_standard: str | None, x_itemMap: ItemMap
+) -> bool:
+    """区分の内訳の確認では見ない行に、項目の残高を含むかもしれない行があるか。"""
+    # 有価証券は、確認に使わない非流動資産を見る。
+    if x_item == "securities":
+        p_noncurrent = rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
+        return mayHoldSecurities(p_noncurrent, x_itemMap)
+    # 有形固定資産の取得は、投資活動の下の階層まで見る。
+    if x_item == "capex":
+        p_investing = [
+            row
+            for total in x_itemMap.sections(x_item, x_standard)
+            for row in rowsBelow(x_rows, total)
+        ]
+        return mayHoldCapex(p_investing, x_itemMap)
+    return False
 
 
 def buildBasis(x_kind: str, x_rows: list[Row]) -> list[Basis]:
