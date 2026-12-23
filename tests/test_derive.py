@@ -533,6 +533,70 @@ def test_002_AC_06_03_confirms_zero_securities_beside_investment_securities(
     assertZero(p_results["securities"])
 
 
+def buildNoncurrentAssets(x_standard, x_concept, x_name):
+    """流動資産は0の確認ができ、非流動資産に1行がある資産の行。
+
+    日本基準の行は、非流動資産の下の階層（投資その他の資産）に置く。
+    非流動資産の合計は、内訳と合わない値にする。
+    """
+    if x_standard == "IFRS":
+        p_current = IFRS_CURRENT_ASSETS
+        p_total = "jpigp_cor:NonCurrentAssetsIFRS"
+        p_parent = p_total
+        p_between = []
+    else:
+        p_current = JGAAP_CURRENT_ASSETS
+        p_total = "jppfs_cor:NoncurrentAssets"
+        p_parent = "jppfs_cor:InvestmentsAndOtherAssets"
+        p_between = [
+            buildRow(p_parent, 100 * OKU, section=p_total, row_name="投資その他の資産"),
+            buildRow(p_parent, 100 * OKU, section=p_parent, is_total=True),
+        ]
+    return [
+        *buildIfrsSection(p_current, f"{builders.COMPANY_PREFIX}:OtherCA", "その他"),
+        buildRow(p_total, 900 * OKU, section=p_total, is_total=True),
+        *p_between,
+        buildRow(x_concept, 100 * OKU, section=p_parent, row_name=x_name),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_name"),
+    [
+        ("IFRS", "金融事業の有価証券"),
+        ("日本基準", "関係会社有価証券"),
+    ],
+)
+def test_002_AC_06_02_does_not_put_zero_into_securities_beside_noncurrent_securities(
+    x_standard, x_name
+):
+    p_concept = f"{builders.COMPANY_PREFIX}:UnmappedSecuritiesNCA"
+    p_results = deriveRows(
+        *buildNoncurrentAssets(x_standard, p_concept, x_name), x_standard=x_standard
+    )
+    assertUnconfirmed(p_results["securities"])
+    # 流動資産の、有価証券でない項目は0のまま。
+    assertZero(p_results["cash_and_deposits"])
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept", "x_name"),
+    [
+        ("日本基準", "jppfs_cor:InvestmentSecurities", "投資有価証券"),
+        ("IFRS", f"{builders.COMPANY_PREFIX}:InvestmentSecuritiesNCA", "投資有価証券"),
+        # 非流動資産の合計が合わなくても、流動資産の確認で0にする。
+        ("日本基準", "jppfs_cor:OtherIOA", "その他"),
+    ],
+)
+def test_002_AC_06_03_confirms_zero_securities_beside_other_noncurrent_lines(
+    x_standard, x_concept, x_name
+):
+    p_results = deriveRows(
+        *buildNoncurrentAssets(x_standard, x_concept, x_name), x_standard=x_standard
+    )
+    assertZero(p_results["securities"])
+
+
 @pytest.mark.parametrize(
     ("x_concept", "x_name"),
     [
