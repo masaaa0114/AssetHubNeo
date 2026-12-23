@@ -350,11 +350,19 @@ def updateFinancials(
     # 取り直しでは、保存してある行には重ねない。
     p_savedYears = [] if x_refetch else store.load_years(x_conn, x_code)
     p_savedRows = {year.rows.period_end: year.rows for year in p_savedYears}
-    for plan in documents.plan_years(x_conn, x_code, x_refetch, x_startedAt):
-        p_isCorrected = plan.saved and bool(plan.corrections)
+    p_plans = {
+        plan.period_end: plan
+        for plan in documents.plan_years(x_conn, x_code, x_refetch, x_startedAt)
+    }
+    # 出どころが使えず計画にない保存済みの年度も、10年度に数える。
+    p_allYears = dict.fromkeys(documents.loadSavedYears(x_conn, x_code)) | p_plans
+    for _, plan in sorted(p_allYears.items(), reverse=True):
+        p_isCorrected = plan is not None and plan.saved and bool(plan.corrections)
         if p_yearCount >= documents.YEARS and not p_isCorrected:
             continue
         p_yearCount += 1
+        if plan is None:
+            continue
         # 訂正のない保存済みの年度は変えない。読めるデータがない書類は
         # ダウンロードしない（注意は find_notices が出す）。
         p_isUnchanged = plan.saved and not p_isCorrected and not x_refetch
