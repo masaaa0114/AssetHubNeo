@@ -24,6 +24,7 @@ from builders import (
     buildShareClass,
     buildWithdrawalNotice,
     buildXbrlZip,
+    buildZip,
 )
 from conftest import FakeResponse
 
@@ -3238,6 +3239,11 @@ def test_002_AC_03_02_unexpected_error_of_the_second_company_keeps_the_others(
     assert p_matches and all(p_matches), p_failures
     p_log = readLog(dataDir, fakeClock)
     assert ("エラー", "6758", p_matches[0][1]) in p_log
+    # 取り込めなかった側の「成功」は出さない（002-SPEC-04、002-R-06）。
+    p_succeeded = [
+        line[2].split()[0] for line in p_log if line[1] == "6758" and "成功" in line[2]
+    ]
+    assert p_succeeded == ["財務"] * (p_years > 0) + ["株価"] * (p_prices > 0)
     p_outputs = p_screen.out + p_screen.err + str(p_log) + str(p_sections)
     assert EDINET_KEY not in p_outputs
     assert FAKE_KEY not in p_outputs
@@ -3263,3 +3269,57 @@ def test_002_SPEC_04_interrupt_is_not_turned_into_a_company_failure(
 
     with pytest.raises(KeyboardInterrupt):
         service.run_fetch(finDeps, ["1301", "6758", "8035"], False)
+
+
+# ここから財務の失敗があるときは、ログに「成功」を出さない（002-F-11、002-R-06）。
+def financialLines(x_dataDir, x_clock):
+    """1301 の、財務の件数の行。"""
+    return [
+        line
+        for line in readLog(x_dataDir, x_clock)
+        if line[1] == "1301" and line[2].startswith("財務")
+    ]
+
+
+@pytest.mark.parametrize("x_failure", ["download", "read", "save"])
+def test_002_AC_03_02_no_success_line_when_every_year_fails(
+    finDeps, fakeClock, fakeOpener, dataDir, monkeypatch, x_failure
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildYearReport(2026))
+    if x_failure == "download":
+        replyFourTimes(fakeOpener)
+    elif x_failure == "read":
+        replyZip(fakeOpener, buildZip())
+    else:
+        replyZip(fakeOpener, buildYearZip(2026))
+        p_error = sqlite3.IntegrityError()
+
+        def failToSave(*x_args):
+            raise p_error
+
+        monkeypatch.setattr(store, "save_year", failToSave)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures
+    assert savedPeriods(dataDir) == []
+    assert financialLines(dataDir, fakeClock) == []
+
+
+def test_002_AC_03_02_partial_failure_logs_the_counts_without_success(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener, buildYearReport(2026), buildYearReport(2024))
+    replyZip(fakeOpener, buildYearZip(2026))
+    replyFourTimes(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-12-21")
+
+    service.run_fetch(finDeps, ["1301"], False)
+
+    assert savedPeriods(dataDir) == marchEnds(2026, 2025)
+    assert financialLines(dataDir, fakeClock) == [
+        ("情報", "1301", "財務 一部失敗 書類1件 2年度")
+    ]
