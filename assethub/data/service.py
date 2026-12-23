@@ -96,42 +96,25 @@ def run_fetch(
             elif code not in p_listed:
                 p_companyFailures.append(result.Failure(code, "一覧にない"))
             else:
-                # 片方の想定外の例外で、もう片方を止めない（002-SPEC-04）。
-                p_edinetFailures, p_edinetError = runStage(
+                p_updateEdinet = partial(
+                    updateEdinetSide,
+                    x_deps,
+                    p_edinetClient,
+                    p_rawFiles,
+                    p_dayLog,
+                    p_conn,
                     code,
-                    "EDINET",
-                    partial(
-                        updateEdinetSide,
-                        x_deps,
-                        p_edinetClient,
-                        p_rawFiles,
-                        p_dayLog,
-                        p_conn,
-                        code,
-                        p_itemMap,
-                        p_scanFailure,
-                        p_startedAt,
-                        x_refetch,
-                    ),
+                    p_itemMap,
+                    p_scanFailure,
+                    p_startedAt,
+                    x_refetch,
                 )
-                p_priceFailure, p_priceError = runStage(
-                    code,
-                    "J-Quants",
-                    partial(
-                        updatePrices,
-                        x_deps,
-                        p_client,
-                        p_rawFiles,
-                        p_dayLog,
-                        p_conn,
-                        code,
-                    ),
+                p_updatePrices = partial(
+                    updatePrices, x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
                 )
-                p_companyFailures += p_edinetFailures or []
-                p_found = (p_edinetError, p_priceFailure, p_priceError)
-                p_companyFailures += [
-                    failure for failure in p_found if failure is not None
-                ]
+                p_companyFailures += updateCompanySides(
+                    code, p_updateEdinet, p_updatePrices
+                )
             for failure in p_companyFailures:
                 addFailure(p_failures, p_dayLog, failure)
             p_succeeded = not p_companyFailures
@@ -153,6 +136,21 @@ def run_fetch(
         missingSettings=x_deps.settings.missing_keys(),
     )
     return finishRun(x_deps, p_run, p_dayLog)
+
+
+def updateCompanySides(
+    x_code: str,
+    x_updateEdinet: Callable[[], list[result.Failure]],
+    x_updatePrices: Callable[[], result.Failure | None],
+) -> list[result.Failure]:
+    """1社の財務と株価を順に進め、失敗を返す。
+
+    片方の想定外の例外で、もう片方を止めない（002-SPEC-04、002-SPEC-28）。
+    """
+    p_failures, p_edinetError = runStage(x_code, "EDINET", x_updateEdinet)
+    p_priceFailure, p_priceError = runStage(x_code, "J-Quants", x_updatePrices)
+    p_others = (p_edinetError, p_priceFailure, p_priceError)
+    return (p_failures or []) + [failure for failure in p_others if failure is not None]
 
 
 def runStage[T](
