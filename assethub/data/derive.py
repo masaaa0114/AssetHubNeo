@@ -44,6 +44,8 @@ _DEBT_WORDS = (*_BORROWING_WORDS, "リース")
 # 有価証券も、同じ区分の未対応の行で0と確定できない。投資有価証券は別の科目。
 _SECURITIES_WORDS = ("有価証券",)
 _OTHER_SECURITIES_NAMES = ["投資有価証券"]
+# 有形固定資産の取得は、名前にこの語がある未対応の行で0と確定できない。
+_CAPEX_WORDS = ("固定資産の取得",)
 # 有価証券は、流動資産の区分に加えて、非流動資産の行も見る。
 _NONCURRENT_ASSETS = {
     "日本基準": "jppfs_cor:NoncurrentAssets",
@@ -273,6 +275,10 @@ def confirmZero(
         p_noncurrent = rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
         if mayHoldSecurities(p_noncurrent, x_itemMap):
             p_failure = UNCONFIRMED_TOTAL
+    if p_failure is None and x_item == "capex":
+        p_investing = [row for total in p_sections for row in rowsBelow(x_rows, total)]
+        if mayHoldCapex(p_investing, x_itemMap):
+            p_failure = UNCONFIRMED_TOTAL
     if p_failure is not None:
         return ItemResult(None, MISSING, p_failure)
     return ItemResult(
@@ -337,6 +343,20 @@ def mayHoldSecurities(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
         row for row in x_rows if not hasName(_OTHER_SECURITIES_NAMES, row.row_name)
     ]
     return hasUnknownLine(p_rows, _SECURITIES_WORDS, x_itemMap)
+
+
+def mayHoldCapex(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
+    """無形固定資産だけでない、対応表にない固定資産の取得の行があるか。"""
+    p_rows = [row for row in x_rows if not isIntangibleOnly(row.row_name)]
+    return hasUnknownLine(p_rows, _CAPEX_WORDS, x_itemMap)
+
+
+def isIntangibleOnly(x_rowName: str | None) -> bool:
+    """行の名前が、無形固定資産だけを指すか。"""
+    if x_rowName is None:
+        return False
+    p_name = normalizeName(x_rowName)
+    return "無形固定資産" in p_name and "有形" not in p_name
 
 
 def rowsBelow(x_rows: list[Row], x_total: str | None) -> list[Row]:
