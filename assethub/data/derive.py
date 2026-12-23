@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from assethub.data.extract import BOND_SECTION, DASH, SHARE_SECTION, Row, YearRows
-from assethub.data.items import ITEMS, ItemMap, normalizeName
+from assethub.data.items import ITEMS, ItemMap, hasName, normalizeName
 
 # 状態の値。保存も表示もこの文字。
 HAS_VALUE = "値あり"
@@ -41,6 +41,9 @@ _BORROWING_ITEMS = (
 _BORROWING_WORDS = ("借入", "社債")
 _DEBT_ITEMS = (*_BORROWING_ITEMS, "lease_obligations")
 _DEBT_WORDS = (*_BORROWING_WORDS, "リース")
+# 有価証券も、同じ区分の未対応の行で0と確定できない。投資有価証券は別の科目。
+_SECURITIES_WORDS = ("有価証券",)
+_OTHER_SECURITIES_NAMES = ["投資有価証券"]
 
 # 合計の確認の式。(名前, 左辺 {項目: 符号}, 右辺の項目)。
 _FORMULAS = (
@@ -314,6 +317,11 @@ def mayHoldDebt(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
         return any(
             set(row.merged_items) & set(_BORROWING_ITEMS) for row in x_rows
         ) or hasUnknownDebtLine(x_rows, _BORROWING_WORDS, x_itemMap)
+    if x_item == "securities":
+        p_rows = [
+            row for row in x_rows if not hasName(_OTHER_SECURITIES_NAMES, row.row_name)
+        ]
+        return hasUnknownDebtLine(p_rows, _SECURITIES_WORDS, x_itemMap)
     return x_item in _DEBT_ITEMS and hasUnknownDebtLine(x_rows, _DEBT_WORDS, x_itemMap)
 
 
