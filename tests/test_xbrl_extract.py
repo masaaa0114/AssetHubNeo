@@ -1694,5 +1694,26 @@ def test_003_AC_08_01_adds_no_debt_line_outside_japanese_gaap(x_standard, x_whic
     assert debtRows(p_rows) == []
 
 
+@pytest.mark.parametrize(
+    "x_lines",
+    [[], [("その他有利子負債", "", "")]],
+    ids=["heading-only", "heading-and-group-name"],
+)
+@pytest.mark.parametrize(
+    ("x_which", "x_heading"), [("current", "当期末残高"), ("prior", "当期首残高")]
+)
+def test_003_AC_06_02_marks_a_schedule_without_any_amount_line(
+    x_lines, x_which, x_heading
+):
+    # 003-SPEC-01
+    p_schedule = builders.buildDebtSchedule(debtTable(*x_lines))
+
+    p_rows = extractDebt([*debtFacts(), p_schedule], x_which)
+
+    assert listDebtRows(p_rows) == [
+        (None, None, f"「{x_heading}」の列に金額の行がない")
+    ]
+
+
 def test_003_SPEC_01_does_not_make_a_year_from_the_debt_schedule_alone():
     assert extractDebt([builders.buildDebtSchedule(DEBT_TABLE)]) is None
