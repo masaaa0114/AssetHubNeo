@@ -1475,3 +1475,80 @@ def test_002_AC_09_03_does_not_change_the_rows_passed_in():
     p_before = (list(p_original.rows), list(p_correction.rows))
     derive.overlay(p_original, p_correction)
     assert (p_original.rows, p_correction.rows) == p_before
+
+
+# ここから、借入金等明細表の行の扱い（003-SPEC-01・16・19）。
+def buildDebtLines(*x_names):
+    """借入金等明細表の行。値は百万円単位。"""
+    return [
+        buildRow(
+            f"1-{x_number}",
+            100 * OKU,
+            section=extract.DEBT_SECTION,
+            row_name=x_name,
+        )
+        for x_number, x_name in enumerate(x_names, start=1)
+    ]
+
+
+def test_003_SPEC_01_does_not_take_a_balance_item_from_a_debt_schedule_line():
+    p_lines = buildDebtLines(
+        "短期借入金", "コマーシャル・ペーパー", "長期借入金", "合計"
+    )
+
+    p_results = deriveRows(*buildCurrent(), *p_lines)
+
+    assert p_results == deriveRows(*buildCurrent())
+
+
+@pytest.mark.parametrize("x_newer", [["三"], [None]], ids=["lines", "unreadable-mark"])
+def test_003_SPEC_16_replaces_the_whole_debt_schedule(x_newer):
+    p_original = buildOriginal(*buildDebtLines("一", "二"))
+    p_correction = buildFiled("S100CCCC", 20, *buildDebtLines(*x_newer))
+    # 明細表のない訂正は、前の明細表を残す。
+    p_without = buildFiled("S100DDDD", 25, buildRow(NET_SALES, 480 * OKU))
+
+    p_merged = derive.overlay(derive.overlay(p_original, p_correction), p_without)
+
+    assert [
+        (row.row_name, row.doc_id)
+        for row in p_merged.rows
+        if row.section == extract.DEBT_SECTION
+    ] == [(x_name, "S100CCCC") for x_name in x_newer]
+
+
+DEBT_ITEM_NAMES = (
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+    "lease_obligations",
+)
+
+
+def test_003_AC_08_01_keeps_the_002_results_of_an_ifrs_filing_without_a_schedule():
+    # 003-SPEC-19
+    p_filing = xbrl.read_filing(
+        builders.buildXbrlZip(
+            [
+                builders.buildFact("jpigp_cor:BorrowingsNCLIFRS", "300000000"),
+                builders.buildFact("jpigp_cor:LeaseLiabilitiesCLIFRS", "20000000"),
+                builders.buildFact("jpigp_cor:LeaseLiabilitiesNCLIFRS", "70000000"),
+            ],
+            x_standard="IFRS",
+        )
+    )
+    p_rows = extract.extract_year(p_filing, itemMap(), "current")
+
+    p_results = derive.derive_items(p_rows, itemMap())
+
+    assert [
+        (p_results[item].value, p_results[item].status, p_results[item].reason)
+        for item in DEBT_ITEM_NAMES
+    ] == [
+        (None, "データ不足", "書類に記載がない"),
+        (None, "データ不足", "書類に記載がない"),
+        (None, "データ不足", "書類に記載がない"),
+        (300_000_000, "値あり", None),
+        (90_000_000, "値あり", None),
+    ]

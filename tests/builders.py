@@ -225,6 +225,16 @@ def buildDebtRow(x_name, x_current="－", x_prior="－"):
     return (x_name, x_prior, x_current, "1.5", "－")
 
 
+def buildDebtSchedule(x_html, x_single=False, x_context="CurrentYearDuration"):
+    """借入金等明細表のテキストブロック。x_single は単体の財務諸表の明細表。"""
+    p_name = (
+        "AnnexedDetailedScheduleOfBorrowingsFinancialStatementsTextBlock"
+        if x_single
+        else "AnnexedConsolidatedDetailedScheduleOfBorrowingsTextBlock"
+    )
+    return buildFact(f"jpcrp_cor:{p_name}", x_html, x_context, x_unit=None)
+
+
 def buildXbrlZip(
     x_facts,
     x_sections=None,

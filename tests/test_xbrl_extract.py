@@ -567,6 +567,8 @@ def test_002_AC_04_01_builds_rows_by_section_of_the_calculation():
         ("jppfs_cor:CurrentAssets", p_company),
         ("jppfs_cor:CurrentAssets", "jppfs_cor:CashAndDeposits"),
         ("jppfs_cor:CurrentAssets", "jppfs_cor:CurrentAssets"),
+        # 日本基準で明細表のない書類は、読めない印の行を持つ（003-SPEC-01）。
+        (extract.DEBT_SECTION, "unreadable"),
     ]
 
 
@@ -717,6 +719,11 @@ ALL_BONDS_AND_BORROWINGS = (
 INVENTORY_ITEMS = {"finished_goods", "work_in_process", "raw_materials"}
 
 
+def balanceRows(x_rows):
+    """借入金等明細表を除いた行。"""
+    return [row for row in x_rows.rows if row.section != extract.DEBT_SECTION]
+
+
 def onlyRow(x_rows, x_concept):
     p_found = [row for row in x_rows.rows if row.concept == x_concept]
     assert len(p_found) == 1
@@ -837,7 +844,7 @@ def test_does_not_treat_a_total_with_its_breakdown_as_a_merged_line():
 
     p_rows = extractYear(p_facts, x_sections=p_sections)
 
-    assert [row.merged_items for row in p_rows.rows] == [(), ()]
+    assert [row.merged_items for row in balanceRows(p_rows)] == [(), ()]
 
 
 def test_does_not_take_a_cash_flow_line_by_its_name():
@@ -859,7 +866,7 @@ def test_does_not_keep_a_line_named_other_as_a_merged_line():
 
     p_rows = extractYear(p_facts)
 
-    assert [row.concept for row in p_rows.rows] == ["jppfs_cor:Assets"]
+    assert [row.concept for row in balanceRows(p_rows)] == ["jppfs_cor:Assets"]
 
 
 @pytest.mark.parametrize(
@@ -1524,3 +1531,168 @@ def test_002_AC_04_01_leaves_an_unwritten_treasury_count_missing(x_written):
         derive.MISSING,
         derive.NOT_WRITTEN,
     )
+
+
+# ここから、借入金等明細表の行（003-SPEC-01・16・17・19）。
+def debtTable(*x_lines):
+    return builders.buildDebtTable(list(x_lines))
+
+
+# 当期末は 100、当期首は 90（百万円）。
+DEBT_TABLE = debtTable(
+    builders.buildDebtRow("短期借入金", "100", "90"),
+    builders.buildDebtRow("合計", "100", "90"),
+)
+DEBT_WITHOUT_COLUMN = builders.buildDebtTable(
+    [("短期借入金", "90")], x_header=("区分", "当期首残高\n(百万円)")
+)
+
+
+def debtFacts(x_suffix=""):
+    """当期と前期の値がある、架空の財務。x_suffix は単体の区分。"""
+    return [
+        builders.buildFact("jppfs_cor:Assets", "1", f"CurrentYearInstant{x_suffix}"),
+        builders.buildFact("jppfs_cor:Assets", "1", f"Prior1YearInstant{x_suffix}"),
+    ]
+
+
+def debtRows(x_rows):
+    return [row for row in x_rows.rows if row.section == extract.DEBT_SECTION]
+
+
+def listDebtRows(x_rows):
+    return [(row.row_name, row.value, row.written) for row in debtRows(x_rows)]
+
+
+def extractDebt(x_facts, x_which="current", x_isCorrection=False, **x_options):
+    p_filing = readFacts(*x_facts, **x_options)
+    return extract.extract_year(p_filing, itemMap(), x_which, x_isCorrection)
+
+
+def test_003_SPEC_01_adds_the_lines_of_the_consolidated_debt_schedule():
+    p_rows = extractDebt([*debtFacts(), builders.buildDebtSchedule(DEBT_TABLE)])
+
+    assert [
+        (row.concept, row.row_name, row.value, row.is_total, row.unit)
+        for row in debtRows(p_rows)
+    ] == [
+        ("1-2", "短期借入金", 100_000_000, False, 1_000_000),
+        ("1-3", "合計", 100_000_000, True, 1_000_000),
+    ]
+
+
+def test_003_SPEC_01_reads_the_single_debt_schedule_of_a_single_filing():
+    p_suffix = "_NonConsolidatedMember"
+    p_schedule = builders.buildDebtSchedule(
+        DEBT_TABLE, x_single=True, x_context=f"CurrentYearDuration{p_suffix}"
+    )
+
+    p_rows = extractDebt([*debtFacts(p_suffix), p_schedule], x_consolidated=False)
+
+    assert listDebtRows(p_rows) == [
+        ("短期借入金", 100_000_000, None),
+        ("合計", 100_000_000, None),
+    ]
+
+
+@pytest.mark.parametrize("x_consolidated", [True, False])
+def test_003_SPEC_01_does_not_take_the_debt_schedule_of_the_other_side(x_consolidated):
+    p_suffix = "" if x_consolidated else "_NonConsolidatedMember"
+    p_schedule = builders.buildDebtSchedule(DEBT_TABLE, x_single=x_consolidated)
+
+    p_rows = extractDebt(
+        [*debtFacts(p_suffix), p_schedule], x_consolidated=x_consolidated
+    )
+
+    assert listDebtRows(p_rows) == [(None, None, "明細表がない")]
+
+
+def test_003_SPEC_17_takes_the_opening_balances_for_the_prior_year():
+    p_facts = [*debtFacts(), builders.buildDebtSchedule(DEBT_TABLE)]
+
+    p_rows = extractDebt(p_facts, "prior")
+
+    assert listDebtRows(p_rows) == [
+        ("短期借入金", 90_000_000, None),
+        ("合計", 90_000_000, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_schedules", "x_reason"),
+    [
+        ([], "明細表がない"),
+        ([builders.buildDebtSchedule(None)], "明細表がない"),
+        (
+            [builders.buildDebtSchedule(DEBT_WITHOUT_COLUMN)],
+            "「当期末残高」の列がある表がない",
+        ),
+        (
+            [
+                builders.buildDebtSchedule(
+                    debtTable(builders.buildDebtRow("短期借入金", "未定", "90"))
+                )
+            ],
+            "金額が数値でない",
+        ),
+    ],
+    ids=["no-schedule", "nil", "no-column", "not-a-number"],
+)
+def test_003_SPEC_01_marks_the_schedule_it_cannot_read(x_schedules, x_reason):
+    p_rows = extractDebt([*debtFacts(), *x_schedules])
+
+    assert debtRows(p_rows) == [
+        extract.Row(
+            section=extract.DEBT_SECTION,
+            concept="unreadable",
+            is_total=False,
+            row_name=None,
+            value=None,
+            written=x_reason,
+            sign=1,
+            unit=1,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_schedules", "x_expected"),
+    [
+        ([], []),
+        ([builders.buildDebtSchedule(None)], []),
+        (
+            [builders.buildDebtSchedule(DEBT_WITHOUT_COLUMN)],
+            [(None, None, "「当期末残高」の列がある表がない")],
+        ),
+        (
+            [builders.buildDebtSchedule(DEBT_TABLE)],
+            [("短期借入金", 100_000_000, None), ("合計", 100_000_000, None)],
+        ),
+    ],
+    ids=["no-schedule", "nil", "unreadable", "readable"],
+)
+def test_003_SPEC_16_adds_nothing_for_a_correction_without_a_schedule(
+    x_schedules, x_expected
+):
+    p_rows = extractDebt([*debtFacts(), *x_schedules], x_isCorrection=True)
+
+    assert listDebtRows(p_rows) == x_expected
+
+
+@pytest.mark.parametrize("x_standard", ["IFRS", "US GAAP"])
+@pytest.mark.parametrize("x_which", ["current", "prior"])
+def test_003_AC_08_01_adds_no_debt_line_outside_japanese_gaap(x_standard, x_which):
+    # 003-SPEC-19
+    p_facts = [
+        builders.buildFact("jpigp_cor:AssetsIFRS", "1"),
+        builders.buildFact("jpigp_cor:AssetsIFRS", "1", "Prior1YearInstant"),
+        builders.buildDebtSchedule(DEBT_TABLE),
+    ]
+
+    p_rows = extractDebt(p_facts, x_which, x_standard=x_standard)
+
+    assert debtRows(p_rows) == []
+
+
+def test_003_SPEC_01_does_not_make_a_year_from_the_debt_schedule_alone():
+    assert extractDebt([builders.buildDebtSchedule(DEBT_TABLE)]) is None
