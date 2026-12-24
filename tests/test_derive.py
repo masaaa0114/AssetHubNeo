@@ -366,6 +366,13 @@ def test_002_SPEC_10_records_the_newest_document_used_to_confirm_zero():
 
 
 def test_002_AC_19_02_keeps_lease_as_zero_when_an_other_line_exists():
+    # 日本基準のリース債務を0にするのは、明細表にもない場合（003-SPEC-07）。
+    p_table = builders.buildDebtTable(
+        [
+            builders.buildDebtRow("短期借入金", "100"),
+            builders.buildDebtRow("合計", "100"),
+        ]
+    )
     p_current = "jppfs_cor:OtherCL"
     p_noncurrent = "jppfs_cor:OtherNCL"
     p_filing = xbrl.read_filing(
@@ -375,6 +382,7 @@ def test_002_AC_19_02_keeps_lease_as_zero_when_an_other_line_exists():
                 builders.buildFact(p_current, "100000000", x_name="その他"),
                 builders.buildFact(NONCURRENT, "50000000"),
                 builders.buildFact(p_noncurrent, "50000000", x_name="その他"),
+                builders.buildDebtSchedule(p_table),
             ],
             {
                 "rol_ConsolidatedBalanceSheet": {
@@ -386,7 +394,8 @@ def test_002_AC_19_02_keeps_lease_as_zero_when_an_other_line_exists():
     )
     p_rows = extract.extract_year(p_filing, itemMap(), "current")
     p_result = derive.derive_items(p_rows, itemMap())["lease_obligations"]
-    assertZero(p_result)
+    assert (p_result.value, p_result.status, p_result.reason) == (0, "値あり", None)
+    assert {basis.kind for basis in p_result.basis} == {"明細表から0"}
     assert [row.merged_items for row in p_rows.rows if row.row_name == "その他"] == [
         (),
         (),
@@ -1029,10 +1038,10 @@ def test_002_AC_19_01_keeps_the_items_of_a_merged_line_as_missing():
     )
     for item in p_included:
         assertUnconfirmed(p_results[item], INCLUDED + MERGED_DEBT)
-    # 名前から含まれると分からない項目は、合計の一致で0にする。
-    assertZero(p_results["lease_obligations"])
-    # コマーシャル・ペーパーは、借入、社債のまとめた行の横では0にしない。
-    assertUnconfirmed(p_results["commercial_papers"])
+    # リース債務とコマーシャル・ペーパーは明細表で決める。
+    # この書類には明細表がない（003-SPEC-11、003-SPEC-12）。
+    for item in ("lease_obligations", "commercial_papers"):
+        assertUnconfirmed(p_results[item], "明細表を読み取れない")
     # まとめた行の名前と値は、行として残る。
     assert [
         (row.row_name, row.value, set(row.merged_items))

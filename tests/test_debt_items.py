@@ -1,4 +1,4 @@
-"""借入の5項目を、貸借対照表と明細表の行から決める（003-SPEC-04、06、10、19）。"""
+"""借入の5項目を、貸借対照表と明細表の行から決める（003-SPEC-04、06、10、11、19）。"""
 
 from dataclasses import replace
 from pathlib import Path
@@ -679,3 +679,115 @@ def test_003_AC_05_02_rejects_both_items_over_the_rounding_width():
     p_results = deriveSplit(303, (SHORT_NAME, "200"), (CURRENT_NAME, "100"))
     assertMismatch(p_results[SHORT])
     assertMismatch(p_results[CURRENT])
+
+
+# ここから、明細表が読めない年度（003-SPEC-11）。
+CURRENT_LINE = "jppfs_cor:CurrentPortionOfLongTermLoansPayable"
+
+
+def assertUnreadable(x_result):
+    assert (x_result.value, x_result.status, x_result.reason, x_result.basis) == (
+        None,
+        "データ不足",
+        UNREADABLE,
+        [],
+    )
+
+
+def test_003_AC_01_02_does_not_make_zero_from_an_amount_that_is_not_a_number():
+    p_results = deriveFacts(
+        buildSchedule(("コマーシャル・ペーパー", "未定"), ("合計", "－"))
+    )
+    assertUnreadable(p_results[PAPER])
+
+
+def test_003_AC_06_02_marks_the_items_without_a_line_if_there_is_no_schedule():
+    p_results = deriveFacts()
+    for item in DEBT_ITEMS:
+        assertUnreadable(p_results[item])
+
+
+def test_003_AC_06_03_does_not_take_the_opening_balance():
+    p_header = ("区分", "当期首残高\n(百万円)", "平均利率\n(％)", "返済期限")
+    p_table = builders.buildDebtTable(
+        [("リース債務", "50", "1.5", "－"), ("合計", "50", "－", "－")], p_header
+    )
+    p_results = deriveFacts(builders.buildDebtSchedule(p_table))
+    assertUnreadable(p_results[LEASE])
+
+
+@pytest.mark.parametrize(
+    "x_currentLine", [[], [buildAmount(CURRENT_LINE, None)]], ids=["none", "dash"]
+)
+def test_003_AC_06_04_marks_the_short_line_without_a_current_portion_line(
+    x_currentLine,
+):
+    p_results = deriveFacts(
+        buildAmount(SHORT_LINE, 300), buildAmount(LONG_LINE, 500), *x_currentLine
+    )
+    assertUnreadable(p_results[SHORT])
+    assertUnreadable(p_results[CURRENT])
+    assertValue(p_results[LONG], 500_000_000)
+
+
+def test_003_AC_06_04_keeps_the_balance_values_beside_a_current_portion_line():
+    p_results = deriveFacts(
+        buildAmount(SHORT_LINE, 300),
+        buildAmount(CURRENT_LINE, 100),
+        buildAmount(PAPER_LINE, 20),
+    )
+    assertValue(p_results[SHORT], 300_000_000)
+    assertValue(p_results[CURRENT], 100_000_000)
+    assertValue(p_results[PAPER], 20_000_000)
+
+
+@pytest.mark.parametrize("x_concept", [LEASE_CL, LEASE_NCL])
+def test_003_AC_06_05_does_not_keep_one_lease_line_without_a_schedule(x_concept):
+    # 流動負債と固定負債の合計は、内訳の和と合う。
+    p_sections = {
+        "rol_ConsolidatedBalanceSheet": {
+            "jppfs_cor:CurrentLiabilities": {"jppfs_cor:OtherCL": 1},
+            "jppfs_cor:NoncurrentLiabilities": {x_concept: 1},
+        }
+    }
+    p_results = deriveFacts(
+        buildAmount("jppfs_cor:CurrentLiabilities", 100),
+        buildAmount("jppfs_cor:OtherCL", 100),
+        buildAmount("jppfs_cor:NoncurrentLiabilities", 300),
+        buildAmount(x_concept, 300),
+        x_sections=p_sections,
+    )
+    assertUnreadable(p_results[LEASE])
+
+
+def test_003_AC_06_05_adds_both_lease_lines_without_a_schedule():
+    p_results = deriveFacts(buildAmount(LEASE_CL, 80), buildAmount(LEASE_NCL, 300))
+    assertValue(p_results[LEASE], 380_000_000)
+
+
+def test_003_AC_01_02_does_not_join_a_note_number_and_an_amount():
+    # 注の番号の「1」と金額の「1,234」を、11,234 とも 1,234 ともしない。
+    p_split = "<p>1</p><p>1,234</p>"
+    p_results = deriveFacts(
+        buildAmount(LONG_LINE, 500),
+        buildSchedule(
+            ("短期借入金", p_split),
+            ("コマーシャル・ペーパー", p_split),
+            (LEASE_NONCURRENT_NAME, p_split),
+        ),
+    )
+    for item in (SHORT, CURRENT, PAPER, LEASE):
+        assertUnreadable(p_results[item])
+    assertValue(p_results[LONG], 500_000_000)
+
+
+def test_003_AC_06_04_applies_the_unreadable_schedule_before_an_unreadable_line():
+    # 003-SPEC-11。行がある項目は、読めない行なら 002 の「要確認」のまま。
+    p_results = deriveFacts(
+        builders.buildFact(SHORT_LINE, "不明"),
+        builders.buildFact(LEASE_NCL, "不明"),
+        builders.buildFact(PAPER_LINE, "不明"),
+    )
+    assertUnreadable(p_results[SHORT])
+    assertUnreadable(p_results[LEASE])
+    assert (p_results[PAPER].value, p_results[PAPER].status) == (None, "要確認")
