@@ -20,6 +20,10 @@ SHARE_SECTION = "株式の明細"
 BOND_SECTION = "社債の明細"
 # 借入金等明細表の行の section。
 DEBT_SECTION = "借入金等明細表"
+# 明細の行の区分。貸借対照表などの行として扱わない。
+SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION, DEBT_SECTION)
+# 明細表がないか読めないことを残す、印の行の要素名。
+UNREADABLE_CONCEPT = "unreadable"
 # 以下の要素名は、EDINET タクソノミの要素一覧（ESE140114 の「9」）で確かめた。
 _SHARE_AXIS = "jpcrp_cor:ClassesOfSharesAxis"
 _SHARE_CLASS = "jpcrp_cor:ClassIssuedSharesTotalNumberOfSharesEtc"
@@ -186,7 +190,7 @@ def buildUnreadableRow(x_reason: str) -> Row:
     """明細表がない、または読めないことを残す印の行。"""
     return Row(
         section=DEBT_SECTION,
-        concept="unreadable",
+        concept=UNREADABLE_CONCEPT,
         is_total=False,
         row_name=None,
         value=None,

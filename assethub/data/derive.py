@@ -2,6 +2,7 @@
 
 002-SPEC-09、002-SPEC-10、002-SPEC-11、002-SPEC-12、002-SPEC-13、002-SPEC-14、
 002-SPEC-15、002-SPEC-16、002-SPEC-17、002-SPEC-32、002-SPEC-33。
+日本基準の借入の5項目は、debt_items が決め直す。
 """
 
 import re
@@ -13,6 +14,7 @@ from assethub.data.extract import (
     BOND_SECTION,
     DASH,
     DEBT_SECTION,
+    SCHEDULE_SECTIONS,
     SHARE_SECTION,
     Row,
     YearRows,
@@ -44,8 +46,6 @@ from assethub.data.item_result import (
 )
 from assethub.data.items import ITEMS, ItemMap, hasName, normalizeName
 
-# 明細の行の区分。貸借対照表などの行として扱わず、訂正では丸ごと置き換える。
-_SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION, DEBT_SECTION)
 # 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
 _SHARE_NOTE = re.compile(r"\(?[注※*].*")
 
@@ -93,7 +93,7 @@ def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
     p_lines = [
         row
         for row in x_rows.rows + x_correction.rows
-        if row.section not in _SCHEDULE_SECTIONS
+        if row.section not in SCHEDULE_SECTIONS
     ]
     # 値は要素名ごと、行の置き場所（区分）は区分と要素名ごとに、新しいものを残す。
     p_values = newestByKey(p_lines, lambda x_row: x_row.concept)
@@ -109,7 +109,7 @@ def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
         for row in p_places.values()
     ]
     # 明細は丸ごと置き換える。明細のない書類は、前の明細を変えない。
-    for section in _SCHEDULE_SECTIONS:
+    for section in SCHEDULE_SECTIONS:
         p_schedules = [
             [row for row in year.rows if row.section == section]
             for year in (x_rows, x_correction)
@@ -142,7 +142,7 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
     # 「－」の行は、記載がないものと同じ。
     p_recorded = [row for row in x_rows.rows if row.written != DASH]
     # 明細の行は値を持たないので、項目を探す対象にしない。
-    p_lines = [row for row in p_recorded if row.section not in _SCHEDULE_SECTIONS]
+    p_lines = [row for row in p_recorded if row.section not in SCHEDULE_SECTIONS]
     p_results = {}
     for item, definition in ITEMS.items():
         p_concepts = x_itemMap.concepts(item, x_rows.standard, x_rows.consolidated)

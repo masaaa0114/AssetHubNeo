@@ -5,10 +5,10 @@
 
 from assethub.data import debt_schedule
 from assethub.data.extract import (
-    BOND_SECTION,
     DASH,
     DEBT_SECTION,
-    SHARE_SECTION,
+    SCHEDULE_SECTIONS,
+    UNREADABLE_CONCEPT,
     Row,
     YearRows,
 )
@@ -42,13 +42,12 @@ def deriveDebtItems(
     """
     p_schedule = [row for row in x_rows.rows if row.section == DEBT_SECTION]
     # 明細表が読めない年度は、002 の結果のままにする。
-    if any(row.concept == "unreadable" for row in p_schedule):
+    if any(row.concept == UNREADABLE_CONCEPT for row in p_schedule):
         return {item: x_results[item] for item in _ITEMS}
     p_lines = [
         row
         for row in x_rows.rows
-        if row.section not in (SHARE_SECTION, BOND_SECTION, DEBT_SECTION)
-        and row.written != DASH
+        if row.section not in SCHEDULE_SECTIONS and row.written != DASH
     ]
     p_results = {}
     for item in _ITEMS:
@@ -64,8 +63,10 @@ def deriveDebtItems(
 
 def scheduleRows(x_schedule: list[Row], x_item: str) -> list[Row]:
     """明細表の行のうち、項目に当たる行。リース債務は全部の区分。"""
-    p_lines = ((row, debt_schedule.classify(row.row_name)) for row in x_schedule)
-    return [row for row, line in p_lines if line is not None and line.item == x_item]
+    p_classified = ((row, debt_schedule.classify(row.row_name)) for row in x_schedule)
+    return [
+        row for row, line in p_classified if line is not None and line.item == x_item
+    ]
 
 
 def hasBalanceLine(
