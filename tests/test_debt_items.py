@@ -213,3 +213,157 @@ def test_003_AC_08_02_saves_the_ifrs_lease_line_without_an_unreadable_reason():
     )
     assertValue(p_results[LEASE], 300_000_000)
     assert all(p_results[item].reason != UNREADABLE for item in DEBT_ITEMS)
+
+
+UNCONFIRMED = "書類に記載がなく、合計で確かめられない"
+
+
+def assertUnconfirmed(x_result):
+    assert (x_result.value, x_result.status, x_result.reason, x_result.basis) == (
+        None,
+        "データ不足",
+        UNCONFIRMED,
+        [],
+    )
+
+
+def buildTables(*x_tables):
+    """表が複数ある明細表の事実。x_tables の要素は (行の名前, 当期末残高) の並び。"""
+    p_html = "".join(
+        builders.buildDebtTable(
+            [builders.buildDebtRow(name, current) for name, current in x_lines]
+        )
+        for x_lines in x_tables
+    )
+    return builders.buildDebtSchedule(p_html)
+
+
+def basisNames(x_rows, x_result):
+    """根拠の (種類, 行の名前)。"""
+    p_names = {(row.section, row.concept): row.row_name for row in x_rows.rows}
+    return [
+        (basis.kind, p_names[basis.section, basis.concept]) for basis in x_result.basis
+    ]
+
+
+def test_003_AC_04_01_makes_zero_from_the_schedule_and_records_the_rows():
+    p_rows = extractRows(
+        [
+            buildSchedule(
+                ("短期借入金", "100"),
+                ("1年以内に返済予定のリース債務", "－"),
+                ("その他有利子負債", "7"),
+                ("合計", "107"),
+            )
+        ]
+    )
+    p_results = deriveRows(p_rows)
+    for item in (LEASE, PAPER):
+        assertValue(p_results[item], 0)
+        assert p_results[item].unit == 1_000_000
+    # 合計の行と足した行。項目の「－」の行も、使った行として残す。
+    assert basisNames(p_rows, p_results[LEASE]) == [
+        ("明細表から0", "短期借入金"),
+        ("明細表から0", "1年以内に返済予定のリース債務"),
+        ("明細表から0", "その他有利子負債"),
+        ("明細表から0", "合計"),
+    ]
+    assert basisNames(p_rows, p_results[PAPER]) == [
+        ("明細表から0", "短期借入金"),
+        ("明細表から0", "その他有利子負債"),
+        ("明細表から0", "合計"),
+    ]
+
+
+def test_003_AC_04_01_keeps_the_document_of_the_schedule_for_zero():
+    p_extracted = extractRows([buildSchedule(("短期借入金", "100"), ("合計", "100"))])
+    p_rows = replace(
+        p_extracted,
+        rows=[
+            replace(
+                row,
+                doc_id="S100BBBB"
+                if row.section == extract.DEBT_SECTION
+                else "S100AAAA",
+            )
+            for row in p_extracted.rows
+        ],
+    )
+    assert deriveRows(p_rows)[PAPER].doc_id == "S100BBBB"
+
+
+def test_003_AC_04_01_needs_every_table_to_agree_with_its_total():
+    p_first = (("短期借入金", "100"), ("合計", "100"))
+    p_second = (("その他有利子負債", "7"), ("合計", "7"))
+    p_rows = extractRows([buildTables(p_first, p_second)])
+    p_result = deriveRows(p_rows)[PAPER]
+    assertValue(p_result, 0)
+    assert [name for _, name in basisNames(p_rows, p_result)] == [
+        "短期借入金",
+        "合計",
+        "その他有利子負債",
+        "合計",
+    ]
+
+
+@pytest.mark.parametrize(
+    "x_second",
+    [
+        (("その他有利子負債", "7"),),
+        (("その他有利子負債", "7"), ("合計", "－")),
+        (("その他有利子負債", "7"), ("合計", "99")),
+    ],
+)
+def test_003_AC_04_02_does_not_make_zero_if_any_table_is_unconfirmed(x_second):
+    p_first = (("短期借入金", "100"), ("合計", "100"))
+    assertUnconfirmed(deriveFacts(buildTables(p_first, x_second))[PAPER])
+
+
+@pytest.mark.parametrize(
+    "x_total",
+    [(("合計", "300"),), (("合計", "－"),), ()],
+)
+def test_003_AC_04_02_does_not_make_the_dash_lease_zero_without_the_total(x_total):
+    p_results = deriveFacts(
+        buildSchedule(("短期借入金", "200"), ("リース債務", "－"), *x_total)
+    )
+    assertUnconfirmed(p_results[LEASE])
+    assertUnconfirmed(p_results[PAPER])
+    assertValue(p_results[SHORT], 200_000_000)
+
+
+@pytest.mark.parametrize(("x_total", "x_isZero"), [("302", True), ("303", False)])
+def test_003_AC_04_03_allows_one_unit_of_rounding_for_each_added_row(x_total, x_isZero):
+    # 「－」の行は足した行に数えないので、幅は2百万円。
+    p_result = deriveFacts(
+        buildSchedule(
+            ("短期借入金", "100"),
+            ("長期借入金", "200"),
+            ("リース債務", "－"),
+            ("合計", x_total),
+        )
+    )[LEASE]
+    if x_isZero:
+        assertValue(p_result, 0)
+    else:
+        assertUnconfirmed(p_result)
+
+
+@pytest.mark.parametrize(
+    "x_name", ["ノンリコース借入金", "リース未払金", "コマーシャルペーパー"]
+)
+def test_003_AC_04_02_does_not_make_zero_with_an_unknown_debt_row(x_name):
+    # 003-SPEC-03
+    p_results = deriveFacts(buildSchedule((x_name, "50"), ("合計", "50")))
+    for item in DEBT_ITEMS:
+        assertUnconfirmed(p_results[item])
+
+
+def test_003_AC_04_01_ignores_an_unknown_debt_row_without_an_amount():
+    # 003-SPEC-03
+    p_results = deriveFacts(
+        buildSchedule(
+            ("ノンリコース借入金", "－"), ("短期借入金", "100"), ("合計", "100")
+        )
+    )
+    assertValue(p_results[PAPER], 0)
