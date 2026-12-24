@@ -9,7 +9,14 @@ from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-from assethub.data.extract import BOND_SECTION, DASH, SHARE_SECTION, Row, YearRows
+from assethub.data.extract import (
+    BOND_SECTION,
+    DASH,
+    DEBT_SECTION,
+    SHARE_SECTION,
+    Row,
+    YearRows,
+)
 from assethub.data.items import ITEMS, ItemMap, hasName, normalizeName
 
 # 状態の値。保存も表示もこの文字。
@@ -26,8 +33,8 @@ UNCONFIRMED_PART = "足す行を確かめられない"
 # 後ろに、書類の科目名を続ける。
 IN_MERGED_LINE = "まとめた科目に含まれる："
 UNREADABLE_SCHEDULE = "明細を読み取れない"
-# 値を持たない明細の行の区分。
-_SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION)
+# 明細の行の区分。貸借対照表などの行として扱わず、訂正では丸ごと置き換える。
+_SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION, DEBT_SECTION)
 # 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
 _SHARE_NOTE = re.compile(r"\(?[注※*].*")
 
