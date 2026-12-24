@@ -84,7 +84,7 @@ def deriveDebtItems(
     if (
         p_shortLine is not None
         and p_balances[_CURRENT][0] is None
-        and sum(row.value for row in p_current if row.written is None) > 0
+        and hasPositiveAmount(p_current)
     ):
         p_results.update(
             splitShortLine(
@@ -96,6 +96,11 @@ def deriveDebtItems(
             )
         )
     return p_results
+
+
+def hasPositiveAmount(x_used: list[Row]) -> bool:
+    """明細表の行に、0より大きい金額があるか。"""
+    return any(row.written is None and row.value > 0 for row in x_used)
 
 
 def splitShortLine(
@@ -127,10 +132,9 @@ def shortFromSchedule(
     x_short: list[Row], x_current: list[Row], x_schedule: list[Row]
 ) -> ItemResult:
     """分けた後の短期借入金。明細表に金額がなければ0。"""
-    if any(row.written is None for row in x_short):
-        return fromSchedule(x_short)
     # どの項目か分からない借入の行があれば、0にしない（003-SPEC-03）。
-    if any(isUnknownDebtRow(row) for row in x_schedule):
+    p_isZero = all(row.written is not None for row in x_short)
+    if p_isZero and any(isUnknownDebtRow(row) for row in x_schedule):
         return unconfirmed()
     if x_short:
         return fromSchedule(x_short)
