@@ -118,7 +118,6 @@ DOUBTED_NAMES = [
     ("long_term_borrowings", "IFRS", "リースに係る負債"),
     ("lease_obligations", "IFRS", "社債等"),
     ("commercial_papers", "IFRS", "コマーシャルペーパー等"),
-    ("commercial_papers", "IFRS", "リースに係る負債"),
     ("retained_earnings", "日本基準", "その他の利益剰余金"),
     ("treasury_shares", "IFRS", "自己株式申込証拠金"),
     ("sga_expenses", "日本基準", "販売費"),
@@ -159,6 +158,8 @@ def test_003_SPEC_14_doubts_zero_beside_an_unknown_line_with_a_word(
         ("share_buybacks", "日本基準", "子会社の自己株式の取得による支出"),
         ("share_buybacks", "日本基準", "自己株式の処分による収入"),
         ("share_buybacks", "IFRS", "自己株式の売却による収入"),
+        # コマーシャル・ペーパーの語に、リースはない。
+        ("commercial_papers", "IFRS", "リースに係る負債"),
         # 日本基準の借入の5項目は、002 の語のまま。
         ("commercial_papers", "日本基準", "コマーシャルペーパー等"),
     ],
@@ -205,7 +206,7 @@ def test_003_SPEC_14_looks_at_the_lines_below_a_subtotal():
         *buildSection(IFRS_NONCURRENT, 50, {OTHER: 50}, row_name="その他"),
         x_standard="IFRS",
     )
-    assertDoubted(p_results["commercial_papers"], [OTHER, UNKNOWN])
+    assertDoubted(p_results["commercial_papers"], [UNKNOWN])
     assertDoubted(p_results["lease_obligations"], [OTHER])
 
 
