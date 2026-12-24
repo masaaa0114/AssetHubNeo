@@ -127,8 +127,12 @@ def test_003_AC_12_01_interval_id_is_only_on_interval_tests():
 
 
 def test_003_AC_12_02_rule_check_tests_carry_the_finding_id():
-    # 命名規則を確かめるテストは、名前に naming を持つ。
-    p_names = [p_name for p_name in listTestNames() if "naming" in p_name]
+    # 命名規則を確かめるテストは、名前に naming_rule か naming_check を持つ。
+    p_names = [
+        p_name
+        for p_name in listTestNames()
+        if "naming_rule" in p_name or "naming_check" in p_name
+    ]
 
     assert len(p_names) >= 4
     assert [p_name for p_name in p_names if "002_AC_13_01" in p_name] == []
