@@ -19,6 +19,8 @@ _UNITS = {"(円)": 1, "(千円)": 1_000, "(百万円)": 1_000_000}
 _AMOUNT = re.compile(r"\d{1,3}(,\d{3})*", re.ASCII)
 # 「－」と数える文字（NFKC の後。全角の「－」は「-」になる）。
 _DASHES = frozenset("-\u2010\u2013\u2014\u2015\u2212")
+# readTableCells の表の1行。{列の番号: (部品の組, 結合する行数)}。
+_Cells = dict[int, tuple[tuple[str, ...], int]]
 
 
 class UnreadableSchedule(Exception):
@@ -47,14 +49,12 @@ def readSchedule(x_html: str, x_which: str) -> list[Row]:
     return p_rows
 
 
-def joinCell(x_row: dict[int, tuple[tuple[str, ...], int]], x_column: int) -> str:
+def joinCell(x_row: _Cells, x_column: int) -> str:
     """欄の部品をつないだ文字。欄がなければ空。"""
     return "".join(x_row.get(x_column, ((), 1))[0])
 
 
-def findHeading(
-    x_table: list[dict[int, tuple[tuple[str, ...], int]]], x_heading: str
-) -> tuple[int, int] | None:
+def findHeading(x_table: list[_Cells], x_heading: str) -> tuple[int, int] | None:
     """読む列の見出しの (行の位置, 列の番号)。なければ None。"""
     for i, row in enumerate(x_table):
         for column in row:
@@ -64,7 +64,7 @@ def findHeading(
 
 
 def readTableRows(
-    x_table: list[dict[int, tuple[tuple[str, ...], int]]],
+    x_table: list[_Cells],
     x_tableNumber: int,
     x_headingIndex: int,
     x_column: int,
