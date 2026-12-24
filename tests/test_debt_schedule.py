@@ -316,6 +316,40 @@ def test_003_AC_01_02_a_split_amount_is_not_joined(x_text, x_which):
     assertUnreadable(p_html, x_which, BAD_AMOUNT)
 
 
+@pytest.mark.parametrize("x_which", ["current", "prior"])
+@pytest.mark.parametrize(
+    "x_text",
+    [
+        # 上付き・下付きの注の番号（¹1,234、²1,234、1,234⁴、₁1,234）。
+        "\u00b91,234",
+        "\u00b21,234",
+        "1,234\u2074",
+        "\u20811,234",
+        "<p>&sup1;1,234</p>",
+        # 注の番号だけの欄（¹）。
+        "\u00b9",
+        # 丸数字（①、⑩、㉑）。
+        "\u24601,234",
+        "\u24691,234",
+        "\u32511,234",
+        # 数字とカンマの1文字（U+1F102）。NFKC では「1,234」になる。
+        "\U0001f102234",
+        # 太字の数字の形をした文字（U+1D7CF）。
+        "\U0001d7cf1,234",
+        # ⑴、㈠、⒈。
+        "\u24741,234",
+        "\u32201,234",
+        "\u24881,234",
+    ],
+)
+def test_003_AC_01_02_a_note_mark_character_is_not_read_as_a_digit(x_text, x_which):
+    p_html = builders.buildDebtTable(
+        [builders.buildDebtRow("短期借入金", x_text, x_text)]
+    )
+
+    assertUnreadable(p_html, x_which, BAD_AMOUNT)
+
+
 @pytest.mark.parametrize(
     "x_name", ["1年以内に返済予定の長期借入金", "リース債務", "合計"]
 )
