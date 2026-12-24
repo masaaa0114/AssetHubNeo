@@ -882,6 +882,8 @@ def test_003_AC_14_01_covers_all_three_beside_a_line_merging_only_some_of_them()
 def test_003_AC_14_02_does_not_use_the_schedule_beside_an_unknown_line(x_totals):
     p_results = deriveFacts(
         buildUnknownLine(),
+        # 下の階層を持つ小計の行。
+        buildAmount("jppfs_cor:OtherCL", 50),
         buildSchedule(*BORROWING_SCHEDULE),
         x_sections=buildLinks(x_totals),
     )

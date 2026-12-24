@@ -1,7 +1,7 @@
 """借入の5項目を、貸借対照表の行と明細表の行から決める。入出力はしない。
 
 003-SPEC-03、003-SPEC-04、003-SPEC-05、003-SPEC-06、003-SPEC-07、003-SPEC-08、
-003-SPEC-09、003-SPEC-10、003-SPEC-11。
+003-SPEC-09、003-SPEC-10、003-SPEC-11、003-SPEC-12、003-SPEC-13。
 """
 
 from dataclasses import replace
@@ -19,6 +19,7 @@ from assethub.data.item_result import (
     ADDED_LINE,
     FROM_SCHEDULE,
     HAS_VALUE,
+    IN_MERGED_LINE,
     MISMATCH,
     MISSING,
     UNCONFIRMED_TOTAL,
@@ -29,8 +30,10 @@ from assethub.data.item_result import (
     findByConcept,
     findMergedRow,
     findRow,
+    hasUnknownLine,
     matchesTotal,
     newestDocId,
+    rowsBelow,
 )
 from assethub.data.items import ItemMap, normalizeName
 
@@ -46,6 +49,12 @@ _ITEMS = (
     "lease_obligations",
 )
 _THREE_BORROWINGS = (_SHORT, _CURRENT, _LONG)
+# 対応表にない「借入」の行を探す、負債の区分。銀行は Liabilities だけを持つ。
+_LIABILITY_TOTALS = (
+    "jppfs_cor:Liabilities",
+    "jppfs_cor:CurrentLiabilities",
+    "jppfs_cor:NoncurrentLiabilities",
+)
 # 名前にこの語がある行は、借入の5項目のどれかかもしれない。
 _DEBT_WORDS = ("借入", "リース", "コマーシャル")
 
@@ -68,8 +77,10 @@ def deriveDebtItems(
     p_balances = {
         item: balanceRows(p_lines, item, x_rows, x_itemMap) for item in _ITEMS
     }
+    # 三つの借入金に明細表を使わない年度は、下で決めた結果に置き換える。
+    p_unused = decideUnused(p_schedule, p_balances, p_lines, x_itemMap, x_results)
     if any(row.concept == UNREADABLE_CONCEPT for row in p_schedule):
-        return decideUnreadable(p_balances, p_lines, x_results)
+        return decideUnreadable(p_balances, x_results) | p_unused
     p_canBeZero = isZeroConfirmed(p_schedule)
     p_results = {}
     for item in _ITEMS:
@@ -98,13 +109,60 @@ def deriveDebtItems(
                 x_results[_SHORT],
             )
         )
+    return p_results | p_unused
+
+
+def decideUnused(
+    x_schedule: list[Row],
+    x_balances: dict[str, list[Row | None]],
+    x_lines: list[Row],
+    x_itemMap: ItemMap,
+    x_results: dict[str, ItemResult],
+) -> dict[str, ItemResult]:
+    """明細表を使わない三つの借入金の結果。使える年度は空。
+
+    銀行（003-SPEC-13）は、002 の結果のままにする。まとめた行か知らない借入の行が
+    ある年度（003-SPEC-12）は、行がある項目は 002 の結果、ない項目は「データ不足」。
+    """
+    if isBankSchedule(x_schedule):
+        return {item: x_results[item] for item in _THREE_BORROWINGS}
+    p_merged = next(
+        (row for row in x_lines if set(row.merged_items) & set(_THREE_BORROWINGS)),
+        None,
+    )
+    if p_merged is None and not hasUnknownBorrowingLine(x_lines, x_itemMap):
+        return {}
+    p_results = {}
+    for item in _THREE_BORROWINGS:
+        p_holder = findMergedRow(x_lines, item) or p_merged
+        if x_balances[item][0] is not None:
+            p_results[item] = x_results[item]
+        elif p_holder is not None:
+            p_reason = f"{IN_MERGED_LINE}{p_holder.row_name}"
+            p_results[item] = ItemResult(None, MISSING, p_reason)
+        else:
+            p_results[item] = unconfirmed()
     return p_results
 
 
+def isBankSchedule(x_schedule: list[Row]) -> bool:
+    """借入金が「借用金」で書かれた、銀行の明細表か。"""
+    return any(
+        row.row_name is not None and "借用金" in normalizeName(row.row_name)
+        for row in x_schedule
+    )
+
+
+def hasUnknownBorrowingLine(x_lines: list[Row], x_itemMap: ItemMap) -> bool:
+    """負債の区分と下の階層に、対応表にない「借入」の行があるか。"""
+    return any(
+        hasUnknownLine(rowsBelow(x_lines, total), ("借入",), x_itemMap)
+        for total in _LIABILITY_TOTALS
+    )
+
+
 def decideUnreadable(
-    x_balances: dict[str, list[Row | None]],
-    x_lines: list[Row],
-    x_results: dict[str, ItemResult],
+    x_balances: dict[str, list[Row | None]], x_results: dict[str, ItemResult]
 ) -> dict[str, ItemResult]:
     """明細表が読めない年度（003-SPEC-11）。
 
@@ -117,9 +175,6 @@ def decideUnreadable(
         # 1年内の行がなければ、短期借入金の行は1年内の分を含むかもしれない。
         if item == _SHORT and x_balances[_CURRENT][0] is None:
             p_isUndecided = True
-        # まとめた行に含まれる借入金は、明細表を使わないので除く（003-SPEC-12）。
-        if item in _THREE_BORROWINGS and findMergedRow(x_lines, item):
-            p_isUndecided = False
         p_results[item] = (
             ItemResult(None, MISSING, UNREADABLE_DEBT_SCHEDULE)
             if p_isUndecided
@@ -301,7 +356,13 @@ def isZeroConfirmed(x_schedule: list[Row]) -> bool:
 
     どの項目か分からない借入の行に金額がなく、すべての表で合計が合う場合。
     """
-    if any(isUnknownDebtRow(row) for row in x_schedule):
+    p_unknown = [row for row in x_schedule if isUnknownDebtRow(row)]
+    # 銀行の「借用金」の内訳の「借入金」は、分からない行としない（003-SPEC-13）。
+    if isBankSchedule(x_schedule):
+        p_unknown = [
+            row for row in p_unknown if normalizeName(row.row_name) != "借入金"
+        ]
+    if p_unknown:
         return False
     p_tables = {}
     for row in x_schedule:
