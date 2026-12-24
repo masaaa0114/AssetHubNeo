@@ -56,6 +56,8 @@ class RunResult:
     # 結果ファイルを書いた後に、どちらかを入れる。
     resultPath: Path | None = None
     resultError: str | None = None
+    # 保存で値か状態が変わった項目。結果ファイルには取り直しのときだけ出す。
+    changes: Sequence[store.ItemChange] = ()
 
     @property
     def successCount(self) -> int:
@@ -114,7 +116,7 @@ def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
         "失敗" if p_listReasons else "成功",
         " / ".join(p_listReasons) or None,
     )
-    p_sections = (
+    p_sections = [
         ("実行", ("実行日時", "命令の種類", "指定した証券コード"), [p_runRow]),
         ("一覧の取得", ("成否", "理由"), [p_listRow]),
         (
@@ -137,7 +139,19 @@ def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
             ("項目の名前",),
             [(name,) for name in x_result.missingSettings],
         ),
-    )
+    ]
+    if x_result.command == "refetch":
+        p_header = (
+            "証券コード",
+            "決算期",
+            "項目",
+            "変更前",
+            "変更後",
+            "書類 ID",
+            "対象",
+        )
+        p_rows = [changeRow(change) for change in x_result.changes]
+        p_sections.append(("取り直しで変わった項目", p_header, p_rows))
     p_lines = ["# 実行の結果"]
     for title, header, rows in p_sections:
         p_lines.extend(("", f"## {title}", ""))
@@ -148,6 +162,18 @@ def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
         p_lines.append(tableLine(["---"] * len(header), x_secrets))
         p_lines.extend(tableLine(row, x_secrets) for row in rows)
     return "\n".join(p_lines) + "\n"
+
+
+def changeRow(x_change: store.ItemChange) -> tuple[str, ...]:
+    return (
+        x_change.code,
+        x_change.period_end.isoformat(),
+        ITEMS[x_change.item].label,
+        x_change.old_value,
+        x_change.new_value,
+        x_change.doc_id,
+        "対象" if x_change.isTarget else "対象外",
+    )
 
 
 def companyRow(x_company: CompanyResult) -> tuple[str | None, ...]:
