@@ -17,6 +17,8 @@ PRICE_LABELS = dict(
 )
 # 保存されている年度や株価がないときの表示。
 NOT_SAVED = "保存なし"
+# 「取り直しで変わった項目」の章の列。
+CHANGE_HEADER = ("証券コード", "決算期", "項目", "変更前", "変更後", "書類 ID", "対象")
 
 
 @dataclass(frozen=True)
@@ -141,17 +143,8 @@ def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
         ),
     ]
     if x_result.command == "refetch":
-        p_header = (
-            "証券コード",
-            "決算期",
-            "項目",
-            "変更前",
-            "変更後",
-            "書類 ID",
-            "対象",
-        )
         p_rows = [changeRow(change) for change in x_result.changes]
-        p_sections.append(("取り直しで変わった項目", p_header, p_rows))
+        p_sections.append(("取り直しで変わった項目", CHANGE_HEADER, p_rows))
     p_lines = ["# 実行の結果"]
     for title, header, rows in p_sections:
         p_lines.extend(("", f"## {title}", ""))
