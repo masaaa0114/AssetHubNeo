@@ -17,6 +17,8 @@ NO_SECTION = "-"
 # 株式の明細と社債の明細の行の section。
 SHARE_SECTION = "株式の明細"
 BOND_SECTION = "社債の明細"
+# 借入金等明細表の行の section。
+DEBT_SECTION = "借入金等明細表"
 # 以下の要素名は、EDINET タクソノミの要素一覧（ESE140114 の「9」）で確かめた。
 _SHARE_AXIS = "jpcrp_cor:ClassesOfSharesAxis"
 _SHARE_CLASS = "jpcrp_cor:ClassIssuedSharesTotalNumberOfSharesEtc"
