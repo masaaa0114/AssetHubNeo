@@ -41,14 +41,7 @@ def findDoubtfulLines(
 
     x_rows は「－」と明細の行を除いた行、x_total は区分の合計の要素名。
     """
-    p_lines = [row for row in x_rows if row.section == x_total and not row.is_total]
-    if not isJapaneseDebtItem(x_item, x_standard):
-        p_lines = expandSubtotals(x_rows, p_lines)
-    if x_item == "securities":
-        p_lines += rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
-    # 有形固定資産の取得は、投資活動の下の階層まで見る。
-    if x_item == "capex":
-        p_lines = rowsBelow(x_rows, x_total)
+    p_lines = linesToCheck(x_rows, x_item, x_total, x_standard)
     p_rule = x_itemMap.doubts.get(x_item, DoubtRule())
     p_found = [
         row for row in p_lines if isDoubtfulName(row, x_item, x_standard, p_rule)
@@ -61,6 +54,21 @@ def findDoubtfulLines(
             row for row in p_lines if set(row.merged_items) & set(_MERGED_WITH_PAPERS)
         ]
     return p_found
+
+
+def linesToCheck(
+    x_rows: list[Row], x_item: str, x_total: str, x_standard: str | None
+) -> list[Row]:
+    """条件を当てる行。区分の内訳の行で、項目によっては下の階層まで見る。"""
+    # 有形固定資産の取得は、投資活動の下の階層まで見る。
+    if x_item == "capex":
+        return rowsBelow(x_rows, x_total)
+    p_lines = [row for row in x_rows if row.section == x_total and not row.is_total]
+    if not isJapaneseDebtItem(x_item, x_standard):
+        p_lines = expandSubtotals(x_rows, p_lines)
+    if x_item == "securities":
+        p_lines += rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
+    return p_lines
 
 
 def expandSubtotals(x_rows: list[Row], x_lines: list[Row]) -> list[Row]:

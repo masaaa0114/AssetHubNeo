@@ -31,7 +31,6 @@ from assethub.data.item_result import (
     UNCONFIRMED_TOTAL,
     UNREADABLE_SCHEDULE,
     ZERO_BY_TOTAL,
-    # このファイルでは使わないが、ここから読み込む側がある。
     Basis,
     ItemResult,
     buildBasis,
