@@ -1275,3 +1275,178 @@ def test_003_AC_07_02_failed_save_keeps_the_previous_value_and_basis(
     p_name = "short_term_borrowings"
     assert p_saved.items[p_name] == p_items[p_name]
     assert p_saved.rows == p_year
+
+
+# ここから、保存が返す「変わった項目」（003-SPEC-18）。
+
+
+def buildItemChange(x_item, x_old, x_new, x_isTarget):
+    """buildYear の年度の変化1件。元になった書類は訂正。"""
+    return store.ItemChange(
+        code="8035",
+        period_end=date(2026, 3, 31),
+        item=x_item,
+        old_value=x_old,
+        new_value=x_new,
+        doc_id="S100BBBB",
+        isTarget=x_isTarget,
+    )
+
+
+def saveTwice(x_conn, x_clock, x_item, x_old, x_new):
+    """項目1つだけを x_old から x_new に変えて保存し、2回目の戻り値を返す。"""
+    p_year, p_items = buildYear(x_clock.now())
+    saveYear(x_conn, p_year, {**p_items, x_item: x_old}, x_clock.now())
+    x_clock.advance(86400)
+    return store.save_year(
+        x_conn,
+        "8035",
+        buildPlan(),
+        p_year,
+        {**p_items, x_item: x_new},
+        x_clock.now(),
+    )
+
+
+def buildAmount(x_value):
+    return derive.ItemResult(
+        x_value, derive.HAS_VALUE, unit=1_000_000, doc_id="S100BBBB"
+    )
+
+
+def test_003_AC_16_01_changed_lease_obligations_are_returned_as_target(
+    dataDir, fakeClock
+):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+
+        p_changes = saveTwice(
+            p_conn,
+            fakeClock,
+            "lease_obligations",
+            buildAmount(0),
+            buildAmount(38_000_000),
+        )
+
+    assert p_changes == [
+        buildItemChange("lease_obligations", "0", "38000000", True),
+    ]
+
+
+def test_003_AC_13_04_lease_change_from_zero_is_kept_in_history(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+
+        p_changes = saveTwice(
+            p_conn,
+            fakeClock,
+            "lease_obligations",
+            buildAmount(0),
+            buildAmount(38_342_000_000),
+        )
+
+        assert readHistory(p_conn) == [
+            buildChange("lease_obligations", "0", "38342000000")
+        ]
+    assert p_changes == [
+        buildItemChange("lease_obligations", "0", "38342000000", True),
+    ]
+
+
+def test_003_AC_16_02_changed_sales_are_returned_as_not_target(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, *buildOriginalYear(fakeClock.now()), fakeClock.now())
+        fakeClock.advance(86400)
+        p_year, p_items = buildYear(fakeClock.now())
+
+        p_changes = store.save_year(
+            p_conn, "8035", buildPlan(), p_year, p_items, fakeClock.now()
+        )
+
+    # 行の変化は履歴だけに残り、項目の一覧には入らない。
+    assert p_changes == [buildItemChange("net_sales", "400", "500", False)]
+
+
+@pytest.mark.parametrize(
+    "x_item",
+    [
+        "short_term_borrowings",
+        "commercial_papers",
+        "current_portion_of_long_term_borrowings",
+        "long_term_borrowings",
+        "lease_obligations",
+    ],
+)
+def test_003_SPEC_18_five_debt_items_are_target_even_when_missing(
+    dataDir, fakeClock, x_item
+):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+
+        p_changes = saveTwice(
+            p_conn, fakeClock, x_item, buildAmount(0), derive.notWritten()
+        )
+
+    assert [change for change in p_changes if change.item == x_item] == [
+        buildItemChange(x_item, "0", "データ不足", True)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_kinds", "x_isTarget"),
+    [
+        ([item_result.DOUBTFUL_LINE], True),
+        ([item_result.DOUBTFUL_LINE, item_result.OTHER_AMOUNT], True),
+        ([], False),
+    ],
+)
+def test_003_SPEC_18_missing_by_doubtful_line_is_target(
+    dataDir, fakeClock, x_kinds, x_isTarget
+):
+    p_new = derive.ItemResult(
+        None,
+        derive.MISSING,
+        item_result.UNCONFIRMED_TOTAL,
+        basis=[derive.Basis(kind, "c:Total", "c:Part") for kind in x_kinds],
+    )
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+
+        p_changes = saveTwice(p_conn, fakeClock, "gross_profit", buildAmount(0), p_new)
+
+    assert p_changes == [buildItemChange("gross_profit", "0", "データ不足", x_isTarget)]
+
+
+def test_003_SPEC_18_returned_values_are_written_as_in_history(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+
+        p_changes = saveTwice(p_conn, fakeClock, "net_sales", HAS_500, REVIEW_500)
+
+    assert p_changes == [buildItemChange("net_sales", "500", "要確認:500", False)]
+
+
+def test_003_SPEC_18_first_year_and_reason_only_change_return_nothing(
+    dataDir, fakeClock
+):
+    p_year, p_items = buildYear(fakeClock.now())
+    p_reason = derive.ItemResult(None, derive.MISSING, "別の理由")
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+
+        p_first = store.save_year(
+            p_conn, "8035", buildPlan(), p_year, p_items, fakeClock.now()
+        )
+        fakeClock.advance(86400)
+        p_again = store.save_year(
+            p_conn,
+            "8035",
+            buildPlan(),
+            p_year,
+            {**p_items, "gross_profit": p_reason},
+            fakeClock.now(),
+        )
+
+    assert p_first == []
+    assert p_again == []
