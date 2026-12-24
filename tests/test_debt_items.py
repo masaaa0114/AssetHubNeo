@@ -386,3 +386,183 @@ def test_003_AC_04_01_ignores_an_unknown_debt_row_without_an_amount():
         )
     )
     assertValue(p_results[PAPER], 0)
+
+
+MISMATCH = "明細表と貸借対照表の金額が合わない"
+LEASE_CL = "jppfs_cor:LeaseObligationsCL"
+LEASE_NCL = "jppfs_cor:LeaseObligationsNCL"
+LONG_LINE = "jppfs_cor:LongTermLoansPayable"
+PAPER_LINE = "jppfs_cor:CommercialPapersLiabilities"
+LONG_NAME = "長期借入金（1年以内に返済予定のものを除く。）"
+LEASE_CURRENT_NAME = "1年以内に返済予定のリース債務"
+LEASE_NONCURRENT_NAME = "リース債務（1年以内に返済予定のものを除く。）"
+SPLIT_LEASE = ((LEASE_CURRENT_NAME, "80"), (LEASE_NONCURRENT_NAME, "300"))
+
+
+def assertMismatch(x_result):
+    assert (x_result.value, x_result.status, x_result.reason, x_result.basis) == (
+        None,
+        "データ不足",
+        MISMATCH,
+        [],
+    )
+
+
+def test_003_AC_03_02_takes_the_schedule_sum_with_only_the_noncurrent_line():
+    p_rows = extractRows([buildAmount(LEASE_NCL, 300), buildSchedule(*SPLIT_LEASE)])
+    p_result = deriveRows(p_rows)[LEASE]
+    assertValue(p_result, 380_000_000)
+    assert basisNames(p_rows, p_result) == [
+        ("明細表の金額", LEASE_CURRENT_NAME),
+        ("明細表の金額", LEASE_NONCURRENT_NAME),
+    ]
+
+
+def test_003_AC_03_02_takes_the_schedule_sum_with_only_the_current_line():
+    p_results = deriveFacts(buildAmount(LEASE_CL, 80), buildSchedule(*SPLIT_LEASE))
+    assertValue(p_results[LEASE], 380_000_000)
+
+
+def test_003_AC_03_03_rejects_a_noncurrent_line_that_disagrees():
+    p_results = deriveFacts(
+        buildAmount(LEASE_NCL, 300),
+        buildSchedule((LEASE_NONCURRENT_NAME, "200")),
+    )
+    assertMismatch(p_results[LEASE])
+
+
+def test_003_AC_03_03_compares_the_lease_term_by_term():
+    # 和は同じでも、区分ごとの金額が合わない。
+    p_results = deriveFacts(
+        buildAmount(LEASE_CL, 100),
+        buildAmount(LEASE_NCL, 280),
+        buildSchedule(*SPLIT_LEASE),
+    )
+    assertMismatch(p_results[LEASE])
+
+
+def test_003_AC_03_03_compares_the_sum_with_an_unsplit_schedule():
+    # 003-SPEC-08
+    p_schedule = buildSchedule(("リース債務", "380"))
+    p_results = deriveFacts(
+        buildAmount(LEASE_CL, 80), buildAmount(LEASE_NCL, 300), p_schedule
+    )
+    assertValue(p_results[LEASE], 380_000_000)
+    p_results = deriveFacts(
+        buildAmount(LEASE_CL, 80), buildAmount(LEASE_NCL, 200), p_schedule
+    )
+    assertMismatch(p_results[LEASE])
+    p_results = deriveFacts(buildAmount(LEASE_NCL, 300), p_schedule)
+    assertMismatch(p_results[LEASE])
+
+
+def test_003_AC_03_04_includes_the_lease_liability_rows():
+    p_results = deriveFacts(
+        buildAmount(LEASE_NCL, 60),
+        buildSchedule(
+            (LEASE_CURRENT_NAME, "10"),
+            (LEASE_NONCURRENT_NAME, "20"),
+            ("1年以内に返済予定のリース負債", "30"),
+            ("リース負債（1年以内に返済予定のものを除く。）", "40"),
+        ),
+    )
+    assertValue(p_results[LEASE], 100_000_000)
+
+
+def test_003_AC_05_03_rejects_only_the_item_that_disagrees():
+    p_results = deriveFacts(
+        buildAmount(LONG_LINE, 500),
+        buildAmount(PAPER_LINE, 20),
+        buildSchedule((LONG_NAME, "400"), ("コマーシャル・ペーパー", "20")),
+    )
+    assertMismatch(p_results[LONG])
+    assertValue(p_results[PAPER], 20_000_000)
+
+
+@pytest.mark.parametrize(
+    ("x_balance", "x_isSame"), [(502, True), (503, False), (498, True), (497, False)]
+)
+def test_003_AC_05_03_allows_one_unit_for_each_schedule_row(x_balance, x_isSame):
+    # 「－」の行は数えないので、幅は2百万円。一致すれば貸借対照表の値を保存する。
+    p_result = deriveFacts(
+        buildAmount(LONG_LINE, x_balance),
+        buildSchedule((LONG_NAME, "200"), ("長期借入金", "300"), (LONG_NAME, "－")),
+    )[LONG]
+    if x_isSame:
+        assertValue(p_result, x_balance * 1_000_000)
+        assert p_result.basis == []
+    else:
+        assertMismatch(p_result)
+
+
+def test_003_AC_05_03_uses_the_larger_unit_of_the_two():
+    # 003-SPEC-08。貸借対照表は千円、明細表は百万円。
+    p_result = deriveFacts(
+        builders.buildFact(LONG_LINE, "499100000", x_decimals="-3"),
+        buildSchedule((LONG_NAME, "500")),
+    )[LONG]
+    assertValue(p_result, 499_100_000)
+
+
+def test_003_AC_05_03_compares_a_dash_of_the_schedule_as_zero():
+    # 003-SPEC-08
+    p_results = deriveFacts(
+        buildAmount(PAPER_LINE, 20),
+        buildSchedule(("コマーシャル・ペーパー", "－")),
+    )
+    assertMismatch(p_results[PAPER])
+
+
+def test_003_AC_05_03_keeps_an_unreadable_balance_line_for_review():
+    # 003-SPEC-08
+    p_results = deriveFacts(
+        buildAmount(LONG_LINE, 500),
+        builders.buildFact(PAPER_LINE, "不明"),
+        builders.buildFact(LEASE_NCL, "不明"),
+        buildSchedule(("コマーシャル・ペーパー", "20"), *SPLIT_LEASE),
+    )
+    for item in (PAPER, LEASE):
+        assert (p_results[item].value, p_results[item].status) == (None, "要確認")
+
+
+def test_003_AC_05_03_keeps_the_balance_value_without_a_schedule_row():
+    # 003-SPEC-09。比べる相手がないので、合計が合わなくても保存する。
+    p_results = deriveFacts(
+        buildAmount(PAPER_LINE, 20),
+        buildAmount(LEASE_CL, 80),
+        buildAmount(LEASE_NCL, 300),
+        buildSchedule(("短期借入金", "100"), ("合計", "999")),
+    )
+    assertValue(p_results[PAPER], 20_000_000)
+    assertValue(p_results[LEASE], 380_000_000)
+
+
+def test_003_AC_03_02_keeps_one_lease_line_only_if_the_total_agrees():
+    # 003-SPEC-09
+    p_rows = extractRows(
+        [
+            buildAmount(LEASE_NCL, 300),
+            buildSchedule(("短期借入金", "100"), ("合計", "100")),
+        ]
+    )
+    p_result = deriveRows(p_rows)[LEASE]
+    assertValue(p_result, 300_000_000)
+    assert [basis.kind for basis in p_result.basis] == [
+        "足した行",
+        "明細表から0",
+        "明細表から0",
+    ]
+
+
+@pytest.mark.parametrize(
+    "x_lines",
+    [
+        (("短期借入金", "100"), ("合計", "999")),
+        (("短期借入金", "100"),),
+        (("リース未払金", "50"), ("合計", "50")),
+    ],
+)
+def test_003_AC_03_03_does_not_keep_one_lease_line_if_unconfirmed(x_lines):
+    # 003-SPEC-09、003-SPEC-03
+    p_results = deriveFacts(buildAmount(LEASE_NCL, 300), buildSchedule(*x_lines))
+    assertUnconfirmed(p_results[LEASE])
