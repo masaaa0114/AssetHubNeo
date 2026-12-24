@@ -45,6 +45,7 @@ _ITEMS = (
     _LONG,
     "lease_obligations",
 )
+_THREE_BORROWINGS = (_SHORT, _CURRENT, _LONG)
 # 名前にこの語がある行は、借入の5項目のどれかかもしれない。
 _DEBT_WORDS = ("借入", "リース", "コマーシャル")
 
@@ -117,7 +118,7 @@ def decideUnreadable(
         if item == _SHORT and x_balances[_CURRENT][0] is None:
             p_isUndecided = True
         # まとめた行に含まれる借入金は、明細表を使わないので除く（003-SPEC-12）。
-        if item in (_SHORT, _CURRENT, _LONG) and findMergedRow(x_lines, item):
+        if item in _THREE_BORROWINGS and findMergedRow(x_lines, item):
             p_isUndecided = False
         p_results[item] = (
             ItemResult(None, MISSING, UNREADABLE_DEBT_SCHEDULE)
