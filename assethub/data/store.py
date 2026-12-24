@@ -9,7 +9,7 @@ from decimal import Decimal
 from assethub import db
 from assethub.data.derive import HAS_VALUE, MISSING, Basis, ItemResult, newestDocId
 from assethub.data.documents import YearPlan
-from assethub.data.extract import BOND_SECTION, SHARE_SECTION, Row, YearRows
+from assethub.data.extract import SCHEDULE_SECTIONS, Row, YearRows
 from assethub.data.items import ITEMS
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
@@ -318,11 +318,7 @@ def logLineChanges(
     p_newestDocId = newestDocId(x_rows.rows)
     # 数字は要素名ごとに1つ。明細の行は数字ではないので、残さない。
     p_old, p_new = (
-        {
-            row.concept: row
-            for row in lines
-            if row.section not in (SHARE_SECTION, BOND_SECTION)
-        }
+        {row.concept: row for row in lines if row.section not in SCHEDULE_SECTIONS}
         for lines in (x_saved.rows.rows, x_rows.rows)
     )
     for concept in {**p_old, **p_new}:
