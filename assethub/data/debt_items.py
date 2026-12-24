@@ -1,7 +1,7 @@
 """借入の5項目を、貸借対照表の行と明細表の行から決める。入出力はしない。
 
-003-SPEC-03、003-SPEC-04、003-SPEC-06、003-SPEC-07、003-SPEC-08、003-SPEC-09、
-003-SPEC-10。
+003-SPEC-03、003-SPEC-04、003-SPEC-05、003-SPEC-06、003-SPEC-07、003-SPEC-08、
+003-SPEC-09、003-SPEC-10。
 """
 
 from dataclasses import replace
@@ -32,11 +32,13 @@ from assethub.data.item_result import (
 )
 from assethub.data.items import ItemMap, normalizeName
 
+_SHORT = "short_term_borrowings"
+_CURRENT = "current_portion_of_long_term_borrowings"
 # 借入の5項目。
 _ITEMS = (
-    "short_term_borrowings",
+    _SHORT,
     "commercial_papers",
-    "current_portion_of_long_term_borrowings",
+    _CURRENT,
     "long_term_borrowings",
     "lease_obligations",
 )
@@ -63,17 +65,83 @@ def deriveDebtItems(
         if row.section not in SCHEDULE_SECTIONS and row.written != DASH
     ]
     p_canBeZero = isZeroConfirmed(p_schedule)
+    p_balances = {
+        item: balanceRows(p_lines, item, x_rows, x_itemMap) for item in _ITEMS
+    }
     p_results = {}
     for item in _ITEMS:
         p_used = scheduleRows(p_schedule, item)
-        p_balance = balanceRows(p_lines, item, x_rows, x_itemMap)
+        p_balance = p_balances[item]
         if any(row is not None for row in p_balance):
             p_results[item] = decideWithBalance(
                 p_balance, p_used, p_schedule, p_canBeZero, x_results[item]
             )
         else:
             p_results[item] = decideWithoutBalance(p_used, p_schedule, p_canBeZero)
+    # 短期借入金の行に1年内の分が含まれうる年度は、2項目をまとめて決め直す。
+    p_shortLine = p_balances[_SHORT][0]
+    p_current = scheduleRows(p_schedule, _CURRENT)
+    if (
+        p_shortLine is not None
+        and p_balances[_CURRENT][0] is None
+        and sum(row.value for row in p_current if row.written is None) > 0
+    ):
+        p_results.update(
+            splitShortLine(
+                p_shortLine,
+                scheduleRows(p_schedule, _SHORT),
+                p_current,
+                p_schedule,
+                x_results[_SHORT],
+            )
+        )
     return p_results
+
+
+def splitShortLine(
+    x_line: Row,
+    x_short: list[Row],
+    x_current: list[Row],
+    x_schedule: list[Row],
+    x_result: ItemResult,
+) -> dict[str, ItemResult]:
+    """短期借入金の行を、明細表の短期と1年内に分ける（003-SPEC-05）。
+
+    「短期＋1年内」と合うかを先に比べ、次に「短期」だけと比べる。
+    x_result は短期借入金の 002 の決まりの結果。
+    """
+    p_current = fromSchedule(x_current)
+    # 数値として読めない行は比べず、002 の「要確認」のままにする。
+    if x_line.written is not None:
+        return {_SHORT: x_result, _CURRENT: p_current}
+    if isWithinRounding([x_line], x_short + x_current):
+        p_short = shortFromSchedule(x_short, x_current, x_schedule)
+        return {_SHORT: p_short, _CURRENT: p_current}
+    if isWithinRounding([x_line], x_short):
+        return {_SHORT: x_result, _CURRENT: p_current}
+    p_mismatch = ItemResult(None, MISSING, MISMATCH)
+    return {_SHORT: p_mismatch, _CURRENT: p_mismatch}
+
+
+def shortFromSchedule(
+    x_short: list[Row], x_current: list[Row], x_schedule: list[Row]
+) -> ItemResult:
+    """分けた後の短期借入金。明細表に金額がなければ0。"""
+    if any(row.written is None for row in x_short):
+        return fromSchedule(x_short)
+    # どの項目か分からない借入の行があれば、0にしない（003-SPEC-03）。
+    if any(isUnknownDebtRow(row) for row in x_schedule):
+        return unconfirmed()
+    if x_short:
+        return fromSchedule(x_short)
+    # 短期の行がないので、和に使った1年内の行を、0にした根拠に残す。
+    return ItemResult(
+        0,
+        HAS_VALUE,
+        unit=max(row.unit for row in x_current),
+        basis=buildBasis(ZERO_BY_SCHEDULE, x_current),
+        doc_id=newestDocId(x_current),
+    )
 
 
 def decideWithoutBalance(
