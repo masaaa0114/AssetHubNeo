@@ -25,7 +25,9 @@ def classify(x_rowName: str) -> ScheduleLine | None:
         return ScheduleLine("commercial_papers")
     if "リース債務" in p_name or "リース負債" in p_name:
         return ScheduleLine("lease_obligations", leaseTerm(p_name))
-    if p_name.startswith(("1年以内に返済予定の長期借入金", "1年内返済予定の長期借入金")):
+    if p_name.startswith(
+        ("1年以内に返済予定の長期借入金", "1年内返済予定の長期借入金")
+    ):
         return ScheduleLine("current_portion_of_long_term_borrowings")
     if p_name.startswith("長期借入金"):
         return ScheduleLine("long_term_borrowings")
