@@ -316,7 +316,7 @@ def logLineChanges(
 ) -> None:
     """書類の行の数字の変化を履歴に残す。取引の中で呼ぶ。"""
     p_newestDocId = newestDocId(x_rows.rows)
-    # 数字は要素名ごとに1つ。明細の行は数字ではないので、残さない。
+    # 数字は要素名ごとに1つ。明細の行は表の中の行で、要素名を持たないので、残さない。
     p_old, p_new = (
         {row.concept: row for row in lines if row.section not in SCHEDULE_SECTIONS}
         for lines in (x_saved.rows.rows, x_rows.rows)
