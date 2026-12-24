@@ -6,9 +6,9 @@
 
 import re
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass, field, replace
-from decimal import Decimal
+from dataclasses import replace
 
+from assethub.data.debt_items import deriveDebtItems
 from assethub.data.extract import (
     BOND_SECTION,
     DASH,
@@ -17,22 +17,33 @@ from assethub.data.extract import (
     Row,
     YearRows,
 )
+from assethub.data.item_result import (
+    ADDED_LINE,
+    HAS_VALUE,
+    IN_MERGED_LINE,
+    MISSING,
+    NEEDS_REVIEW,
+    NOT_WRITTEN,
+    UNCONFIRMED_PART,
+    UNCONFIRMED_TOTAL,
+    UNREADABLE_SCHEDULE,
+    ZERO_BY_TOTAL,
+    # このファイルでは使わないが、ここから読み込む側がある。
+    Basis,  # noqa: F401
+    ItemResult,
+    buildBasis,
+    buildResult,
+    findByConcept,
+    findMergedRow,
+    findRow,
+    hasUnknownLine,
+    matchesTotal,
+    newestDocId,
+    notWritten,
+    rowsBelow,
+)
 from assethub.data.items import ITEMS, ItemMap, hasName, normalizeName
 
-# 状態の値。保存も表示もこの文字。
-HAS_VALUE = "値あり"
-MISSING = "データ不足"
-NEEDS_REVIEW = "要確認"
-# 根拠の種類。
-ZERO_BY_TOTAL = "合計の一致から0"
-ADDED_LINE = "足した行"
-# 「データ不足」の理由。
-NOT_WRITTEN = "書類に記載がない"
-UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"
-UNCONFIRMED_PART = "足す行を確かめられない"
-# 後ろに、書類の科目名を続ける。
-IN_MERGED_LINE = "まとめた科目に含まれる："
-UNREADABLE_SCHEDULE = "明細を読み取れない"
 # 明細の行の区分。貸借対照表などの行として扱わず、訂正では丸ごと置き換える。
 _SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION, DEBT_SECTION)
 # 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
@@ -72,33 +83,6 @@ _FORMULAS = (
         "gross_profit",
     ),
 )
-
-
-@dataclass(frozen=True)
-class Basis:
-    """根拠に使った行。値は持たず、区分と要素名で行を指す。"""
-
-    kind: str
-    section: str
-    # 区分の合計の行は、section と同じ要素名。
-    concept: str
-
-
-@dataclass(frozen=True)
-class ItemResult:
-    value: int | Decimal | str | None
-    status: str
-    reason: str | None = None
-    unit: int | Decimal = 1
-    row_name: str | None = None
-    # 合計の一致から0にした根拠と、足した行。
-    basis: list[Basis] = field(default_factory=list)
-    # 値を取った行の書類 ID。
-    doc_id: str | None = None
-
-
-def notWritten() -> ItemResult:
-    return ItemResult(None, MISSING, NOT_WRITTEN)
 
 
 def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
@@ -175,6 +159,11 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
             p_results[item] = ItemResult(None, MISSING, p_reason)
         else:
             p_results[item] = confirmZero(p_lines, item, x_rows.standard, x_itemMap)
+    # 日本基準の借入の5項目は、明細表も使って決め直す（003-SPEC-19）。
+    if x_rows.standard == "日本基準" and any(
+        row.section == DEBT_SECTION for row in x_rows.rows
+    ):
+        p_results.update(deriveDebtItems(x_rows, x_itemMap, p_results))
     # 有無の2項目は科目の行がないので、明細の行から判定し直す。
     p_results["has_preferred_shares"] = judgePreferredShares(p_recorded)
     p_results["has_subordinated_bonds"] = judgeSubordinatedBonds(
@@ -332,19 +321,6 @@ def mayHoldDeeper(
     return False
 
 
-def buildBasis(x_kind: str, x_rows: list[Row]) -> list[Basis]:
-    return [Basis(x_kind, row.section, row.concept) for row in x_rows]
-
-
-def matchesTotal(x_total: Row, x_parts: list[Row]) -> bool:
-    """差が「表示の単位×足した項目の数」以内か。単位が違えば大きい方を使う。"""
-    p_rows = [x_total, *x_parts]
-    if any(row.written is not None for row in p_rows):
-        return False
-    p_difference = x_total.value - sum(row.value * row.sign for row in x_parts)
-    return abs(p_difference) <= max(row.unit for row in p_rows) * len(x_parts)
-
-
 def mayHoldBalance(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
     """区分の内訳に、項目の残高を含むかもしれない行があるか。"""
     # コマーシャル・ペーパーは、借入金や社債のまとめた行に含まれることもある。
@@ -377,87 +353,3 @@ def isIntangibleOnly(x_rowName: str | None) -> bool:
         return False
     p_name = normalizeName(x_rowName)
     return "無形固定資産" in p_name and "有形" not in p_name
-
-
-def rowsBelow(x_rows: list[Row], x_total: str | None) -> list[Row]:
-    """区分の内訳と、その内訳の行が区分であれば、下の階層の内訳。"""
-    p_found = []
-    p_totals = [x_total]
-    # 見ている間に、下の階層の区分が後ろに足される。
-    for total in p_totals:
-        for row in x_rows:
-            if row.section == total and not row.is_total:
-                p_found.append(row)
-                if row.concept not in p_totals:
-                    p_totals.append(row.concept)
-    return p_found
-
-
-def hasUnknownLine(
-    x_rows: list[Row], x_words: tuple[str, ...], x_itemMap: ItemMap
-) -> bool:
-    """名前に x_words のどれかがある、対応表にない行があるか。"""
-    return any(
-        row.row_name is not None
-        and any(word in normalizeName(row.row_name) for word in x_words)
-        and not x_itemMap.isKnownLine(row.concept, row.row_name)
-        for row in x_rows
-    )
-
-
-def newestDocId(x_rows: list[Row]) -> str | None:
-    """提出が最も新しい行の書類 ID。提出日時のない行は、ある行より古いとする。"""
-    return max(
-        x_rows, key=lambda x_row: (x_row.submitted_at is not None, x_row.submitted_at)
-    ).doc_id
-
-
-def findRow(
-    x_rows: list[Row], x_item: str, x_concepts: tuple[str, ...], x_itemMap: ItemMap
-) -> Row | None:
-    """項目を表す行。要素名の優先順で探し、なければ行の名前で探す。"""
-    p_row = findByConcept(x_rows, x_concepts)
-    if p_row is not None:
-        return p_row
-    # 会社独自の要素の行は、要素名では引けない。
-    return next(
-        (row for row in x_rows if x_itemMap.itemOfName(row.row_name) == x_item),
-        None,
-    )
-
-
-def findMergedRow(x_rows: list[Row], x_item: str) -> Row | None:
-    """項目が含まれる、最初のまとめた行。"""
-    return next((row for row in x_rows if x_item in row.merged_items), None)
-
-
-def findByConcept(x_rows: list[Row], x_concepts: tuple[str, ...]) -> Row | None:
-    """要素名の優先順で、最初に見つかる行。"""
-    for concept in x_concepts:
-        for row in x_rows:
-            if row.concept == concept:
-                return row
-    return None
-
-
-def buildResult(x_row: Row | None, x_kind: str) -> ItemResult:
-    """1行で表す項目の結果。"""
-    if x_row is None:
-        return notWritten()
-    if x_row.written is not None:
-        return ItemResult(
-            None,
-            NEEDS_REVIEW,
-            f"数値として読めない：{x_row.written}",
-            x_row.unit,
-            x_row.row_name,
-            doc_id=x_row.doc_id,
-        )
-    p_value = Decimal(x_row.value) if x_kind == "decimal" else x_row.value
-    return ItemResult(
-        p_value,
-        HAS_VALUE,
-        unit=x_row.unit,
-        row_name=x_row.row_name,
-        doc_id=x_row.doc_id,
-    )

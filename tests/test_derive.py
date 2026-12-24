@@ -1498,7 +1498,19 @@ def test_003_SPEC_01_does_not_take_a_balance_item_from_a_debt_schedule_line():
 
     p_results = deriveRows(*buildCurrent(), *p_lines)
 
-    assert p_results == deriveRows(*buildCurrent())
+    p_expected = deriveRows(*buildCurrent())
+    p_fromSchedule = (
+        "short_term_borrowings",
+        "commercial_papers",
+        "long_term_borrowings",
+    )
+    # 貸借対照表の行としては拾わず、明細表の金額として使う（003-SPEC-04）。
+    for item in p_fromSchedule:
+        p_result = p_results.pop(item)
+        del p_expected[item]
+        assert p_result.value == 100 * OKU
+        assert [basis.kind for basis in p_result.basis] == ["明細表の金額"]
+    assert p_results == p_expected
 
 
 @pytest.mark.parametrize("x_newer", [["三"], [None]], ids=["lines", "unreadable-mark"])

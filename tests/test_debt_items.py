@@ -3,6 +3,8 @@
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from assethub.data import derive, extract, items, xbrl
 from tests import builders
 
@@ -194,6 +196,14 @@ def test_003_AC_08_01_keeps_the_002_results_for_ifrs_without_a_schedule():
     for item in (SHORT, CURRENT, PAPER):
         assert (p_results[item].value, p_results[item].status) == (None, "データ不足")
         assert p_results[item].reason == "書類に記載がない"
+
+
+@pytest.mark.parametrize("x_standard", ["IFRS", "米国基準"])
+def test_003_AC_08_01_ignores_schedule_rows_outside_japanese_gaap(x_standard):
+    # 003-SPEC-19
+    p_rows = extractRows([buildSchedule(("コマーシャル・ペーパー", "20"))])
+    p_result = deriveRows(replace(p_rows, standard=x_standard))[PAPER]
+    assert (p_result.value, p_result.status) == (None, "データ不足")
 
 
 def test_003_AC_08_02_saves_the_ifrs_lease_line_without_an_unreadable_reason():
