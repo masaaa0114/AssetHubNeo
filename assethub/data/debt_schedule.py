@@ -17,6 +17,9 @@ _AMOUNT_HEADINGS = {"current": "当期末残高", "prior": "当期首残高"}
 _UNITS = {"(円)": 1, "(千円)": 1_000, "(百万円)": 1_000_000}
 # 3桁区切りのある0以上の整数。
 _AMOUNT = re.compile(r"\d{1,3}(,\d{3})*", re.ASCII)
+# 金額で半角にするのは全角の数字とカンマだけ。NFKC は、注の番号の上付き文字や
+# 丸数字（¹、①）まで数字にして、金額とつなげる。
+_FULL_WIDTH = str.maketrans("０１２３４５６７８９，", "0123456789,")
 # 「－」と数える文字（NFKC の後。全角の「－」は「-」になる）。
 _DASHES = frozenset("-\u2010\u2013\u2014\u2015\u2212")
 # readTableCells の表の1行。{列の番号: (部品の組, 結合する行数)}。
@@ -133,11 +136,12 @@ def readAmount(x_parts: tuple[str, ...]) -> tuple[int | None, str | None]:
     部品が2つ以上の欄は、注の番号と金額がつながりうるので、つながずに読めないとする。
     """
     if len(x_parts) == 1:
-        p_text = unicodedata.normalize("NFKC", x_parts[0]).strip()
-        if p_text in _DASHES:
+        p_text = x_parts[0].strip()
+        if unicodedata.normalize("NFKC", p_text).strip() in _DASHES:
             return None, DASH
-        if _AMOUNT.fullmatch(p_text):
-            return int(p_text.replace(",", "")), None
+        p_number = p_text.translate(_FULL_WIDTH)
+        if _AMOUNT.fullmatch(p_number):
+            return int(p_number.replace(",", "")), None
     raise UnreadableSchedule("金額が数値でない")
 
 
