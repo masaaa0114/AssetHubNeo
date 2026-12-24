@@ -1,4 +1,7 @@
-"""0を疑う条件A（名前から疑う。003-SPEC-14、plan §1.5）。"""
+"""0を疑う条件A（名前から疑う）と条件B（別の表の金額から疑う）。
+
+003-SPEC-14、plan §1.5、§4.1。
+"""
 
 import pytest
 
@@ -228,6 +231,132 @@ def test_003_SPEC_14_keeps_the_002_reason_when_a_section_cannot_be_checked(
     p_result = deriveRows(*p_rows)["bonds"]
     assert (p_result.value, p_result.reason) == (None, UNCONFIRMED)
     assert p_result.basis == []
+
+
+OTHER_AMOUNT = "別の表の金額"
+# 条件B の別の表の行を置く区分。どの区分にあるかは問わない。
+CASH_FLOW = f"{builders.COMPANY_PREFIX}:CashFlow"
+AMOUNT = f"{builders.COMPANY_PREFIX}:Amount"
+
+
+def buildOtherSections(x_item, x_standard):
+    """項目が属する区分の全部に、語に当たらない「その他」がある行。"""
+    p_rows = []
+    for total in itemMap().sections(x_item, x_standard):
+        p_rows.extend(buildSection(total, 100, {OTHER: 100}, row_name="その他"))
+    return p_rows
+
+
+def buildAmount(x_name, x_value=-OKU, **x_overrides):
+    return buildRow(AMOUNT, x_value, section=CASH_FLOW, row_name=x_name, **x_overrides)
+
+
+# (項目, 会計基準, 別の表の行の名前)。
+OTHER_AMOUNT_NAMES = [
+    ("goodwill", "日本基準", "のれん償却額"),
+    ("goodwill", "IFRS", "のれん償却額"),
+    ("bonds", "日本基準", "社債の発行による収入"),
+    ("bonds", "IFRS", "社債の償還による支出"),
+    ("lease_obligations", "IFRS", "リース債務の返済による支出"),
+    ("lease_obligations", "IFRS", "リース負債の返済による支出"),
+    ("commercial_papers", "IFRS", "コマーシャル・ペーパーの純増減額（△は減少）"),
+    ("commercial_papers", "IFRS", "コマーシャル・ペーパーの増減額"),
+    ("commercial_papers", "IFRS", "コマーシャル・ペーパーの発行による収入"),
+    ("commercial_papers", "IFRS", "コマーシャル・ペーパーの償還による支出"),
+    ("treasury_shares", "日本基準", "自己株式の取得"),
+    ("treasury_shares", "IFRS", "自己株式の取得"),
+    ("interest_expense", "日本基準", "支払利息"),
+    ("interest_expense", "日本基準", "利息の支払額"),
+    ("dividends_paid", "日本基準", "剰余金の配当"),
+    ("dividends_paid", "IFRS", "剰余金の配当"),
+    ("share_buybacks", "日本基準", "自己株式の取得"),
+    ("share_buybacks", "IFRS", "自己株式の取得"),
+]
+
+
+@pytest.mark.parametrize(("x_item", "x_standard", "x_name"), OTHER_AMOUNT_NAMES)
+def test_003_SPEC_14_doubts_zero_with_an_amount_in_another_table(
+    x_item, x_standard, x_name
+):
+    p_rows = buildOtherSections(x_item, x_standard)
+    p_results = deriveRows(*p_rows, buildAmount(x_name), x_standard=x_standard)
+    p_result = p_results[x_item]
+    assert (p_result.value, p_result.status) == (None, "データ不足")
+    assert p_result.reason == UNCONFIRMED
+    assert [(b.kind, b.section, b.concept) for b in p_result.basis] == [
+        (DOUBTFUL, total, OTHER) for total in itemMap().sections(x_item, x_standard)
+    ] + [(OTHER_AMOUNT, CASH_FLOW, AMOUNT)]
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_name"),
+    [
+        ("goodwill", "負ののれん償却額"),
+        ("treasury_shares", "子会社の自己株式の取得"),
+        ("treasury_shares", "自己株式の取得費用"),
+        ("share_buybacks", "連結子会社の自己株式の取得による持分の増減"),
+        ("share_buybacks", "自己株式の取得費用"),
+    ],
+)
+def test_003_AC_10_01_keeps_zero_when_the_other_table_line_has_an_excluded_word(
+    x_item, x_name
+):
+    p_rows = buildOtherSections(x_item, "日本基準")
+    p_results = deriveRows(*p_rows, buildAmount(x_name))
+    assertZero(p_results[x_item])
+
+
+@pytest.mark.parametrize(
+    "x_amount",
+    [
+        buildAmount("のれん償却額", 0),
+        buildAmount("のれん償却額", None, written=extract.DASH),
+        buildAmount("のれん償却額", None, written="abc"),
+    ],
+)
+def test_003_AC_10_01_keeps_zero_when_the_other_table_has_no_amount(x_amount):
+    p_rows = buildOtherSections("goodwill", "日本基準")
+    assertZero(deriveRows(*p_rows, x_amount)["goodwill"])
+
+
+def test_003_AC_10_01_keeps_zero_when_the_section_has_no_unknown_line():
+    p_total = itemMap().sections("goodwill", "日本基準")[0]
+    # 対応表で意味の分かっている行だけがある。
+    p_rows = buildSection(
+        p_total, 100, {"jppfs_cor:ShortTermBondsPayable": 100}, row_name="短期社債"
+    )
+    assertZero(deriveRows(*p_rows, buildAmount("のれん償却額"))["goodwill"])
+
+
+def test_003_SPEC_14_records_only_the_line_of_condition_a_when_both_apply():
+    p_total = itemMap().sections("share_buybacks", "日本基準")[0]
+    p_rows = buildSection(p_total, 100, {UNKNOWN: 100}, row_name="自己株式の取得")
+    p_results = deriveRows(*p_rows, buildAmount("自己株式の取得"))
+    assertDoubted(p_results["share_buybacks"], [UNKNOWN])
+
+
+def test_003_AC_10_01_keeps_the_interest_expense_zero_beside_a_lease_balance():
+    p_total = itemMap().sections("interest_expense", "日本基準")[0]
+    p_rows = buildSection(p_total, 100, {OTHER: 100}, row_name="その他")
+    p_rows += buildSection(
+        CURRENT, 100, {"jppfs_cor:LeaseObligationsCL": 100}, row_name="リース債務"
+    )
+    assertZero(deriveRows(*p_rows)["interest_expense"])
+
+
+def test_003_AC_10_01_keeps_a_value_with_only_a_part_of_the_bonds():
+    p_rows = buildSection(CURRENT, 100, {OTHER: 100}, row_name="その他")
+    p_rows += buildSection(
+        NONCURRENT, 50, {"jppfs_cor:BondsPayable": 50}, row_name="社債"
+    )
+    p_result = deriveRows(*p_rows, buildAmount("社債の償還による支出"))["bonds"]
+    assert (p_result.value, p_result.status) == (50, "値あり")
+
+
+def test_003_AC_10_01_keeps_the_japanese_lease_zero_without_a_debt_schedule():
+    p_rows = buildOtherSections("lease_obligations", "日本基準")
+    p_results = deriveRows(*p_rows, buildAmount("リース債務の返済による支出"))
+    assertZero(p_results["lease_obligations"])
 
 
 def test_003_SPEC_14_rejects_a_doubt_rule_of_an_unknown_item(tmp_path):
