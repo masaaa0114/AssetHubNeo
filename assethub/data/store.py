@@ -306,9 +306,6 @@ def logItemChanges(
             continue
         # 値が同じで状態だけが変わるのは、ほかの行が変わったため。
         p_isNewValue = p_old.value != result.value and result.doc_id
-        p_isDoubtful = result.status == MISSING and any(
-            basis.kind == DOUBTFUL_LINE for basis in result.basis
-        )
         p_change = ItemChange(
             x_code,
             x_rows.period_end,
@@ -316,7 +313,7 @@ def logItemChanges(
             toHistoryText(p_old),
             toHistoryText(result),
             result.doc_id if p_isNewValue else p_newestDocId,
-            item in DEBT_ITEMS or p_isDoubtful,
+            isTargetItem(item, result),
         )
         insertChange(
             x_conn,
@@ -330,6 +327,14 @@ def logItemChanges(
         )
         p_changes.append(p_change)
     return p_changes
+
+
+def isTargetItem(x_item: str, x_result: ItemResult) -> bool:
+    """003 の対象の項目か。借入の5項目か、確かめられない行があるデータ不足。"""
+    return x_item in DEBT_ITEMS or (
+        x_result.status == MISSING
+        and any(basis.kind == DOUBTFUL_LINE for basis in x_result.basis)
+    )
 
 
 def toHistoryText(x_result: ItemResult) -> str:
