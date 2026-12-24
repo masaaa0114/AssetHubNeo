@@ -781,6 +781,204 @@ def test_003_AC_01_02_does_not_join_a_note_number_and_an_amount():
     assertValue(p_results[LONG], 500_000_000)
 
 
+# ここから、三つの借入金に明細表を使わない場合（003-SPEC-12、003-SPEC-13）。
+THREE_BORROWINGS = (SHORT, CURRENT, LONG)
+NOT_WRITTEN = "書類に記載がない"
+MERGED_NAME = "社債及び借入金"
+IN_MERGED = f"まとめた科目に含まれる：{MERGED_NAME}"
+UNKNOWN_CONCEPT = f"{builders.COMPANY_PREFIX}:AffiliateLoans"
+BORROWING_SCHEDULE = (
+    (SHORT_NAME, "200"),
+    (CURRENT_NAME, "100"),
+    (LONG_NAME, "500"),
+    ("合計", "800"),
+)
+
+
+def buildMergedLine(x_name=MERGED_NAME):
+    return builders.buildFact(
+        f"{builders.COMPANY_PREFIX}:MergedCL", "800000000", x_name=x_name
+    )
+
+
+def buildUnknownLine():
+    """対応表にない、名前に「借入」を含む行。"""
+    return builders.buildFact(UNKNOWN_CONCEPT, "50000000", x_name="関係会社借入金")
+
+
+def buildLinks(x_totals, x_role="rol_ConsolidatedBalanceSheet"):
+    """計算リンク。x_totals は {合計の要素名: 内訳の要素名の並び}。"""
+    return {
+        x_role: {
+            total: {part: 1 for part in parts} for total, parts in x_totals.items()
+        }
+    }
+
+
+def assertLacking(x_result, x_reason):
+    assert (x_result.value, x_result.status, x_result.reason, x_result.basis) == (
+        None,
+        "データ不足",
+        x_reason,
+        [],
+    )
+
+
+def test_003_AC_14_01_does_not_use_the_schedule_beside_a_merged_line():
+    p_results = deriveFacts(
+        buildMergedLine(),
+        buildSchedule(
+            (SHORT_NAME, "200"),
+            (LONG_NAME, "500"),
+            ("コマーシャル・ペーパー", "20"),
+            ("リース債務", "30"),
+            ("合計", "750"),
+        ),
+    )
+    for item in THREE_BORROWINGS:
+        assertLacking(p_results[item], IN_MERGED)
+    # コマーシャル・ペーパーとリース債務は明細表で決める。
+    assertValue(p_results[PAPER], 20_000_000)
+    assertValue(p_results[LEASE], 30_000_000)
+
+
+def test_003_AC_14_01_keeps_a_balance_line_beside_a_merged_line():
+    # 003-SPEC-12。003-SPEC-05 の分け方も、比べることもしない。
+    p_results = deriveFacts(
+        buildMergedLine(),
+        buildAmount(SHORT_LINE, 300),
+        buildAmount(LONG_LINE, 999),
+        buildSchedule(*BORROWING_SCHEDULE),
+    )
+    assertValue(p_results[SHORT], 300_000_000)
+    assertValue(p_results[LONG], 999_000_000)
+    assertLacking(p_results[CURRENT], IN_MERGED)
+
+
+def test_003_AC_14_01_covers_all_three_beside_a_line_merging_only_some_of_them():
+    # 003-SPEC-12。短期と1年内だけを含むまとめた行。
+    p_results = deriveFacts(
+        buildAmount("jpigp_cor:BorrowingsCLIFRS", 300),
+        buildSchedule(*BORROWING_SCHEDULE),
+    )
+    for item in THREE_BORROWINGS:
+        assertLacking(p_results[item], "まとめた科目に含まれる：借入金")
+
+
+@pytest.mark.parametrize(
+    "x_totals",
+    [
+        # 銀行は流動と固定に分かれない。
+        {"jppfs_cor:Liabilities": [UNKNOWN_CONCEPT]},
+        {"jppfs_cor:NoncurrentLiabilities": [UNKNOWN_CONCEPT]},
+        # 区分の下の階層の内訳。
+        {
+            "jppfs_cor:CurrentLiabilities": ["jppfs_cor:OtherCL"],
+            "jppfs_cor:OtherCL": [UNKNOWN_CONCEPT],
+        },
+    ],
+    ids=["liabilities", "noncurrent", "deeper"],
+)
+def test_003_AC_14_02_does_not_use_the_schedule_beside_an_unknown_line(x_totals):
+    p_results = deriveFacts(
+        buildUnknownLine(),
+        buildSchedule(*BORROWING_SCHEDULE),
+        x_sections=buildLinks(x_totals),
+    )
+    for item in THREE_BORROWINGS:
+        assertUnconfirmed(p_results[item])
+    # コマーシャル・ペーパーは明細表で決める。
+    assertValue(p_results[PAPER], 0)
+
+
+def test_003_AC_14_02_gives_the_merged_reason_first():
+    # 003-SPEC-12
+    p_results = deriveFacts(
+        buildUnknownLine(),
+        buildMergedLine(),
+        buildSchedule(*BORROWING_SCHEDULE),
+        x_sections=buildLinks({"jppfs_cor:CurrentLiabilities": [UNKNOWN_CONCEPT]}),
+    )
+    for item in THREE_BORROWINGS:
+        assertLacking(p_results[item], IN_MERGED)
+
+
+def test_003_AC_14_02_looks_for_the_unknown_line_only_in_the_liabilities():
+    # 003-SPEC-12。キャッシュフローの借入の行では、明細表を使う。
+    p_concept = "jppfs_cor:NetIncreaseDecreaseInShortTermLoansPayableFinCF"
+    p_total = "jppfs_cor:NetCashProvidedByUsedInFinancingActivities"
+    p_results = deriveFacts(
+        builders.buildFact(
+            p_concept,
+            "50000000",
+            "CurrentYearDuration",
+            x_name="短期借入金の純増減額",
+        ),
+        buildSchedule(*BORROWING_SCHEDULE),
+        x_sections=buildLinks(
+            {p_total: [p_concept]}, "rol_ConsolidatedStatementOfCashFlows"
+        ),
+    )
+    assertValue(p_results[SHORT], 200_000_000)
+
+
+@pytest.mark.parametrize(
+    ("x_line", "x_reason"),
+    [(buildMergedLine(), IN_MERGED), (buildUnknownLine(), UNCONFIRMED)],
+    ids=["merged", "unknown"],
+)
+def test_003_AC_14_01_is_not_overridden_by_an_unreadable_schedule(x_line, x_reason):
+    # 003-SPEC-11 は、003-SPEC-12 の三つの借入金を除く。明細表はない。
+    p_results = deriveFacts(
+        x_line,
+        buildAmount(SHORT_LINE, 300),
+        x_sections=buildLinks({"jppfs_cor:CurrentLiabilities": [UNKNOWN_CONCEPT]}),
+    )
+    assertValue(p_results[SHORT], 300_000_000)
+    for item in (CURRENT, LONG):
+        assertLacking(p_results[item], x_reason)
+    assertUnreadable(p_results[PAPER])
+
+
+# 銀行の明細表。「合計」の行がない。
+BANK_SCHEDULE = (
+    ("借用金", "100"),
+    ("リース債務", "30"),
+    ("コマーシャル・ペーパー", "20"),
+)
+
+
+def deriveBank(*x_lines):
+    """貸借対照表が流動と固定に分かれない、銀行の固定データ。"""
+    p_borrowed = "jppfs_cor:BorrowedMoneyLiabilitiesBNK"
+    return deriveFacts(
+        builders.buildFact(p_borrowed, "100000000", x_name="借用金"),
+        buildSchedule(*x_lines),
+        x_sections=buildLinks({"jppfs_cor:Liabilities": [p_borrowed]}),
+    )
+
+
+def test_003_AC_15_01_takes_the_lease_and_the_paper_of_a_bank():
+    p_results = deriveBank(*BANK_SCHEDULE)
+    assertValue(p_results[LEASE], 30_000_000)
+    assertValue(p_results[PAPER], 20_000_000)
+
+
+def test_003_AC_15_02_keeps_the_002_results_for_the_borrowings_of_a_bank():
+    p_results = deriveBank(*BANK_SCHEDULE)
+    for item in THREE_BORROWINGS:
+        assertLacking(p_results[item], NOT_WRITTEN)
+    assert 100_000_000 not in [p_results[item].value for item in DEBT_ITEMS]
+
+
+def test_003_AC_15_02_does_not_use_the_borrowing_rows_of_a_bank():
+    # 003-SPEC-13。内訳の「借入金」も、003-SPEC-03 に当てない。
+    p_results = deriveBank(("借用金", "－"), ("借入金", "100"), ("合計", "100"))
+    for item in THREE_BORROWINGS:
+        assertLacking(p_results[item], NOT_WRITTEN)
+    assertValue(p_results[PAPER], 0)
+
+
 def test_003_AC_06_04_applies_the_unreadable_schedule_before_an_unreadable_line():
     # 003-SPEC-11。行がある項目は、読めない行なら 002 の「要確認」のまま。
     p_results = deriveFacts(
