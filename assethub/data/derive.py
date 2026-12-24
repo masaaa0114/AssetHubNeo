@@ -114,6 +114,10 @@ def overlay(x_rows: YearRows, x_correction: YearRows) -> YearRows:
             [row for row in year.rows if row.section == section]
             for year in (x_rows, x_correction)
         ]
+        # 明細表の行も印の行もない年度（この機能より前に保存した）には、
+        # 訂正の明細表を足さない（003-SPEC-16、OQ-03）。
+        if section == DEBT_SECTION and not p_schedules[0]:
+            continue
         p_merged += max(
             filter(None, p_schedules),
             key=lambda x_schedule: filingOrder(x_schedule[0]),
