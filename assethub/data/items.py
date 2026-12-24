@@ -112,14 +112,11 @@ class KnownLines:
 class DoubtRule:
     """1項目の0を疑う語（003-SPEC-14）。どれも {会計基準: [語]}。
 
-    words と except_words は対応表にない行の名前（条件A）、
-    amounts と except_amounts は別の表の行の名前（条件B）。
+    対応表にない行の名前に words の語があり、except_words の語がなければ疑う。
     """
 
     words: dict[str, list[str]] = field(default_factory=dict)
     except_words: dict[str, list[str]] = field(default_factory=dict)
-    amounts: dict[str, list[str]] = field(default_factory=dict)
-    except_amounts: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
