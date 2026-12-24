@@ -220,6 +220,13 @@ def assertUnconfirmed(x_result, x_reason=UNCONFIRMED):
     assert x_result.basis == []
 
 
+def assertDoubted(x_result):
+    """名前から疑った項目。根拠に、確かめられない行が残る（003-SPEC-14）。"""
+    assert (x_result.value, x_result.status) == (None, "データ不足")
+    assert x_result.reason == UNCONFIRMED
+    assert {basis.kind for basis in x_result.basis} == {"確かめられない行"}
+
+
 def test_002_AC_06_03_keeps_bonds_as_zero_and_records_the_sections_used():
     p_parts = ("jppfs_cor:NotesAndAccountsPayableTrade", "jppfs_cor:IncomeTaxesPayable")
     p_noncurrent = ("jppfs_cor:DeferredTaxLiabilities",)
@@ -421,7 +428,10 @@ def test_002_SPEC_11_does_not_put_zero_next_to_an_unmapped_debt_line(x_name):
         if item == "long_term_borrowings":
             # 流動負債の行は、固定負債だけの項目には関係しない。
             assertZero(p_results[item])
+        elif item == "bonds":
+            assertDoubted(p_results[item])
         else:
+            # 日本基準の借入の5項目は、002 の確認だけで、根拠の行は残さない。
             assertUnconfirmed(p_results[item])
     # コマーシャル・ペーパーは借入、社債の名前だけを疑う。リースの行には含まれない。
     if "ﾘｰｽ" in x_name:
@@ -462,7 +472,7 @@ def test_002_AC_06_02_does_not_put_zero_into_commercial_papers_beside_merged_deb
     p_results = deriveRows(
         *buildIfrsSection(IFRS_CURRENT, x_concept, x_name), x_standard="IFRS"
     )
-    assertUnconfirmed(p_results["commercial_papers"])
+    assertDoubted(p_results["commercial_papers"])
 
 
 @pytest.mark.parametrize(
@@ -505,7 +515,7 @@ def test_002_AC_06_02_does_not_put_zero_into_securities_beside_unmapped_securiti
     p_results = deriveRows(
         *buildIfrsSection(x_total, p_concept, x_name), x_standard=x_standard
     )
-    assertUnconfirmed(p_results["securities"])
+    assertDoubted(p_results["securities"])
     # 同じ区分の、有価証券でない項目は0のまま。
     assertZero(p_results["cash_and_deposits"])
 
@@ -583,7 +593,7 @@ def test_002_AC_06_02_does_not_put_zero_into_securities_beside_noncurrent_securi
     p_results = deriveRows(
         *buildNoncurrentAssets(x_standard, p_concept, x_name), x_standard=x_standard
     )
-    assertUnconfirmed(p_results["securities"])
+    assertDoubted(p_results["securities"])
     # 流動資産の、有価証券でない項目は0のまま。
     assertZero(p_results["cash_and_deposits"])
 
@@ -649,7 +659,7 @@ def test_002_AC_06_02_does_not_put_zero_into_capex_beside_unmapped_fixed_assets(
     p_results = deriveRows(
         *buildInvesting(x_standard, x_name, x_isBelow), x_standard=x_standard
     )
-    assertUnconfirmed(p_results["capex"])
+    assertDoubted(p_results["capex"])
 
 
 @pytest.mark.parametrize("x_isBelow", [False, True])
@@ -694,7 +704,7 @@ def test_002_SPEC_11_keeps_a_line_combining_short_term_bonds_as_unknown():
     p_current[1] = replace(p_current[1], row_name="短期社債及び借入金")
     p_results = deriveRows(*p_current, *buildNoncurrent())
     assertUnconfirmed(p_results["short_term_borrowings"])
-    assertUnconfirmed(p_results["bonds"])
+    assertDoubted(p_results["bonds"])
 
 
 @pytest.mark.parametrize(
