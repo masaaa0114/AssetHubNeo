@@ -1188,6 +1188,68 @@ def test_002_AC_22_03_does_not_make_a_year_from_the_schedules_alone():
     assert extractYear(p_facts) is None
 
 
+def singleCellTable(x_body):
+    return f"<table><tr><td>{x_body}</td></tr></table>"
+
+
+@pytest.mark.parametrize(
+    ("x_body", "x_parts"),
+    [
+        ("未定", ("未定",)),
+        ("<p>1</p><p>1,234</p>", ("1", "1,234")),
+        ("1<br/>1,234", ("1", "1,234")),
+        ("<sup>1</sup>1,234", ("1", "1,234")),
+        ("<span>1</span>\n<span>1,234</span>", ("1", "1,234")),
+        # 部品の中の空白は残し、前後の空白（全角を含む）は除く。
+        ("<p>\n　1 1,234 </p>", ("1 1,234",)),
+        ("", ()),
+        ("<p></p>", ()),
+        ("<p> </p>\n<p><span>　</span></p>", ()),
+        ("<p></p><p>1,234</p>", ("1,234",)),
+    ],
+)
+def test_003_AC_01_02_reads_each_cell_as_its_separate_parts(x_body, x_parts):
+    p_tables = xbrl.readTableCells(singleCellTable(x_body))
+
+    assert p_tables == [[{0: (x_parts, 1)}]]
+
+
+def test_003_AC_01_02_arranges_the_cell_parts_like_the_tables():
+    p_html = (
+        '<table><tr><td rowspan="2" colspan="2"><p>区分</p></td><td></td></tr>'
+        "<tr><td><p>1</p><p>1,234</p></td></tr></table>"
+        "<table><tr><th>合計</th></tr></table>"
+    )
+
+    assert xbrl.readTableCells(p_html) == [
+        [
+            {0: (("区分",), 2), 2: ((), 1)},
+            {2: (("1", "1,234"), 1)},
+        ],
+        [{0: (("合計",), 1)}],
+    ]
+    # readTables は、同じ並びで部品をつないだ文字を返す（今と同じ）。
+    assert xbrl.readTables(p_html) == [
+        [
+            {0: ("区分", 2), 2: ("", 1)},
+            {2: ("11,234", 1)},
+        ],
+        [{0: ("合計", 1)}],
+    ]
+
+
+def test_003_AC_01_02_keeps_a_split_bond_name_joined():
+    p_html = (
+        "<table><tr><td>銘柄</td><td>発行年月日</td></tr>"
+        "<tr><td><p><span>第1回</span><br/><span>無担保社債</span></p></td>"
+        "<td>2021年6月1日</td></tr></table>"
+    )
+
+    p_rows = extractYear([*balanceFacts(), builders.buildBondSchedule(p_html)])
+
+    assert scheduleNames(p_rows, BOND_SECTION) == ["第1回無担保社債"]
+
+
 def test_rejects_an_unknown_item_name_in_a_merged_line(tmp_path):
     p_path = tmp_path / "item_map.toml"
     p_path.write_text(
