@@ -67,6 +67,7 @@ def deriveDebtItems(
     貸借対照表に行がない項目は、明細表に金額があれば、その和にする。
     金額がなければ、明細表で確かめられる場合だけ0にする。
     行がある項目は明細表と比べ、合わなければ「データ不足」にする。
+    三つの借入金に明細表を使わない年度は、その3項目を decideUnused で決める。
     """
     p_schedule = [row for row in x_rows.rows if row.section == DEBT_SECTION]
     p_lines = [
@@ -77,39 +78,51 @@ def deriveDebtItems(
     p_balances = {
         item: balanceRows(p_lines, item, x_rows, x_itemMap) for item in _ITEMS
     }
-    # 三つの借入金に明細表を使わない年度は、下で決めた結果に置き換える。
-    p_unused = decideUnused(p_schedule, p_balances, p_lines, x_itemMap, x_results)
     if any(row.concept == UNREADABLE_CONCEPT for row in p_schedule):
-        return decideUnreadable(p_balances, x_results) | p_unused
-    p_canBeZero = isZeroConfirmed(p_schedule)
+        p_results = decideUnreadable(p_balances, x_results)
+    else:
+        p_results = decideReadable(p_balances, p_schedule, x_results)
+    # 明細表を使わない項目は、明細表で決めた結果を置き換える。
+    return p_results | decideUnused(
+        p_schedule, p_balances, p_lines, x_itemMap, x_results
+    )
+
+
+def decideReadable(
+    x_balances: dict[str, list[Row | None]],
+    x_schedule: list[Row],
+    x_results: dict[str, ItemResult],
+) -> dict[str, ItemResult]:
+    """明細表が読めた年度の、借入の5項目の結果。"""
+    p_canBeZero = isZeroConfirmed(x_schedule)
     p_results = {}
     for item in _ITEMS:
-        p_used = scheduleRows(p_schedule, item)
-        p_balance = p_balances[item]
+        p_used = scheduleRows(x_schedule, item)
+        p_balance = x_balances[item]
         if any(row is not None for row in p_balance):
             p_results[item] = decideWithBalance(
-                p_balance, p_used, p_schedule, p_canBeZero, x_results[item]
+                p_balance, p_used, x_schedule, p_canBeZero, x_results[item]
             )
         else:
-            p_results[item] = decideWithoutBalance(p_used, p_schedule, p_canBeZero)
+            p_results[item] = decideWithoutBalance(p_used, x_schedule, p_canBeZero)
     # 短期借入金の行に1年内の分が含まれうる年度は、2項目をまとめて決め直す。
-    p_shortLine = p_balances[_SHORT][0]
-    p_current = scheduleRows(p_schedule, _CURRENT)
+    p_shortLine = x_balances[_SHORT][0]
+    p_current = scheduleRows(x_schedule, _CURRENT)
     if (
         p_shortLine is not None
-        and p_balances[_CURRENT][0] is None
+        and x_balances[_CURRENT][0] is None
         and hasPositiveAmount(p_current)
     ):
         p_results.update(
             splitShortLine(
                 p_shortLine,
-                scheduleRows(p_schedule, _SHORT),
+                scheduleRows(x_schedule, _SHORT),
                 p_current,
-                p_schedule,
+                x_schedule,
                 x_results[_SHORT],
             )
         )
-    return p_results | p_unused
+    return p_results
 
 
 def decideUnused(
