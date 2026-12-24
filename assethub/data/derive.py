@@ -21,6 +21,7 @@ from assethub.data.extract import (
 )
 from assethub.data.item_result import (
     ADDED_LINE,
+    DOUBTFUL_LINE,
     HAS_VALUE,
     IN_MERGED_LINE,
     MISSING,
@@ -31,44 +32,22 @@ from assethub.data.item_result import (
     UNREADABLE_SCHEDULE,
     ZERO_BY_TOTAL,
     # このファイルでは使わないが、ここから読み込む側がある。
-    Basis,  # noqa: F401
+    Basis,
     ItemResult,
     buildBasis,
     buildResult,
     findByConcept,
     findMergedRow,
     findRow,
-    hasUnknownLine,
     matchesTotal,
     newestDocId,
     notWritten,
-    rowsBelow,
 )
-from assethub.data.items import ITEMS, ItemMap, hasName, normalizeName
+from assethub.data.items import ITEMS, ItemMap, normalizeName
+from assethub.data.zero_guard import findDoubtfulLines, isJapaneseDebtItem
 
 # 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
 _SHARE_NOTE = re.compile(r"\(?[注※*].*")
-
-# 対応表にない名前の行が同じ区分にあると、0と確定できない項目と、その行の名前の語。
-_BORROWING_ITEMS = (
-    "short_term_borrowings",
-    "current_portion_of_long_term_borrowings",
-    "long_term_borrowings",
-    "bonds",
-)
-_BORROWING_WORDS = ("借入", "社債")
-_DEBT_ITEMS = (*_BORROWING_ITEMS, "lease_obligations")
-_DEBT_WORDS = (*_BORROWING_WORDS, "リース")
-# 有価証券も、同じ区分の未対応の行で0と確定できない。投資有価証券は別の科目。
-_SECURITIES_WORDS = ("有価証券",)
-_OTHER_SECURITIES_NAMES = ["投資有価証券"]
-# 有形固定資産の取得は、名前にこの語がある未対応の行で0と確定できない。
-_CAPEX_WORDS = ("固定資産の取得",)
-# 有価証券は、流動資産の区分に加えて、非流動資産の行も見る。
-_NONCURRENT_ASSETS = {
-    "日本基準": "jppfs_cor:NoncurrentAssets",
-    "IFRS": "jpigp_cor:NonCurrentAssetsIFRS",
-}
 
 # 合計の確認の式。(名前, 左辺 {項目: 符号}, 右辺の項目)。
 _FORMULAS = (
@@ -157,7 +136,9 @@ def derive_items(x_rows: YearRows, x_itemMap: ItemMap) -> dict[str, ItemResult]:
         if p_row is not None:
             p_results[item] = buildResult(p_row, definition.kind)
         elif any(p_partRows):
-            p_results[item] = addParts(p_lines, item, p_slots, p_partRows, x_itemMap)
+            p_results[item] = addParts(
+                p_lines, item, p_slots, p_partRows, x_rows.standard, x_itemMap
+            )
         elif p_merged is not None:
             p_reason = f"{IN_MERGED_LINE}{p_merged.row_name}"
             p_results[item] = ItemResult(None, MISSING, p_reason)
@@ -231,6 +212,7 @@ def addParts(
     x_item: str,
     x_slots: tuple[tuple[str, ...], ...],
     x_partRows: list[Row | None],
+    x_standard: str | None,
     x_itemMap: ItemMap,
 ) -> ItemResult:
     """足す行の和。記載のない行は、属する区分で0と確かめられる場合だけ0とする。"""
@@ -245,11 +227,13 @@ def addParts(
     ]
     # 記載のない行が同じ区分に2本以上あっても、区分の確認は1回。
     p_totals = dict.fromkeys(total for totals in p_missing for total in totals)
-    p_used, p_failure = confirmSections(x_rows, x_item, tuple(p_totals), x_itemMap)
+    p_used, p_failure, p_doubtful = confirmSections(
+        x_rows, x_item, tuple(p_totals), x_standard, x_itemMap
+    )
     # 記載のない行は、まとめた行に含まれるかもしれないので、0にできない。
     p_isHidden = bool(p_missing) and findMergedRow(x_rows, x_item) is not None
     if p_isHidden or not all(p_missing) or p_failure is not None:
-        return ItemResult(None, MISSING, UNCONFIRMED_PART)
+        return ItemResult(None, MISSING, UNCONFIRMED_PART, basis=p_doubtful)
     p_lines = p_added + p_used
     return ItemResult(
         sum(row.value for row in p_added),
@@ -265,16 +249,16 @@ def confirmZero(
 ) -> ItemResult:
     """書類に行がない項目の結果。
 
-    属する区分のすべてで、合計と内訳の和が合えば0にする。
+    属する区分のすべてで、合計と内訳の和が合い、疑う行がなければ0にする。
     """
     p_sections = x_itemMap.sections(x_item, x_standard)
     if not p_sections:
         return notWritten()
-    p_used, p_failure = confirmSections(x_rows, x_item, p_sections, x_itemMap)
-    if p_failure is None and mayHoldDeeper(x_rows, x_item, x_standard, x_itemMap):
-        p_failure = UNCONFIRMED_TOTAL
+    p_used, p_failure, p_doubtful = confirmSections(
+        x_rows, x_item, p_sections, x_standard, x_itemMap
+    )
     if p_failure is not None:
-        return ItemResult(None, MISSING, p_failure)
+        return ItemResult(None, MISSING, p_failure, basis=p_doubtful)
     return ItemResult(
         0,
         HAS_VALUE,
@@ -285,10 +269,19 @@ def confirmZero(
 
 
 def confirmSections(
-    x_rows: list[Row], x_item: str, x_totals: tuple[str, ...], x_itemMap: ItemMap
-) -> tuple[list[Row], str | None]:
-    """区分ごとの0の確認。確認に使った行と、確かめられない理由（なければ None）。"""
+    x_rows: list[Row],
+    x_item: str,
+    x_totals: tuple[str, ...],
+    x_standard: str | None,
+    x_itemMap: ItemMap,
+) -> tuple[list[Row], str | None, list[Basis]]:
+    """区分ごとの0の確認。
+
+    確認に使った行、確かめられない理由（なければ None）、疑った行の根拠。
+    合計の行がないか合わない区分があれば、疑った行は根拠にしない。
+    """
     p_used = []
+    p_doubtful = []
     p_failure = None
     for total in x_totals:
         p_lines = [row for row in x_rows if row.section == total]
@@ -298,62 +291,13 @@ def confirmSections(
             p_failure = NOT_WRITTEN
             continue
         p_parts = [row for row in p_lines if not row.is_total]
-        if not matchesTotal(p_totalRow, p_parts) or mayHoldBalance(
-            x_item, p_parts, x_itemMap
-        ):
-            return p_used, UNCONFIRMED_TOTAL
+        if not matchesTotal(p_totalRow, p_parts):
+            return p_used, UNCONFIRMED_TOTAL, []
+        p_doubtful += findDoubtfulLines(x_rows, x_item, total, x_standard, x_itemMap)
         p_used.extend([p_totalRow, *p_parts])
-    return p_used, p_failure
-
-
-def mayHoldDeeper(
-    x_rows: list[Row], x_item: str, x_standard: str | None, x_itemMap: ItemMap
-) -> bool:
-    """区分の内訳の確認では見ない行に、項目の残高を含むかもしれない行があるか。"""
-    # 有価証券は、確認に使わない非流動資産を見る。
-    if x_item == "securities":
-        p_noncurrent = rowsBelow(x_rows, _NONCURRENT_ASSETS.get(x_standard))
-        return mayHoldSecurities(p_noncurrent, x_itemMap)
-    # 有形固定資産の取得は、投資活動の下の階層まで見る。
-    if x_item == "capex":
-        p_investing = [
-            row
-            for total in x_itemMap.sections(x_item, x_standard)
-            for row in rowsBelow(x_rows, total)
-        ]
-        return mayHoldCapex(p_investing, x_itemMap)
-    return False
-
-
-def mayHoldBalance(x_item: str, x_rows: list[Row], x_itemMap: ItemMap) -> bool:
-    """区分の内訳に、項目の残高を含むかもしれない行があるか。"""
-    # コマーシャル・ペーパーは、借入金や社債のまとめた行に含まれることもある。
-    if x_item == "commercial_papers":
-        return any(
-            set(row.merged_items) & set(_BORROWING_ITEMS) for row in x_rows
-        ) or hasUnknownLine(x_rows, _BORROWING_WORDS, x_itemMap)
-    if x_item == "securities":
-        return mayHoldSecurities(x_rows, x_itemMap)
-    return x_item in _DEBT_ITEMS and hasUnknownLine(x_rows, _DEBT_WORDS, x_itemMap)
-
-
-def mayHoldSecurities(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
-    """投資有価証券でない、対応表にない有価証券の行があるか。"""
-    p_rows = [
-        row for row in x_rows if not hasName(_OTHER_SECURITIES_NAMES, row.row_name)
-    ]
-    return hasUnknownLine(p_rows, _SECURITIES_WORDS, x_itemMap)
-
-
-def mayHoldCapex(x_rows: list[Row], x_itemMap: ItemMap) -> bool:
-    """無形固定資産だけでない、対応表にない固定資産の取得の行があるか。"""
-    p_rows = [row for row in x_rows if not isIntangibleOnly(row.row_name)]
-    return hasUnknownLine(p_rows, _CAPEX_WORDS, x_itemMap)
-
-
-def isIntangibleOnly(x_rowName: str | None) -> bool:
-    """行の名前が、無形固定資産だけを指すか。"""
-    if x_rowName is None:
-        return False
-    p_name = normalizeName(x_rowName)
-    return "無形固定資産" in p_name and "有形" not in p_name
+    if not p_doubtful:
+        return p_used, p_failure, []
+    # 日本基準の借入の5項目と、確かめられない区分がある項目は、根拠を残さない。
+    if p_failure is not None or isJapaneseDebtItem(x_item, x_standard):
+        return p_used, UNCONFIRMED_TOTAL, []
+    return p_used, UNCONFIRMED_TOTAL, buildBasis(DOUBTFUL_LINE, p_doubtful)

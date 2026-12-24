@@ -10,6 +10,7 @@ from tests.test_derive import (
     IFRS_CURRENT,
     IFRS_NONCURRENT,
     NONCURRENT,
+    OKU,
     assertZero,
     buildRow,
     buildSection,
@@ -217,7 +218,7 @@ def test_003_SPEC_14_records_the_doubtful_lines_of_every_section():
     assertDoubted(p_results["bonds"], [UNKNOWN, OTHER])
 
 
-@pytest.mark.parametrize("x_noncurrentTotal", [900, None])
+@pytest.mark.parametrize("x_noncurrentTotal", [900 * OKU, None])
 def test_003_SPEC_14_keeps_the_002_reason_when_a_section_cannot_be_checked(
     x_noncurrentTotal,
 ):

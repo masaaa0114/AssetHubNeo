@@ -18,6 +18,15 @@ ZERO_BY_TOTAL = "合計の一致から0"
 ADDED_LINE = "足した行"
 FROM_SCHEDULE = "明細表の金額"
 ZERO_BY_SCHEDULE = "明細表から0"
+DOUBTFUL_LINE = "確かめられない行"
+# 借入の5項目。日本基準では、明細表も使って決める。
+DEBT_ITEMS = (
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+    "lease_obligations",
+)
 # 「データ不足」の理由。
 NOT_WRITTEN = "書類に記載がない"
 UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"

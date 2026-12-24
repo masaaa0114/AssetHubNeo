@@ -17,6 +17,7 @@ from assethub.data.extract import (
 )
 from assethub.data.item_result import (
     ADDED_LINE,
+    DEBT_ITEMS,
     FROM_SCHEDULE,
     HAS_VALUE,
     IN_MERGED_LINE,
@@ -40,14 +41,6 @@ from assethub.data.items import ItemMap, normalizeName
 _SHORT = "short_term_borrowings"
 _CURRENT = "current_portion_of_long_term_borrowings"
 _LONG = "long_term_borrowings"
-# 借入の5項目。
-_ITEMS = (
-    _SHORT,
-    "commercial_papers",
-    _CURRENT,
-    _LONG,
-    "lease_obligations",
-)
 _THREE_BORROWINGS = (_SHORT, _CURRENT, _LONG)
 # 対応表にない「借入」の行を探す、負債の区分。銀行は Liabilities だけを持つ。
 _LIABILITY_TOTALS = (
@@ -76,7 +69,7 @@ def deriveDebtItems(
         if row.section not in SCHEDULE_SECTIONS and row.written != DASH
     ]
     p_balances = {
-        item: balanceRows(p_lines, item, x_rows, x_itemMap) for item in _ITEMS
+        item: balanceRows(p_lines, item, x_rows, x_itemMap) for item in DEBT_ITEMS
     }
     if any(row.concept == UNREADABLE_CONCEPT for row in p_schedule):
         p_results = decideUnreadable(p_balances, x_results)
@@ -96,7 +89,7 @@ def decideReadable(
     """明細表が読めた年度の、借入の5項目の結果。"""
     p_canBeZero = isZeroConfirmed(x_schedule)
     p_results = {}
-    for item in _ITEMS:
+    for item in DEBT_ITEMS:
         p_used = scheduleRows(x_schedule, item)
         p_balance = x_balances[item]
         if any(row is not None for row in p_balance):
@@ -183,7 +176,7 @@ def decideUnreadable(
     ほかは 002 の結果（行の値。リース債務は両方の行の和）のままにする。
     """
     p_results = {}
-    for item in _ITEMS:
+    for item in DEBT_ITEMS:
         p_isUndecided = any(row is None for row in x_balances[item])
         # 1年内の行がなければ、短期借入金の行は1年内の分を含むかもしれない。
         if item == _SHORT and x_balances[_CURRENT][0] is None:

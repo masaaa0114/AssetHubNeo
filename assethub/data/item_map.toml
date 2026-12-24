@@ -577,3 +577,117 @@ names = ["短期社債"]
 "jpigp_cor:InventoriesCAIFRS" = "棚卸資産"
 "jpigp_cor:WorkInProcessAndRawMaterialsCAIFRS" = "仕掛品及び原材料"
 "jpigp_cor:GoodwillAndIntangibleAssetsIFRS" = "のれん及び無形資産"
+
+# 0を疑う条件A（003-SPEC-14、plan §1.5）。対応表にない行の名前に words のどれかがあり、
+# except_words のどれもなければ、0にも一部の行の合計にもしない。
+# 日本基準の借入の5項目は、002 の語だけを書く。
+[doubts.cash_and_deposits]
+words."日本基準" = ["現金", "預金"]
+words."IFRS" = ["現金", "預金"]
+
+# 「投資有価証券」と一致する行を除く決まりは、zero_guard にある。
+[doubts.securities]
+words."日本基準" = ["有価証券"]
+words."IFRS" = ["有価証券"]
+
+[doubts.trade_receivables]
+words."日本基準" = ["売掛", "受取手形", "売上債権", "営業債権", "電子記録債権"]
+words."IFRS" = ["売掛", "受取手形", "売上債権", "営業債権", "電子記録債権"]
+
+[doubts.finished_goods]
+words."日本基準" = ["商品", "製品"]
+words."IFRS" = ["商品", "製品"]
+except_words."日本基準" = ["半製品", "商品有価証券"]
+except_words."IFRS" = ["半製品", "商品有価証券"]
+
+[doubts.work_in_process]
+words."日本基準" = ["仕掛", "半製品", "未成工事"]
+words."IFRS" = ["仕掛", "半製品", "未成工事"]
+
+[doubts.raw_materials]
+words."日本基準" = ["材料", "原料"]
+words."IFRS" = ["材料", "原料"]
+
+[doubts.property_plant_equipment]
+words."日本基準" = ["有形固定資産"]
+words."IFRS" = ["有形固定資産"]
+
+[doubts.intangible_assets]
+words."日本基準" = ["無形固定資産", "無形資産"]
+words."IFRS" = ["無形固定資産", "無形資産"]
+
+[doubts.goodwill]
+words."日本基準" = ["のれん"]
+words."IFRS" = ["のれん"]
+except_words."日本基準" = ["負ののれん"]
+except_words."IFRS" = ["負ののれん"]
+
+[doubts.bonds]
+words."日本基準" = ["借入", "社債", "リース"]
+words."IFRS" = ["借入", "社債", "リース"]
+
+[doubts.short_term_borrowings]
+words."日本基準" = ["借入", "社債", "リース"]
+words."IFRS" = ["借入", "社債", "リース"]
+
+[doubts.current_portion_of_long_term_borrowings]
+words."日本基準" = ["借入", "社債", "リース"]
+words."IFRS" = ["借入", "社債", "リース"]
+
+[doubts.long_term_borrowings]
+words."日本基準" = ["借入", "社債", "リース"]
+words."IFRS" = ["借入", "社債", "リース"]
+
+[doubts.lease_obligations]
+words."日本基準" = ["借入", "社債", "リース"]
+words."IFRS" = ["借入", "社債", "リース"]
+
+[doubts.commercial_papers]
+words."日本基準" = ["借入", "社債"]
+words."IFRS" = ["借入", "社債", "コマーシャル"]
+
+[doubts.retained_earnings]
+words."日本基準" = ["利益剰余金"]
+words."IFRS" = ["利益剰余金"]
+
+[doubts.treasury_shares]
+words."日本基準" = ["自己株式"]
+words."IFRS" = ["自己株式"]
+except_words."日本基準" = ["処分"]
+except_words."IFRS" = ["処分"]
+
+[doubts.sga_expenses]
+words."日本基準" = ["販売費", "管理費"]
+words."IFRS" = ["販売費", "管理費"]
+
+[doubts.interest_expense]
+words."日本基準" = ["利息", "金利"]
+
+[doubts.extraordinary_income]
+words."日本基準" = ["特別利益"]
+
+[doubts.extraordinary_loss]
+words."日本基準" = ["特別損失"]
+
+[doubts.depreciation]
+words."日本基準" = ["減価償却"]
+words."IFRS" = ["減価償却"]
+
+# 無形固定資産だけの行を除く決まりは、zero_guard にある。
+[doubts.capex]
+words."日本基準" = ["固定資産"]
+words."IFRS" = ["固定資産"]
+except_words."日本基準" = ["売却", "除却"]
+except_words."IFRS" = ["売却", "除却"]
+
+[doubts.dividends_paid]
+words."日本基準" = ["配当"]
+words."IFRS" = ["配当"]
+except_words."日本基準" = ["非支配", "少数株主"]
+except_words."IFRS" = ["非支配", "少数株主"]
+
+[doubts.share_buybacks]
+words."日本基準" = ["自己株式"]
+words."IFRS" = ["自己株式"]
+except_words."日本基準" = ["子会社の自己株式", "処分", "売却"]
+except_words."IFRS" = ["子会社の自己株式", "処分", "売却"]
