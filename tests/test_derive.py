@@ -1510,6 +1510,15 @@ def test_003_SPEC_01_does_not_take_a_balance_item_from_a_debt_schedule_line():
         del p_expected[item]
         assert p_result.value == 100 * OKU
         assert [basis.kind for basis in p_result.basis] == ["明細表の金額"]
+    # 明細表にない項目は、合計（100億）が行の和と合わないので0にしない（003-AC-04-02）。
+    for item in ("current_portion_of_long_term_borrowings", "lease_obligations"):
+        p_result = p_results.pop(item)
+        del p_expected[item]
+        assert (p_result.value, p_result.status, p_result.reason) == (
+            None,
+            "データ不足",
+            "書類に記載がなく、合計で確かめられない",
+        )
     assert p_results == p_expected
 
 

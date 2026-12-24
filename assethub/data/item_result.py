@@ -17,6 +17,7 @@ NEEDS_REVIEW = "要確認"
 ZERO_BY_TOTAL = "合計の一致から0"
 ADDED_LINE = "足した行"
 FROM_SCHEDULE = "明細表の金額"
+ZERO_BY_SCHEDULE = "明細表から0"
 # 「データ不足」の理由。
 NOT_WRITTEN = "書類に記載がない"
 UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"

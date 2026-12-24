@@ -349,6 +349,25 @@ def test_003_AC_04_03_allows_one_unit_of_rounding_for_each_added_row(x_total, x_
         assertUnconfirmed(p_result)
 
 
+def test_003_AC_04_01_treats_a_dash_balance_line_as_no_line():
+    p_result = deriveFacts(
+        buildAmount("jppfs_cor:CommercialPapersLiabilities", None),
+        buildSchedule(("短期借入金", "100"), ("合計", "100")),
+    )[PAPER]
+    assertValue(p_result, 0)
+
+
+@pytest.mark.parametrize(("x_total", "x_isZero"), [("298", True), ("297", False)])
+def test_003_AC_04_03_allows_the_same_width_for_a_smaller_total(x_total, x_isZero):
+    p_result = deriveFacts(
+        buildSchedule(("短期借入金", "100"), ("長期借入金", "200"), ("合計", x_total))
+    )[LEASE]
+    if x_isZero:
+        assertValue(p_result, 0)
+    else:
+        assertUnconfirmed(p_result)
+
+
 @pytest.mark.parametrize(
     "x_name", ["ノンリコース借入金", "リース未払金", "コマーシャルペーパー"]
 )
