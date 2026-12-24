@@ -1,7 +1,10 @@
 """借入の5項目を、貸借対照表の行と明細表の行から決める。入出力はしない。
 
-003-SPEC-03、003-SPEC-04、003-SPEC-06、003-SPEC-07、003-SPEC-10。
+003-SPEC-03、003-SPEC-04、003-SPEC-06、003-SPEC-07、003-SPEC-08、003-SPEC-09、
+003-SPEC-10。
 """
+
+from dataclasses import replace
 
 from assethub.data import debt_schedule
 from assethub.data.extract import (
@@ -13,8 +16,10 @@ from assethub.data.extract import (
     YearRows,
 )
 from assethub.data.item_result import (
+    ADDED_LINE,
     FROM_SCHEDULE,
     HAS_VALUE,
+    MISMATCH,
     MISSING,
     UNCONFIRMED_TOTAL,
     ZERO_BY_SCHEDULE,
@@ -46,6 +51,7 @@ def deriveDebtItems(
 
     貸借対照表に行がない項目は、明細表に金額があれば、その和にする。
     金額がなければ、明細表で確かめられる場合だけ0にする。
+    行がある項目は明細表と比べ、合わなければ「データ不足」にする。
     """
     p_schedule = [row for row in x_rows.rows if row.section == DEBT_SECTION]
     # 明細表が読めない年度は、002 の結果のままにする。
@@ -60,12 +66,28 @@ def deriveDebtItems(
     p_results = {}
     for item in _ITEMS:
         p_used = scheduleRows(p_schedule, item)
-        if hasBalanceLine(p_lines, item, x_rows, x_itemMap):
+        p_balance = balanceRows(p_lines, item, x_rows, x_itemMap)
+        p_found = [row for row in p_balance if row is not None]
+        # リース債務の流動か固定の、片方の行だけがある。
+        p_isOneSide = len(p_found) < len(p_balance)
+        if not p_found:
+            if any(row.written is None for row in p_used):
+                p_results[item] = fromSchedule(p_used)
+            elif p_canBeZero:
+                p_results[item] = zeroBySchedule(p_schedule, p_used)
+            else:
+                p_results[item] = ItemResult(None, MISSING, UNCONFIRMED_TOTAL)
+        elif any(row.written is not None for row in p_found):
+            # 数値として読めない行は比べず、002 の「要確認」のままにする。
             p_results[item] = x_results[item]
-        elif any(row.written is None for row in p_used):
+        elif p_used and not matchesSchedule(p_balance, p_used):
+            p_results[item] = ItemResult(None, MISSING, MISMATCH)
+        elif not p_isOneSide:
+            p_results[item] = x_results[item]
+        elif p_used:
             p_results[item] = fromSchedule(p_used)
         elif p_canBeZero:
-            p_results[item] = zeroBySchedule(p_schedule, p_used)
+            p_results[item] = oneSideOnly(p_found, p_schedule)
         else:
             p_results[item] = ItemResult(None, MISSING, UNCONFIRMED_TOTAL)
     return p_results
@@ -79,16 +101,63 @@ def scheduleRows(x_schedule: list[Row], x_item: str) -> list[Row]:
     ]
 
 
-def hasBalanceLine(
+def balanceRows(
     x_lines: list[Row], x_item: str, x_rows: YearRows, x_itemMap: ItemMap
-) -> bool:
-    """貸借対照表に項目の行があるか。x_lines は「－」と明細の行を除いた行。"""
+) -> list[Row | None]:
+    """貸借対照表の項目の行。x_lines は「－」と明細の行を除いた行。
+
+    リース債務は [流動の行, 固定の行]、ほかは [行]。行がなければ None。
+    """
+    p_slots = x_itemMap.parts(x_item, x_rows.standard)
+    if p_slots:
+        # 対応表の parts は、流動、固定の順。
+        return [findByConcept(x_lines, slot) for slot in p_slots]
     p_concepts = x_itemMap.concepts(x_item, x_rows.standard, x_rows.consolidated)
-    if findRow(x_lines, x_item, p_concepts, x_itemMap) is not None:
-        return True
-    return any(
-        findByConcept(x_lines, slot) is not None
-        for slot in x_itemMap.parts(x_item, x_rows.standard)
+    return [findRow(x_lines, x_item, p_concepts, x_itemMap)]
+
+
+def matchesSchedule(x_balance: list[Row | None], x_used: list[Row]) -> bool:
+    """貸借対照表の行が、明細表の項目の行と合うか。
+
+    明細表のリース債務が1年内と1年超に分かれていれば区分ごと、
+    分かれていなければ、貸借対照表の行の和と全部の行を比べる。
+    """
+    p_terms = [debt_schedule.classify(row.row_name).term for row in x_used]
+    if len(x_balance) == 1 or "all" in p_terms:
+        return isWithinRounding([row for row in x_balance if row is not None], x_used)
+    return all(
+        isWithinRounding(
+            [row], [used for used, term in zip(x_used, p_terms) if term == side]
+        )
+        for row, side in zip(x_balance, ("current", "noncurrent"))
+        if row is not None
+    )
+
+
+def isWithinRounding(x_balance: list[Row], x_used: list[Row]) -> bool:
+    """貸借対照表の行の和と、明細表の金額の行の和の差が、端数の幅に収まるか。
+
+    明細表の「－」の行は0で、幅の行数に数えない。
+    """
+    p_total = replace(
+        x_balance[0],
+        value=sum(row.value for row in x_balance),
+        unit=max(row.unit for row in x_balance),
+    )
+    return matchesTotal(p_total, [row for row in x_used if row.written is None])
+
+
+def oneSideOnly(x_found: list[Row], x_schedule: list[Row]) -> ItemResult:
+    """片方の行の値。もう片方は、合計の合う明細表に行がないので0。"""
+    p_confirmed = [row for row in x_schedule if row.written is None]
+    p_rows = x_found + p_confirmed
+    return ItemResult(
+        sum(row.value for row in x_found),
+        HAS_VALUE,
+        unit=max(row.unit for row in p_rows),
+        basis=buildBasis(ADDED_LINE, x_found)
+        + buildBasis(ZERO_BY_SCHEDULE, p_confirmed),
+        doc_id=newestDocId(p_rows),
     )
 
 

@@ -22,6 +22,7 @@ ZERO_BY_SCHEDULE = "明細表から0"
 NOT_WRITTEN = "書類に記載がない"
 UNCONFIRMED_TOTAL = "書類に記載がなく、合計で確かめられない"
 UNCONFIRMED_PART = "足す行を確かめられない"
+MISMATCH = "明細表と貸借対照表の金額が合わない"
 # 後ろに、書類の科目名を続ける。
 IN_MERGED_LINE = "まとめた科目に含まれる："
 UNREADABLE_SCHEDULE = "明細を読み取れない"
