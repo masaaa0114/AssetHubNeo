@@ -19,6 +19,7 @@ ADDED_LINE = "足した行"
 FROM_SCHEDULE = "明細表の金額"
 ZERO_BY_SCHEDULE = "明細表から0"
 DOUBTFUL_LINE = "確かめられない行"
+OTHER_AMOUNT = "別の表の金額"
 # 借入の5項目。日本基準では、明細表も使って決める。
 DEBT_ITEMS = (
     "short_term_borrowings",

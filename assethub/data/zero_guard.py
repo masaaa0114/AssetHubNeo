@@ -1,6 +1,6 @@
 """0にしてよいかを疑う行を探す。結果の状態は決めない。入出力はしない。
 
-003-SPEC-14（plan §1.5 の条件A）。語は item_map.toml の [doubts] に書く。
+003-SPEC-14（plan §1.5 の条件A・B）。語は item_map.toml の [doubts] に書く。
 """
 
 from assethub.data.extract import Row
@@ -56,6 +56,37 @@ def findDoubtfulLines(
     return p_found
 
 
+def findOtherAmounts(
+    x_rows: list[Row],
+    x_item: str,
+    x_totals: tuple[str, ...],
+    x_standard: str | None,
+    x_itemMap: ItemMap,
+) -> tuple[list[Row], list[Row]]:
+    """区分の知らない行と、別の表の0でない金額の行。両方そろわなければどちらも空。
+
+    x_rows は「－」と明細の行を除いた行、x_totals は項目が属する区分の全部。
+    """
+    p_unknown = [
+        row
+        for total in x_totals
+        for row in linesToCheck(x_rows, x_item, total, x_standard)
+        if not x_itemMap.isKnownLine(row.concept, row.row_name)
+    ]
+    p_rule = x_itemMap.doubts.get(x_item, DoubtRule())
+    p_words = p_rule.amounts.get(x_standard, ())
+    p_excepted = p_rule.except_amounts.get(x_standard, ())
+    # 数値として読めない行は、value がない。
+    p_others = [
+        row
+        for row in x_rows
+        if row.value not in (None, 0) and hasWord(row.row_name, p_words, p_excepted)
+    ]
+    if not p_unknown or not p_others:
+        return [], []
+    return p_unknown, p_others
+
+
 def linesToCheck(
     x_rows: list[Row], x_item: str, x_total: str, x_standard: str | None
 ) -> list[Row]:
@@ -98,11 +129,21 @@ def isDoubtfulName(
         return False
     if x_item == "capex" and isIntangibleOnly(x_row.row_name):
         return False
-    p_name = normalizeName(x_row.row_name)
-    p_excepted = x_rule.except_words.get(x_standard, ())
-    return any(
-        normalizeName(word) in p_name for word in x_rule.words.get(x_standard, ())
-    ) and not any(normalizeName(word) in p_name for word in p_excepted)
+    return hasWord(
+        x_row.row_name,
+        x_rule.words.get(x_standard, ()),
+        x_rule.except_words.get(x_standard, ()),
+    )
+
+
+def hasWord(x_rowName: str | None, x_words, x_excepted) -> bool:
+    """行の名前に x_words のどれかがあり、x_excepted のどれもないか。"""
+    if x_rowName is None:
+        return False
+    p_name = normalizeName(x_rowName)
+    return any(normalizeName(word) in p_name for word in x_words) and not any(
+        normalizeName(word) in p_name for word in x_excepted
+    )
 
 
 def isIntangibleOnly(x_rowName: str) -> bool:

@@ -581,6 +581,9 @@ names = ["短期社債"]
 # 0を疑う条件A（003-SPEC-14、plan §1.5）。対応表にない行の名前に words のどれかがあり、
 # except_words のどれもなければ、0にも一部の行の合計にもしない。
 # 日本基準の借入の5項目は、002 の語だけを書く。
+# 0を疑う条件B。0にする項目の区分に対応表にない行があり、名前に amounts のどれかがあって
+# except_amounts のどれもない行（どの区分でもよい）に、0でない金額があれば0にしない。
+# 支払利息には、リース債務や借入金の残高の名前を書かない（人の決定）。
 [doubts.cash_and_deposits]
 words."日本基準" = ["現金", "預金"]
 words."IFRS" = ["現金", "預金"]
@@ -621,10 +624,16 @@ words."日本基準" = ["のれん"]
 words."IFRS" = ["のれん"]
 except_words."日本基準" = ["負ののれん"]
 except_words."IFRS" = ["負ののれん"]
+amounts."日本基準" = ["のれん償却額"]
+amounts."IFRS" = ["のれん償却額"]
+except_amounts."日本基準" = ["負の"]
+except_amounts."IFRS" = ["負の"]
 
 [doubts.bonds]
 words."日本基準" = ["借入", "社債", "リース"]
 words."IFRS" = ["借入", "社債", "リース"]
+amounts."日本基準" = ["社債の発行", "社債の償還"]
+amounts."IFRS" = ["社債の発行", "社債の償還"]
 
 [doubts.short_term_borrowings]
 words."日本基準" = ["借入", "社債", "リース"]
@@ -641,10 +650,17 @@ words."IFRS" = ["借入", "社債", "リース"]
 [doubts.lease_obligations]
 words."日本基準" = ["借入", "社債", "リース"]
 words."IFRS" = ["借入", "社債", "リース"]
+amounts."IFRS" = ["リース債務の返済", "リース負債の返済"]
 
 [doubts.commercial_papers]
 words."日本基準" = ["借入", "社債"]
 words."IFRS" = ["借入", "社債", "コマーシャル"]
+amounts."IFRS" = [
+    "コマーシャル・ペーパーの純増減",
+    "コマーシャル・ペーパーの増減",
+    "コマーシャル・ペーパーの発行",
+    "コマーシャル・ペーパーの償還",
+]
 
 [doubts.retained_earnings]
 words."日本基準" = ["利益剰余金"]
@@ -655,6 +671,10 @@ words."日本基準" = ["自己株式"]
 words."IFRS" = ["自己株式"]
 except_words."日本基準" = ["処分"]
 except_words."IFRS" = ["処分"]
+amounts."日本基準" = ["自己株式の取得"]
+amounts."IFRS" = ["自己株式の取得"]
+except_amounts."日本基準" = ["子会社", "費用"]
+except_amounts."IFRS" = ["子会社", "費用"]
 
 [doubts.sga_expenses]
 words."日本基準" = ["販売費", "管理費"]
@@ -662,6 +682,7 @@ words."IFRS" = ["販売費", "管理費"]
 
 [doubts.interest_expense]
 words."日本基準" = ["利息", "金利"]
+amounts."日本基準" = ["支払利息", "利息の支払額"]
 
 [doubts.extraordinary_income]
 words."日本基準" = ["特別利益"]
@@ -685,9 +706,15 @@ words."日本基準" = ["配当"]
 words."IFRS" = ["配当"]
 except_words."日本基準" = ["非支配", "少数株主"]
 except_words."IFRS" = ["非支配", "少数株主"]
+amounts."日本基準" = ["剰余金の配当"]
+amounts."IFRS" = ["剰余金の配当"]
 
 [doubts.share_buybacks]
 words."日本基準" = ["自己株式"]
 words."IFRS" = ["自己株式"]
 except_words."日本基準" = ["子会社の自己株式", "処分", "売却"]
 except_words."IFRS" = ["子会社の自己株式", "処分", "売却"]
+amounts."日本基準" = ["自己株式の取得"]
+amounts."IFRS" = ["自己株式の取得"]
+except_amounts."日本基準" = ["子会社", "費用"]
+except_amounts."IFRS" = ["子会社", "費用"]

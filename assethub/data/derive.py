@@ -27,6 +27,7 @@ from assethub.data.item_result import (
     MISSING,
     NEEDS_REVIEW,
     NOT_WRITTEN,
+    OTHER_AMOUNT,
     UNCONFIRMED_PART,
     UNCONFIRMED_TOTAL,
     UNREADABLE_SCHEDULE,
@@ -43,7 +44,11 @@ from assethub.data.item_result import (
     notWritten,
 )
 from assethub.data.items import ITEMS, ItemMap, normalizeName
-from assethub.data.zero_guard import findDoubtfulLines, isJapaneseDebtItem
+from assethub.data.zero_guard import (
+    findDoubtfulLines,
+    findOtherAmounts,
+    isJapaneseDebtItem,
+)
 
 # 株式の種類の名前に付く注記（"(注)1,2"、"※" など）。全角は半角にしてから除く。
 _SHARE_NOTE = re.compile(r"\(?[注※*].*")
@@ -248,7 +253,8 @@ def confirmZero(
 ) -> ItemResult:
     """書類に行がない項目の結果。
 
-    属する区分のすべてで、合計と内訳の和が合い、疑う行がなければ0にする。
+    属する区分のすべてで、合計と内訳の和が合い、疑う行がなく、別の表にも
+    金額がなければ0にする。
     """
     p_sections = x_itemMap.sections(x_item, x_standard)
     if not p_sections:
@@ -258,6 +264,13 @@ def confirmZero(
     )
     if p_failure is not None:
         return ItemResult(None, MISSING, p_failure, basis=p_doubtful)
+    p_unknown, p_others = findOtherAmounts(
+        x_rows, x_item, p_sections, x_standard, x_itemMap
+    )
+    if p_others:
+        p_basis = buildBasis(DOUBTFUL_LINE, p_unknown)
+        p_basis += buildBasis(OTHER_AMOUNT, p_others)
+        return ItemResult(None, MISSING, UNCONFIRMED_TOTAL, basis=p_basis)
     return ItemResult(
         0,
         HAS_VALUE,
