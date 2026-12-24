@@ -1,7 +1,7 @@
 """借入の5項目を、貸借対照表の行と明細表の行から決める。入出力はしない。
 
 003-SPEC-03、003-SPEC-04、003-SPEC-05、003-SPEC-06、003-SPEC-07、003-SPEC-08、
-003-SPEC-09、003-SPEC-10。
+003-SPEC-09、003-SPEC-10、003-SPEC-11。
 """
 
 from dataclasses import replace
@@ -22,10 +22,12 @@ from assethub.data.item_result import (
     MISMATCH,
     MISSING,
     UNCONFIRMED_TOTAL,
+    UNREADABLE_DEBT_SCHEDULE,
     ZERO_BY_SCHEDULE,
     ItemResult,
     buildBasis,
     findByConcept,
+    findMergedRow,
     findRow,
     matchesTotal,
     newestDocId,
@@ -34,12 +36,13 @@ from assethub.data.items import ItemMap, normalizeName
 
 _SHORT = "short_term_borrowings"
 _CURRENT = "current_portion_of_long_term_borrowings"
+_LONG = "long_term_borrowings"
 # 借入の5項目。
 _ITEMS = (
     _SHORT,
     "commercial_papers",
     _CURRENT,
-    "long_term_borrowings",
+    _LONG,
     "lease_obligations",
 )
 # 名前にこの語がある行は、借入の5項目のどれかかもしれない。
@@ -56,18 +59,17 @@ def deriveDebtItems(
     行がある項目は明細表と比べ、合わなければ「データ不足」にする。
     """
     p_schedule = [row for row in x_rows.rows if row.section == DEBT_SECTION]
-    # 明細表が読めない年度は、002 の結果のままにする。
-    if any(row.concept == UNREADABLE_CONCEPT for row in p_schedule):
-        return {item: x_results[item] for item in _ITEMS}
     p_lines = [
         row
         for row in x_rows.rows
         if row.section not in SCHEDULE_SECTIONS and row.written != DASH
     ]
-    p_canBeZero = isZeroConfirmed(p_schedule)
     p_balances = {
         item: balanceRows(p_lines, item, x_rows, x_itemMap) for item in _ITEMS
     }
+    if any(row.concept == UNREADABLE_CONCEPT for row in p_schedule):
+        return decideUnreadable(p_balances, p_lines, x_results)
+    p_canBeZero = isZeroConfirmed(p_schedule)
     p_results = {}
     for item in _ITEMS:
         p_used = scheduleRows(p_schedule, item)
@@ -94,6 +96,33 @@ def deriveDebtItems(
                 p_schedule,
                 x_results[_SHORT],
             )
+        )
+    return p_results
+
+
+def decideUnreadable(
+    x_balances: dict[str, list[Row | None]],
+    x_lines: list[Row],
+    x_results: dict[str, ItemResult],
+) -> dict[str, ItemResult]:
+    """明細表が読めない年度（003-SPEC-11）。
+
+    貸借対照表の行だけでは決まらない項目を「データ不足」にする。
+    ほかは 002 の結果（行の値。リース債務は両方の行の和）のままにする。
+    """
+    p_results = {}
+    for item in _ITEMS:
+        p_isUndecided = any(row is None for row in x_balances[item])
+        # 1年内の行がなければ、短期借入金の行は1年内の分を含むかもしれない。
+        if item == _SHORT and x_balances[_CURRENT][0] is None:
+            p_isUndecided = True
+        # まとめた行に含まれる借入金は、明細表を使わないので除く（003-SPEC-12）。
+        if item in (_SHORT, _CURRENT, _LONG) and findMergedRow(x_lines, item):
+            p_isUndecided = False
+        p_results[item] = (
+            ItemResult(None, MISSING, UNREADABLE_DEBT_SCHEDULE)
+            if p_isUndecided
+            else x_results[item]
         )
     return p_results
 
