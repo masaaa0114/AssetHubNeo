@@ -114,7 +114,7 @@ def test_002_AC_13_01_retry_keeps_interval_longer_than_retry_wait(
     assert fakeOpener.startTimes == [0, 8]
 
 
-def test_002_AC_13_01_rate_limit_argument_follows_naming_rule():
+def test_002_R_02_rate_limit_argument_follows_naming_rule():
     p_names = list(inspect.signature(http.FetchError).parameters)
 
     assert p_names == ["x_reason", "x_rateLimited"]

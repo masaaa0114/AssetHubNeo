@@ -135,7 +135,7 @@ def test_003_AC_12_02_rule_check_tests_carry_the_finding_id():
     assert [p_name for p_name in p_names if "002_R_02" not in p_name] == []
 
 
-def test_002_AC_13_01_assethub_follows_naming_rule():
+def test_002_R_02_assethub_follows_naming_rule():
     p_files = sorted(PACKAGE_DIR.rglob("*.py"))
     p_violations = [
         f"{p_file.relative_to(PACKAGE_DIR.parent).as_posix()}:{p_line} {p_kind} {p_name}"
@@ -174,7 +174,7 @@ def test_002_AC_13_01_assethub_follows_naming_rule():
         ),
     ],
 )
-def test_002_AC_13_01_naming_check_finds_violation(x_source, x_badName):
+def test_002_R_02_naming_check_finds_violation(x_source, x_badName):
     assert [p_name for _, _, p_name in findViolations(x_source)] == [x_badName]
 
 
@@ -192,5 +192,5 @@ def test_002_AC_13_01_naming_check_finds_violation(x_source, x_badName):
         "def f():\n    import os\n    def helper(): pass\n    class Local:\n        name = 1",
     ],
 )
-def test_002_AC_13_01_naming_check_accepts_names_outside_rule(x_source):
+def test_002_R_02_naming_check_accepts_names_outside_rule(x_source):
     assert findViolations(x_source) == []
