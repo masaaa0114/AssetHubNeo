@@ -3624,3 +3624,161 @@ def test_003_SPEC_16_correction_does_not_add_a_schedule_to_a_year_saved_without_
         2026: p_notWritten,
         2025: p_notWritten,
     }
+
+
+# ここから取り直しで変わった項目の一覧（003-SPEC-18）。
+CHANGES_TITLE = "取り直しで変わった項目"
+CHANGES_HEADER = [
+    "| 証券コード | 決算期 | 項目 | 変更前 | 変更後 | 書類 ID | 対象 |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+]
+
+
+def buildLeaseZip(x_lease, x_total, x_netSales=2000):
+    """当期の1年内のリース債務が x_lease（百万円の書き方）の書類。前期は「－」。
+
+    短期借入金は当期300、前期250。x_total は当期の合計で、前期の合計は250。
+    """
+    p_lines = [
+        buildDebtRow("短期借入金", "300", "250"),
+        buildDebtRow("1年以内に返済予定のリース債務", x_lease),
+        buildDebtRow("合計", x_total, "250"),
+    ]
+    return buildDebtZip(p_lines, x_netSales)
+
+
+def runWithoutLease(x_deps, x_clock, x_opener):
+    """1回目の実行。2026年と2025年のリース債務は、明細表から0で保存される。"""
+    p_zip = buildLeaseZip("－", "300")
+    runFirst(x_deps, x_clock, x_opener, [buildYearReport(2026)], [p_zip])
+
+
+def refetchByCommand(x_deps, x_opener, x_zip):
+    """命令で 1301 を取り直す。"""
+    replyRerun(x_opener, [[], []], [x_zip])
+    return cli.main(["fetch", "--refetch", "1301"], x_deps)
+
+
+def readRefetchResult(x_dataDir):
+    """取り直しの結果ファイルの中身。"""
+    [p_path] = (x_dataDir / "results").glob("*_refetch*.md")
+    return readSections(p_path)
+
+
+def test_003_AC_13_04_refetch_leaves_the_history_of_the_lease_obligations(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+    assert savedValues(dataDir, "lease_obligations")[2026] == [0]
+    p_before = fakeClock.now()
+
+    p_code = refetchByCommand(finDeps, fakeOpener, buildLeaseZip("38,342", "38,642"))
+
+    assert p_code == 0
+    p_conn = db.connect(dataDir / "assethub.db")
+    [p_change] = p_conn.execute(
+        "SELECT changed_at, origin, old_value, new_value FROM change_log"
+        " WHERE item = 'lease_obligations' AND target = '2026-03-31'"
+    ).fetchall()
+    p_conn.close()
+    assert p_before <= datetime.fromisoformat(p_change[0]) <= fakeClock.now()
+    assert p_change[1:] == ("S1002026", "0", "38342000000")
+
+
+def test_003_AC_16_01_refetch_lists_the_changed_lease_as_a_target(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("38", "338"))
+
+    assert readRefetchResult(dataDir)[CHANGES_TITLE] == [
+        *CHANGES_HEADER,
+        "| 1301 | 2026-03-31 | リース債務 | 0 | 38000000 | S1002026 | 対象 |",
+    ]
+
+
+def test_003_AC_16_02_refetch_lists_a_changed_sales_as_not_a_target(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("－", "300", 2500))
+
+    assert readRefetchResult(dataDir)[CHANGES_TITLE] == [
+        *CHANGES_HEADER,
+        "| 1301 | 2026-03-31 | 売上高 | 2000000000 | 2500000000 | S1002026 | 対象外 |",
+        "| 1301 | 2025-03-31 | 売上高 | 2000000000 | 2500000000 | S1002026 | 対象外 |",
+    ]
+
+
+def test_003_SPEC_18_refetch_without_any_change_says_none(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("－", "300"))
+
+    assert readRefetchResult(dataDir)[CHANGES_TITLE] == ["なし"]
+
+
+def test_003_SPEC_18_normal_fetch_has_no_chapter_of_changes(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip({"NetSales": 2500})],
+    )
+
+    assert countChanges(dataDir) > 0
+    assert CHANGES_TITLE not in readSections(p_run.resultPath)
+
+
+def test_003_SPEC_18_year_that_failed_to_download_is_not_listed(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_reports = [buildYearReport(2026), buildYearReport(2025)]
+    p_zips = [buildYearZip(2026), buildYearZip(2025)]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyFourTimes(fakeOpener)
+    replyCompany(fakeOpener, "1301", buildYearZip(2025, x_base=1500))
+
+    cli.main(["fetch", "--refetch", "1301"], finDeps)
+
+    p_sections = readRefetchResult(dataDir)
+    assert [row.split(" | ")[1:3] for row in p_sections[CHANGES_TITLE][2:]] == [
+        ["2025-03-31", "資産合計"],
+        ["2025-03-31", "売上高"],
+        ["2024-03-31", "資産合計"],
+        ["2024-03-31", "売上高"],
+    ]
+    assert p_sections["失敗"][2].startswith("| 1301 | EDINET | 2026-03-31 |")
+
+
+def test_003_SPEC_18_year_that_failed_to_save_is_not_listed(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_change BEFORE INSERT ON change_log"
+        " WHEN NEW.target = '2025-03-31'"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    p_conn.close()
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("－", "300", 2500))
+
+    p_sections = readRefetchResult(dataDir)
+    assert [row.split(" | ")[1] for row in p_sections[CHANGES_TITLE][2:]] == [
+        "2026-03-31"
+    ]
+    assert p_sections["失敗"][2].startswith("| 1301 | 保存 | 2025-03-31 |")
