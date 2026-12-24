@@ -1547,6 +1547,24 @@ def test_003_SPEC_16_replaces_the_whole_debt_schedule(x_newer):
     ] == [(x_name, "S100CCCC") for x_name in x_newer]
 
 
+@pytest.mark.parametrize("x_names", [["三"], [None]], ids=["lines", "unreadable-mark"])
+def test_003_SPEC_16_does_not_add_a_schedule_to_a_year_saved_without_one(x_names):
+    # 元の年度に明細表の行も印の行もない（この機能より前に保存した）場合（OQ-03）。
+    p_correction = buildFiled(
+        "S100CCCC",
+        20,
+        buildRow(NET_SALES, 480 * OKU),
+        *buildDebtLines(*x_names),
+    )
+
+    p_merged = derive.overlay(buildOriginal(), p_correction)
+
+    assert [row for row in p_merged.rows if row.section == extract.DEBT_SECTION] == []
+    # 明細表のほかの行は重ねる。
+    p_sales = derive.derive_items(p_merged, itemMap())["net_sales"]
+    assert (p_sales.value, p_sales.doc_id) == (480 * OKU, "S100CCCC")
+
+
 DEBT_ITEM_NAMES = (
     "short_term_borrowings",
     "commercial_papers",
