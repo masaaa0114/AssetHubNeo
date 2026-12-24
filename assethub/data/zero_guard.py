@@ -3,6 +3,8 @@
 003-SPEC-14（plan §1.5 の条件A・B）。語は item_map.toml の [doubts] に書く。
 """
 
+from collections.abc import Sequence
+
 from assethub.data.extract import Row
 from assethub.data.item_result import DEBT_ITEMS, rowsBelow
 from assethub.data.items import DoubtRule, ItemMap, hasName, normalizeName
@@ -136,7 +138,9 @@ def isDoubtfulName(
     )
 
 
-def hasWord(x_rowName: str | None, x_words, x_excepted) -> bool:
+def hasWord(
+    x_rowName: str | None, x_words: Sequence[str], x_excepted: Sequence[str]
+) -> bool:
     """行の名前に x_words のどれかがあり、x_excepted のどれもないか。"""
     if x_rowName is None:
         return False
