@@ -67,30 +67,52 @@ def deriveDebtItems(
     for item in _ITEMS:
         p_used = scheduleRows(p_schedule, item)
         p_balance = balanceRows(p_lines, item, x_rows, x_itemMap)
-        p_found = [row for row in p_balance if row is not None]
-        # リース債務の流動か固定の、片方の行だけがある。
-        p_isOneSide = len(p_found) < len(p_balance)
-        if not p_found:
-            if any(row.written is None for row in p_used):
-                p_results[item] = fromSchedule(p_used)
-            elif p_canBeZero:
-                p_results[item] = zeroBySchedule(p_schedule, p_used)
-            else:
-                p_results[item] = ItemResult(None, MISSING, UNCONFIRMED_TOTAL)
-        elif any(row.written is not None for row in p_found):
-            # 数値として読めない行は比べず、002 の「要確認」のままにする。
-            p_results[item] = x_results[item]
-        elif p_used and not matchesSchedule(p_balance, p_used):
-            p_results[item] = ItemResult(None, MISSING, MISMATCH)
-        elif not p_isOneSide:
-            p_results[item] = x_results[item]
-        elif p_used:
-            p_results[item] = fromSchedule(p_used)
-        elif p_canBeZero:
-            p_results[item] = oneSideOnly(p_found, p_schedule)
+        if any(row is not None for row in p_balance):
+            p_results[item] = decideWithBalance(
+                p_balance, p_used, p_schedule, p_canBeZero, x_results[item]
+            )
         else:
-            p_results[item] = ItemResult(None, MISSING, UNCONFIRMED_TOTAL)
+            p_results[item] = decideWithoutBalance(p_used, p_schedule, p_canBeZero)
     return p_results
+
+
+def decideWithoutBalance(
+    x_used: list[Row], x_schedule: list[Row], x_canBeZero: bool
+) -> ItemResult:
+    """貸借対照表に行がない項目。明細表の金額か、確かめられれば0。"""
+    if any(row.written is None for row in x_used):
+        return fromSchedule(x_used)
+    if x_canBeZero:
+        return zeroBySchedule(x_schedule, x_used)
+    return unconfirmed()
+
+
+def decideWithBalance(
+    x_balance: list[Row | None],
+    x_used: list[Row],
+    x_schedule: list[Row],
+    x_canBeZero: bool,
+    x_result: ItemResult,
+) -> ItemResult:
+    """貸借対照表に行がある項目。x_result は 002 の決まりの結果。"""
+    p_found = [row for row in x_balance if row is not None]
+    # 数値として読めない行は比べず、002 の「要確認」のままにする。
+    if any(row.written is not None for row in p_found):
+        return x_result
+    if x_used and not matchesSchedule(x_balance, x_used):
+        return ItemResult(None, MISSING, MISMATCH)
+    if len(p_found) == len(x_balance):
+        return x_result
+    # ここから下は、リース債務の流動か固定の、片方の行だけがある。
+    if x_used:
+        return fromSchedule(x_used)
+    if x_canBeZero:
+        return oneSideOnly(p_found, x_schedule)
+    return unconfirmed()
+
+
+def unconfirmed() -> ItemResult:
+    return ItemResult(None, MISSING, UNCONFIRMED_TOTAL)
 
 
 def scheduleRows(x_schedule: list[Row], x_item: str) -> list[Row]:
