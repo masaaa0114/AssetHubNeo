@@ -566,3 +566,116 @@ def test_003_AC_03_03_does_not_keep_one_lease_line_if_unconfirmed(x_lines):
     # 003-SPEC-09、003-SPEC-03
     p_results = deriveFacts(buildAmount(LEASE_NCL, 300), buildSchedule(*x_lines))
     assertUnconfirmed(p_results[LEASE])
+
+
+SHORT_LINE = "jppfs_cor:ShortTermLoansPayable"
+SHORT_NAME = "短期借入金"
+CURRENT_NAME = "1年以内に返済予定の長期借入金"
+
+
+def buildSplit(x_balance, *x_lines):
+    """短期借入金の行があり、1年内返済予定の行がない年度の行。"""
+    return extractRows([buildAmount(SHORT_LINE, x_balance), buildSchedule(*x_lines)])
+
+
+def deriveSplit(x_balance, *x_lines):
+    return deriveRows(buildSplit(x_balance, *x_lines))
+
+
+def test_003_AC_02_01_splits_the_short_line_by_the_schedule():
+    p_rows = buildSplit(300, (SHORT_NAME, "200"), (CURRENT_NAME, "100"))
+    p_results = deriveRows(p_rows)
+    assertValue(p_results[SHORT], 200_000_000)
+    assertValue(p_results[CURRENT], 100_000_000)
+    assert basisNames(p_rows, p_results[SHORT]) == [("明細表の金額", SHORT_NAME)]
+    assert basisNames(p_rows, p_results[CURRENT]) == [("明細表の金額", CURRENT_NAME)]
+
+
+def test_003_AC_02_01_keeps_the_short_line_if_only_the_short_amount_agrees():
+    # 003-SPEC-05。「短期＋1年内」とは合わず、「短期」だけと合う。
+    p_rows = buildSplit(201, (SHORT_NAME, "200"), (CURRENT_NAME, "100"))
+    p_results = deriveRows(p_rows)
+    assertValue(p_results[SHORT], 201_000_000)
+    assert p_results[SHORT].basis == []
+    assertValue(p_results[CURRENT], 100_000_000)
+    assert basisNames(p_rows, p_results[CURRENT]) == [("明細表の金額", CURRENT_NAME)]
+
+
+def test_003_AC_02_01_compares_the_sum_before_the_short_amount():
+    # 003-SPEC-05。どちらとも端数の幅で合う場合は、和を採る。
+    p_results = deriveSplit(201, (SHORT_NAME, "200"), (CURRENT_NAME, "1"))
+    assertValue(p_results[SHORT], 200_000_000)
+    assertValue(p_results[CURRENT], 1_000_000)
+
+
+@pytest.mark.parametrize(
+    "x_lines",
+    [
+        ((SHORT_NAME, "200"), (CURRENT_NAME, "100")),
+        # 明細表に短期の行がなくても、貸借対照表の値は残さない。
+        ((CURRENT_NAME, "100"),),
+    ],
+)
+def test_003_AC_02_02_rejects_both_items_if_neither_comparison_agrees(x_lines):
+    p_results = deriveSplit(500, *x_lines)
+    assertMismatch(p_results[SHORT])
+    assertMismatch(p_results[CURRENT])
+
+
+def test_003_AC_02_03_makes_the_dash_short_amount_zero():
+    p_rows = buildSplit(100, (SHORT_NAME, "－"), (CURRENT_NAME, "100"), ("合計", "100"))
+    p_results = deriveRows(p_rows)
+    assertValue(p_results[SHORT], 0)
+    assertValue(p_results[CURRENT], 100_000_000)
+    assert basisNames(p_rows, p_results[SHORT]) == [("明細表の金額", SHORT_NAME)]
+
+
+def test_003_AC_02_03_adds_a_missing_short_row_as_zero():
+    # 003-SPEC-05
+    p_rows = buildSplit(100, (CURRENT_NAME, "100"))
+    p_results = deriveRows(p_rows)
+    assertValue(p_results[SHORT], 0)
+    assert p_results[SHORT].unit == 1_000_000
+    assert basisNames(p_rows, p_results[SHORT]) == [("明細表から0", CURRENT_NAME)]
+    assertValue(p_results[CURRENT], 100_000_000)
+
+
+@pytest.mark.parametrize("x_short", [((SHORT_NAME, "－"),), ()])
+def test_003_AC_02_03_does_not_make_zero_with_an_unknown_debt_row(x_short):
+    # 003-SPEC-05、003-SPEC-03
+    p_results = deriveSplit(
+        100, ("ノンリコース借入金", "50"), *x_short, (CURRENT_NAME, "100")
+    )
+    assertUnconfirmed(p_results[SHORT])
+    assertValue(p_results[CURRENT], 100_000_000)
+
+
+def test_003_AC_02_01_splits_the_amounts_beside_an_unknown_debt_row():
+    # 003-SPEC-03 は、0にする項目だけに当てる。
+    p_results = deriveSplit(
+        300, ("ノンリコース借入金", "50"), (SHORT_NAME, "200"), (CURRENT_NAME, "100")
+    )
+    assertValue(p_results[SHORT], 200_000_000)
+    assertValue(p_results[CURRENT], 100_000_000)
+
+
+def test_003_AC_02_01_keeps_an_unreadable_short_line_for_review():
+    # 003-SPEC-05、003-SPEC-08
+    p_results = deriveFacts(
+        builders.buildFact(SHORT_LINE, "不明"),
+        buildSchedule((SHORT_NAME, "200"), (CURRENT_NAME, "100")),
+    )
+    assert (p_results[SHORT].value, p_results[SHORT].status) == (None, "要確認")
+    assertValue(p_results[CURRENT], 100_000_000)
+
+
+def test_003_AC_05_01_allows_one_unit_for_each_added_row():
+    p_results = deriveSplit(302, (SHORT_NAME, "200"), (CURRENT_NAME, "100"))
+    assertValue(p_results[SHORT], 200_000_000)
+    assertValue(p_results[CURRENT], 100_000_000)
+
+
+def test_003_AC_05_02_rejects_both_items_over_the_rounding_width():
+    p_results = deriveSplit(303, (SHORT_NAME, "200"), (CURRENT_NAME, "100"))
+    assertMismatch(p_results[SHORT])
+    assertMismatch(p_results[CURRENT])
