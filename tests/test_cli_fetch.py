@@ -3512,6 +3512,62 @@ def test_003_SPEC_16_older_correction_found_later_keeps_the_newer_schedule(
     }
 
 
+def test_003_AC_07_01_amounts_and_sources_are_read_after_raw_files_are_deleted(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_facts = []
+    for context in ("CurrentYear", "Prior1Year"):
+        p_facts.append(
+            buildFact("jppfs_cor:Assets", 1000 * MILLION, f"{context}Instant")
+        )
+        p_facts.append(
+            buildFact("jppfs_cor:NetSales", 2000 * MILLION, f"{context}Duration")
+        )
+    p_lines = [
+        buildDebtRow("短期借入金"),
+        buildDebtRow("1年以内に返済予定のリース債務", "80", "60"),
+        buildDebtRow("リース債務（1年以内に返済予定のものを除く。）", "300", "200"),
+        buildDebtRow("合計", "380", "260"),
+    ]
+    p_facts.append(buildDebtSchedule(buildDebtTable(p_lines)))
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildXbrlZip(p_facts)])
+    p_startedAt = fakeClock.now()
+    service.run_fetch(finDeps, ["1301"], False)
+    p_finishedAt = fakeClock.now()
+
+    shutil.rmtree(dataDir / "raw")
+    p_year = loadYears(dataDir, "1301")[0]
+
+    p_rows = {(row.section, row.concept): row for row in p_year.rows.rows}
+
+    def readBasis(x_item):
+        """根拠の (種類, 行の名前, 金額) と、根拠の行。"""
+        p_basis = p_year.items[x_item].basis
+        p_used = [p_rows[(basis.section, basis.concept)] for basis in p_basis]
+        p_texts = [
+            (basis.kind, row.row_name, row.written or row.value)
+            for basis, row in zip(p_basis, p_used)
+        ]
+        return p_texts, p_used
+
+    p_leaseTexts, p_leaseRows = readBasis("lease_obligations")
+    assert p_year.items["lease_obligations"].value == 380 * MILLION
+    assert p_leaseTexts == [
+        ("明細表の金額", "1年以内に返済予定のリース債務", 80 * MILLION),
+        (
+            "明細表の金額",
+            "リース債務（1年以内に返済予定のものを除く。）",
+            300 * MILLION,
+        ),
+    ]
+    p_shortTexts, p_shortRows = readBasis("short_term_borrowings")
+    assert p_year.items["short_term_borrowings"].value == 0
+    assert ("明細表から0", "短期借入金", "－") in p_shortTexts
+    for row in p_leaseRows + p_shortRows:
+        assert (row.unit, row.doc_id, row.source) == (MILLION, "S1002026", "EDINET")
+        assert p_startedAt <= row.fetched_at <= p_finishedAt
+
+
 def deleteSavedSchedules(x_dataDir):
     """保存データを、明細表の行がない形（この機能より前の形）にする。"""
     p_conn = db.connect(x_dataDir / "assethub.db")

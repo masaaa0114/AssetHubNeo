@@ -10,7 +10,7 @@ import pytest
 
 from assethub import db
 from assethub.clock import JST
-from assethub.data import derive, documents, extract, store
+from assethub.data import derive, documents, extract, item_result, store
 from assethub.integrations import edinet
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
@@ -1193,3 +1193,85 @@ def test_002_AC_17_02_failed_year_leaves_previous_data_and_unfetched_documents(
         [p_saved] = store.load_years(p_conn, "8035")
         assert p_saved.rows.period_end == date(2025, 3, 31)
         assert readFetchedAt(p_conn)["S100AAAA"] is None
+
+
+# ここから借入金等明細表の行と根拠の保存（003-SPEC-10）。
+
+
+def buildDebtYear(x_fetchedAt, x_amounts):
+    """明細表の金額を短期借入金にした年度。x_amounts は明細表の行の金額。"""
+    p_year, p_items = buildYear(x_fetchedAt)
+    p_lines = [
+        buildLine(
+            REPORT,
+            x_fetchedAt,
+            extract.DEBT_SECTION,
+            f"1-{number}",
+            amount,
+            row_name="短期借入金",
+        )
+        for number, amount in enumerate(x_amounts, start=1)
+    ]
+    p_items["short_term_borrowings"] = derive.ItemResult(
+        sum(x_amounts),
+        derive.HAS_VALUE,
+        unit=1_000_000,
+        basis=[
+            derive.Basis(item_result.FROM_SCHEDULE, line.section, line.concept)
+            for line in p_lines
+        ],
+        doc_id=REPORT.doc_id,
+    )
+    return replace(p_year, rows=[*p_year.rows, *p_lines]), p_items
+
+
+def test_003_SPEC_10_schedule_lines_are_not_kept_in_line_history(dataDir, fakeClock):
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, *buildDebtYear(fakeClock.now(), [100]), fakeClock.now())
+        fakeClock.advance(86400)
+
+        # 明細表の行の金額が変わり、行が1つ増える。
+        p_year, p_items = buildDebtYear(fakeClock.now(), [120, 30])
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+
+        assert [
+            row.value
+            for row in loadOneYear(p_conn).rows.rows
+            if row.section == extract.DEBT_SECTION
+        ] == [120, 30]
+        # 項目の変化は残り、明細表の行の変化は残らない。
+        assert readHistory(p_conn) == [
+            buildChange("short_term_borrowings", "100", "150", "S100AAAA")
+        ]
+
+
+@pytest.mark.parametrize(
+    "x_failure", ["INSERT ON fin_value", "INSERT ON fin_basis", "INSERT ON fin_row"]
+)
+def test_003_AC_07_02_failed_save_keeps_the_previous_value_and_basis(
+    dataDir, fakeClock, x_failure
+):
+    p_year, p_items = buildDebtYear(fakeClock.now(), [100])
+    with openDb(dataDir) as p_conn:
+        addDocuments(p_conn)
+        saveYear(p_conn, p_year, p_items, fakeClock.now())
+        p_before = dumpFinancials(p_conn)
+        p_conn.execute(
+            f"CREATE TEMP TRIGGER failSave BEFORE {x_failure}"
+            " BEGIN SELECT RAISE(ABORT, 'save failed'); END"
+        )
+        fakeClock.advance(86400)
+
+        with pytest.raises(sqlite3.IntegrityError, match="save failed"):
+            saveYear(
+                p_conn, *buildDebtYear(fakeClock.now(), [120, 30]), fakeClock.now()
+            )
+
+    with openDb(dataDir) as p_conn:
+        assert dumpFinancials(p_conn) == p_before
+        p_saved = loadOneYear(p_conn)
+
+    p_name = "short_term_borrowings"
+    assert p_saved.items[p_name] == p_items[p_name]
+    assert p_saved.rows == p_year
