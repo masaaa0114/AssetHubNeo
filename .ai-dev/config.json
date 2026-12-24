@@ -1,10 +1,10 @@
 {
   "merge_by": "human",
   "max_parallel": 3,
-  "test_command": "",
-  "lint_command": "",
+  "test_command": "python -m pytest",
+  "lint_command": "python -m ruff check . --extend-exclude docs/backup",
   "coverage_min": 80,
-  "coverage_command": "",
+  "coverage_command": "python -m pytest --cov=assethub --cov-report=term-missing --cov-fail-under=80",
   "question_context": "docs/question-context.md",
   "risk": {
     "high_paths": []
