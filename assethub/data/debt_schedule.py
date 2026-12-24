@@ -49,6 +49,9 @@ def readSchedule(x_html: str, x_which: str) -> list[Row]:
         )
     if not p_hasColumn:
         raise UnreadableSchedule(f"「{p_heading}」の列がある表がない")
+    # 行がないと印の行も残らず、読めた明細表と区別できなくなる。
+    if not p_rows:
+        raise UnreadableSchedule(f"「{p_heading}」の列に金額の行がない")
     return p_rows
 
 
