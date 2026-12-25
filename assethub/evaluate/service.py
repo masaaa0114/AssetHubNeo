@@ -82,8 +82,8 @@ def evaluateCompanies(
     p_peers = {}
     for company in x_companies:
         p_stop = judging.findStop(company, x_rules)
-        isExcluded = p_stop is not None and p_stop[0] == figures.EXCLUDED
-        if company.company.sector33 and not isExcluded:
+        p_isExcluded = p_stop is not None and p_stop[0] == figures.EXCLUDED
+        if company.company.sector33 and not p_isExcluded:
             p_peers.setdefault(company.company.sector33, []).append(company)
     with figures.exactContext():
         p_medians = {
