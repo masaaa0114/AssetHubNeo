@@ -309,6 +309,9 @@ def confirmSections(
         p_used.extend([p_totalRow, *p_parts])
     if not p_doubtful:
         return p_used, p_failure, []
+    # 確かめられない区分があり、区分の直下に疑う行がなければ、002 の理由のまま。
+    if p_failure is not None and not any(row.section in x_totals for row in p_doubtful):
+        return p_used, p_failure, []
     # 日本基準の借入の5項目と、確かめられない区分がある項目は、根拠を残さない。
     if p_failure is not None or isJapaneseDebtItem(x_item, x_standard):
         return p_used, UNCONFIRMED_TOTAL, []
