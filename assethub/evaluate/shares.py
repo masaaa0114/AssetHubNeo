@@ -117,19 +117,19 @@ def adjustedEps(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     if p_year is None:
         return p_eps
     # 提出日までの分割は、書類の値に反映されている。
-    p_submittedDay = p_year.submitted_at.date()
+    p_multiplier = multiplierSince(x_saved, x_year, p_year.submitted_at.date())
+    return figures.combine(truediv, p_eps, p_multiplier)
+
+
+def multiplierSince(
+    x_saved: saved.SavedCompany, x_year: int, x_day: date
+) -> figures.Figure:
+    """x_day より後で、最新の株価の取引日までの倍率の積。"""
     p_latestDay = x_saved.latestPrice.trade_date
-    p_multiplier = combinedMultiplier(
+    return combinedMultiplier(
         x_saved,
         x_year,
-        [
-            price
-            for price in x_saved.prices
-            if p_submittedDay < price.trade_date <= p_latestDay
-        ],
-    )
-    return figures.combine(
-        lambda x_eps, x_multiplier: x_eps / x_multiplier, p_eps, p_multiplier
+        [price for price in x_saved.prices if x_day < price.trade_date <= p_latestDay],
     )
 
 
@@ -159,22 +159,14 @@ def yearEndPrice(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
         )
     p_row = findYearEndRow(x_saved, x_year)
     if p_row is None:
-        return saved.buildNoValue(
-            YEAR_END_PRICE_LABEL,
-            x_year,
-            p_year.rows.period_end,
-            figures.MISSING,
-            NO_TRADE_DAY,
-        )
-    if p_row.close_status != figures.HAS_VALUE:
-        return saved.buildNoValue(
-            YEAR_END_PRICE_LABEL,
-            x_year,
-            p_year.rows.period_end,
-            p_row.close_status,
-            p_row.close_reason,
-        )
-    return figures.Figure(p_row.close, figures.HAS_VALUE)
+        p_status, p_reason = figures.MISSING, NO_TRADE_DAY
+    elif p_row.close_status != figures.HAS_VALUE:
+        p_status, p_reason = p_row.close_status, p_row.close_reason
+    else:
+        return figures.Figure(p_row.close, figures.HAS_VALUE)
+    return saved.buildNoValue(
+        YEAR_END_PRICE_LABEL, x_year, p_year.rows.period_end, p_status, p_reason
+    )
 
 
 def buildYearEnd(x_saved: saved.SavedCompany, x_year: int) -> YearEnd:
@@ -215,16 +207,7 @@ def adjustedYearEndPrice(x_saved: saved.SavedCompany, x_year: int) -> figures.Fi
     if p_price.status != figures.HAS_VALUE:
         return p_price
     p_tradeDay = findYearEndRow(x_saved, x_year).trade_date
-    p_latestDay = x_saved.latestPrice.trade_date
-    p_multiplier = combinedMultiplier(
-        x_saved,
-        x_year,
-        [
-            price
-            for price in x_saved.prices
-            if p_tradeDay < price.trade_date <= p_latestDay
-        ],
-    )
+    p_multiplier = multiplierSince(x_saved, x_year, p_tradeDay)
     return figures.combine(truediv, p_price, p_multiplier)
 
 
