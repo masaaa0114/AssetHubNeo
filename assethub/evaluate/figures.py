@@ -9,37 +9,7 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from operator import truediv
 
 from assethub.data.item_result import HAS_VALUE, MISSING, NEEDS_REVIEW
-from assethub.evaluate.rules import UNDECIDED
-
-__all__ = [
-    "COUNT",
-    "EXCLUDED",
-    "FLAG",
-    "HAS_VALUE",
-    "MISSING",
-    "NEEDS_REVIEW",
-    "NOT_JUDGED",
-    "PERCENT",
-    "PRICE",
-    "SHARES",
-    "TIMES",
-    "UNCOMPUTABLE",
-    "UNDECIDED",
-    "UNREADABLE_RULE",
-    "VALUE_PER_SHARE",
-    "YEARS",
-    "YEN",
-    "Figure",
-    "Gap",
-    "RowSource",
-    "Series",
-    "annualGrowth",
-    "average",
-    "combine",
-    "exactContext",
-    "median",
-    "ratio",
-]
+from assethub.evaluate import rules
 
 # 単位。
 YEN = "金額"
@@ -52,7 +22,8 @@ PRICE = "単価"  # 終値、1株あたり利益
 VALUE_PER_SHARE = "1株の価値"  # 円未満を切り捨てる価格
 FLAG = "有無"
 
-# 状態。HAS_VALUE、MISSING、NEEDS_REVIEW、UNDECIDED はほかのモジュールと同じ文字。
+# 状態。値あり、データ不足、要確認は item_result、値が未定は rules の文字を使う。
+UNDECIDED = rules.UNDECIDED
 UNCOMPUTABLE = "計算できない"
 EXCLUDED = "対象外"
 NOT_JUDGED = "判定なし"
@@ -112,10 +83,17 @@ def joinUnique(x_groups):
     return tuple(dict.fromkeys(item for group in x_groups for item in group))
 
 
+def joinGapsAndNotes(x_figures):
+    """(gaps, notes)。sources は引き継がない。"""
+    return (
+        joinUnique(figure.gaps for figure in x_figures),
+        joinUnique(figure.notes for figure in x_figures),
+    )
+
+
 def combine(x_function, *x_figures):
     """全部に値があれば x_function の結果。なければ最も強い状態を引き継ぐ。"""
-    p_gaps = joinUnique(figure.gaps for figure in x_figures)
-    p_notes = joinUnique(figure.notes for figure in x_figures)
+    p_gaps, p_notes = joinGapsAndNotes(x_figures)
     for status in BLOCKING_STATUSES:
         for figure in x_figures:
             if figure.status == status:
@@ -126,19 +104,12 @@ def combine(x_function, *x_figures):
 
 def ratio(x_top, x_bottom, x_year=None):
     """x_top ÷ x_bottom。分母が0以下は計算できない。"""
-    p_quotient = combine(
-        lambda x_a, x_b: truediv(x_a, x_b) if x_b > 0 else None, x_top, x_bottom
-    )
-    if p_quotient.status != HAS_VALUE or p_quotient.value is not None:
-        return p_quotient
+    p_hasValues = x_top.status == HAS_VALUE and x_bottom.status == HAS_VALUE
+    if not p_hasValues or x_bottom.value > 0:
+        return combine(truediv, x_top, x_bottom)
     p_prefix = "" if x_year is None else f"{x_year}年度は"
-    return Figure(
-        None,
-        UNCOMPUTABLE,
-        f"{p_prefix}分母が0以下",
-        p_quotient.gaps,
-        p_quotient.notes,
-    )
+    p_gaps, p_notes = joinGapsAndNotes((x_top, x_bottom))
+    return Figure(None, UNCOMPUTABLE, f"{p_prefix}分母が0以下", p_gaps, p_notes)
 
 
 def exactContext():
