@@ -79,6 +79,33 @@ def buildCommonRules(x_contextDir, x_changes=None):
     return rules.readRules(x_contextDir)
 
 
+# spec §3 の判定のルール。判定を作った番号だけを書く。
+RULE_LINES = {
+    "PL-1": "{view: [堀], min: 0.40}",
+    "PL-2": "{view: [堀], below: 0.30}",
+    "PL-4": "{view: [堀], below: 0.10}",
+    "PL-5": "{view: [安全, 堀], below: 0.15}",
+    "PL-6": "{view: [堀], above: 0.20}",
+    "CF-3": "{view: [安全], min: 0.9}",
+}
+
+
+def buildRules(x_contextDir, x_changes=None):
+    """年数と判定のルールを書いた rules-params.yaml を読んだ Rules。
+
+    x_changes は {年数のキーか番号: 書く文字}。
+    """
+    p_changes = x_changes or {}
+    p_common = {key: p_changes.get(key, value) for key, value in COMMON_RULES.items()}
+    p_rules = {key: p_changes.get(key, value) for key, value in RULE_LINES.items()}
+    p_lines = ["common:", *(f"  {key}: {value}" for key, value in p_common.items())]
+    p_lines += ["rules:", *(f"  {key}: {value}" for key, value in p_rules.items())]
+    (x_contextDir / rules.PARAMS_FILE).write_text(
+        "\n".join([*p_lines, ""]), encoding="utf-8"
+    )
+    return rules.readRules(x_contextDir)
+
+
 def buildDocId(x_code, x_periodEnd):
     return f"S{x_code}{x_periodEnd:%y%m}"
 
