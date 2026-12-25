@@ -55,17 +55,20 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
     p_securities = x_saved.item(p_latest, "securities")
     p_debt = saved.totalDebt(x_saved, p_latest)
 
+    def readRate(x_key):
+        return Decimal(p_price[x_key])
+
     def valueScenario(x_name):
-        """(1株の価値, 使った g1, 割引率, g2)。"""
-        p_discount = Decimal(p_price[f"{x_name}.discount_rate"])
-        p_terminal = Decimal(p_price[f"{x_name}.terminal_growth"])
-        p_cap = Decimal(p_price[f"{x_name}.growth_cap"])
-        p_growth = figures.combine(
-            lambda x_growth: min(x_growth, p_cap), p_rawGrowth
-        )
+        """(1株の価値, 使った g1)。x_name は B-501 の欄の名前。"""
+        p_cap = readRate(f"{x_name}.growth_cap")
+        p_growth = figures.combine(lambda x_growth: min(x_growth, p_cap), p_rawGrowth)
         p_business = figures.combine(
             lambda x_base, x_growth: businessValue(
-                x_base, x_growth, p_discount, p_terminal, p_price["forecast_years"]
+                x_base,
+                x_growth,
+                readRate(f"{x_name}.discount_rate"),
+                readRate(f"{x_name}.terminal_growth"),
+                p_price["forecast_years"],
             ),
             p_baseEarnings,
             p_growth,
@@ -79,18 +82,18 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
             p_securities,
             p_debt,
         )
-        return (
-            roundValue(figures.ratio(p_equity, p_shares)),
-            p_growth,
-            figures.Figure(p_discount, figures.HAS_VALUE),
-            figures.Figure(p_terminal, figures.HAS_VALUE),
-        )
+        return roundValue(figures.ratio(p_equity, p_shares)), p_growth
 
-    p_conservative, _, p_conservativeDiscount, p_conservativeTerminal = valueScenario(
-        "conservative"
-    )
-    p_standard, p_growth, p_standardDiscount, p_standardTerminal = valueScenario(
-        "standard"
+    p_conservative, _ = valueScenario("conservative")
+    p_standard, p_growth = valueScenario("standard")
+    p_rates = (
+        figures.Figure(readRate(key), figures.HAS_VALUE)
+        for key in (
+            "conservative.discount_rate",
+            "standard.discount_rate",
+            "conservative.terminal_growth",
+            "standard.terminal_growth",
+        )
     )
     return Valuation(
         baseEarnings=p_baseEarnings,
@@ -101,12 +104,7 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
         tentative=scaleValue(p_standard, p_price["tentative_ratio"]),
         main=scaleValue(p_conservative, p_price["main_ratio"]),
         shares=p_shares,
-        rates=Rates(
-            p_conservativeDiscount,
-            p_standardDiscount,
-            p_conservativeTerminal,
-            p_standardTerminal,
-        ),
+        rates=Rates(*p_rates),
     )
 
 
