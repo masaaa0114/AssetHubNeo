@@ -44,9 +44,9 @@ class Evaluation:
 def evaluateCompany(
     x_saved: saved.SavedCompany,
     x_rules: rules.Rules,
-    x_peerMedians: dict[int, judging.PeerMedian] | None,
+    x_peerMedians: dict[int, judging.PeerMedian] | str | None,
 ) -> Evaluation:
-    """x_peerMedians は judging.peerMedians の戻り値。"""
+    """x_peerMedians は judging.judgeCompany と同じ。"""
     with figures.exactContext():
         p_judgements = judging.judgeCompany(x_saved, x_rules, x_peerMedians)
         p_stop = judging.findStop(x_saved, x_rules)

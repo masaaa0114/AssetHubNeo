@@ -41,6 +41,8 @@ HELD = "あり"
 LONG_KEYS = ("long_years", "min_long_years")
 # 比べる相手がない年度の理由（BS-2）。
 ONLY_OWN = "値のある会社が自社だけ"
+# 中央値の代わりに渡す、相手がいない理由（指定がないときは None）。
+PEERS_FAILED = "比べる相手が失敗した"
 # 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
 DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
@@ -810,9 +812,11 @@ ALL_RULES = tuple(
 def judgeCompany(
     x_saved: saved.SavedCompany,
     x_rules: rules.Rules,
-    x_peerMedians: dict[int, PeerMedian] | None,
+    x_peerMedians: dict[int, PeerMedian] | str | None,
 ) -> tuple[Judgement, ...]:
-    """番号順の判定。x_peerMedians は peerMedians の戻り値（BS-2 で使う）。
+    """番号順の判定。x_peerMedians は BS-2 で使う。
+
+    peerMedians の戻り値か、相手が失敗したときは PEERS_FAILED。
 
     対象外の業種と、財務の判定の全部を止めるときは、推移だけを残す。
     """
@@ -1086,7 +1090,7 @@ def judgeYearly(
     x_saved: saved.SavedCompany,
     x_rules: rules.Rules,
     x_rule: YearlyRule,
-    x_peerMedians: dict[int, PeerMedian] | None,
+    x_peerMedians: dict[int, PeerMedian] | str | None,
 ) -> Judgement:
     p_entry = x_rules.get(x_rule.rule_id)
     p_yearEntries = {key: x_rules.get(f"common.{key}") for key in x_rule.commonKeys}
@@ -1112,11 +1116,11 @@ def judgeYearly(
     p_thresholds = [p_entry.values] * len(p_judgement.usedYears)
     p_lacking = []
     if x_rule.usesPeerMedian:
-        if x_peerMedians is None:
+        if x_peerMedians is None or x_peerMedians == PEERS_FAILED:
             return replace(
                 p_judgement,
                 status=figures.NOT_JUDGED,
-                reasons=("同じ業種の指定がない",),
+                reasons=(x_peerMedians or "同じ業種の指定がない",),
                 view=p_entry.view,
             )
         p_thresholds = listPeerThresholds(p_judgement.usedYears, x_peerMedians)

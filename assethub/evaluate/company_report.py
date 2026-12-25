@@ -41,6 +41,7 @@ ITEM_UNITS = {
 }
 
 NO_PEERS = "該当なし（同じ業種の指定がない）"
+PEERS_FAILED = f"該当なし（{judging.PEERS_FAILED}）"
 NOT_WRITTEN_YET = "未作成（005 で扱う）"
 ROIC = "未定"
 ESTIMATE_TEXT = (
@@ -146,7 +147,9 @@ def buildCompetitors(
     ]
     p_title = ["## 5. 競合他社との比較"]
     if len(p_peers) < 2:
-        return [p_title, [NO_PEERS]]
+        p_sectors = [each.saved.company.sector33 for each in x_run.evaluations]
+        p_losing = run.listSectorsLosingPeers(p_sectors, x_run.failures)
+        return [p_title, [PEERS_FAILED if p_sector in p_losing else NO_PEERS]]
     p_rows = [
         (
             each.saved.company.name,

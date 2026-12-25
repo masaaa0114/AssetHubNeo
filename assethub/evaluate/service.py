@@ -224,17 +224,22 @@ def buildResult(
     x_run: run.EvaluateRun, x_companies: tuple[saved.SavedCompany, ...]
 ) -> tuple[run.EvaluateRun, dict[str, str]]:
     """計算から文書の文字まで。何も書かない。"""
-    p_evaluations = evaluateCompanies(x_companies, x_run.rules)
+    p_evaluations = evaluateCompanies(x_companies, x_run.failures, x_run.rules)
     p_comparisons = compareSectors(p_evaluations, x_run.failures, x_run.rules)
     p_run = replace(x_run, evaluations=p_evaluations, comparisons=p_comparisons)
     return p_run, buildFiles(p_run)
 
 
 def evaluateCompanies(
-    x_companies: tuple[saved.SavedCompany, ...], x_rules: rules.Rules
+    x_companies: tuple[saved.SavedCompany, ...],
+    x_failures: tuple[run.FailedCompany, ...],
+    x_rules: rules.Rules,
 ) -> tuple[evaluation.Evaluation, ...]:
     """指定の順に、1社分の結果を計算する。"""
     p_medians = calculatePeerMedians(x_companies, x_rules)
+    p_sectors = [company.company.sector33 for company in x_companies]
+    for sector in run.listSectorsLosingPeers(p_sectors, x_failures):
+        p_medians[sector] = judging.PEERS_FAILED
     return tuple(
         evaluation.evaluateCompany(
             company, x_rules, p_medians.get(company.company.sector33)
@@ -245,7 +250,7 @@ def evaluateCompanies(
 
 def calculatePeerMedians(
     x_companies: tuple[saved.SavedCompany, ...], x_rules: rules.Rules
-) -> dict[str, dict[int, judging.PeerMedian] | None]:
+) -> dict[str, dict[int, judging.PeerMedian] | str | None]:
     """{業種: BS-2 の年度ごとの中央値}。相手は、同じ業種で対象外でない会社。"""
     p_peers = {}
     for company in x_companies:
