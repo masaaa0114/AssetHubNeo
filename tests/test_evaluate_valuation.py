@@ -668,6 +668,27 @@ def test_004_AC_27_02_zero_base_earnings_is_uncomputable(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("x_profit", "x_cash"),
+    [
+        # 現金が借金より多いので、標準の価値は正。
+        (0, 150 * OKU),
+        (-10 * OKU, 5000 * OKU),
+        # 標準の価値も負。
+        (-10 * OKU, 0),
+    ],
+)
+def test_004_AC_27_02_no_safety_margin_without_base_earnings(
+    tmp_path, x_profit, x_cash
+):
+    p_byYear = {year: {"net_income": x_profit} for year in RECENT_YEARS}
+    p_byYear[2025]["cash_and_deposits"] = x_cash
+
+    p_result = valueSaved(tmp_path, p_byYear)
+
+    assertState(p_result.safetyMargin, figures.UNCOMPUTABLE, "基準オーナー収益が0以下")
+
+
+@pytest.mark.parametrize(
     "x_debt",
     [
         # 保守的の価値だけが0以下（事業の価値 1000億円＋200億円）。
