@@ -8,6 +8,7 @@ from assethub import db
 from assethub.clock import JST
 from assethub.data import documents, extract, item_result, store
 from assethub.data.items import ITEMS
+from assethub.evaluate import rules
 from assethub.integrations import edinet
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
@@ -51,6 +52,31 @@ def buildLine(x_concept, x_value, x_docId, x_fetchedAt=NOW, **x_overrides):
     }
     p_fields.update(x_overrides)
     return extract.Row(**p_fields)
+
+
+# spec §3 の年数のルール。
+COMMON_RULES = {
+    "judge_years": 5,
+    "pass_years": 4,
+    "border_years": 3,
+    "long_years": 10,
+    "min_long_years": 5,
+    "average_years": 3,
+    "fallback_years": 3,
+}
+
+
+def buildCommonRules(x_contextDir, x_changes=None):
+    """年数のルールだけを書いた rules-params.yaml を読んだ Rules。
+
+    x_changes は {キー: 書く文字}。ほかの番号は「読み取れない」になる。
+    """
+    p_common = {**COMMON_RULES, **(x_changes or {})}
+    p_lines = [f"  {key}: {value}" for key, value in p_common.items()]
+    (x_contextDir / rules.PARAMS_FILE).write_text(
+        "\n".join(["common:", *p_lines, ""]), encoding="utf-8"
+    )
+    return rules.readRules(x_contextDir)
 
 
 def buildDocId(x_code, x_periodEnd):
