@@ -5,9 +5,11 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal, localcontext
 
+import pytest
+
 from assethub import db
 from assethub.data import item_result, store
-from assethub.evaluate import comparison, evaluation, figures, saved
+from assethub.evaluate import comparison, evaluation, figures, rules, saved
 from tests import evaluate_builders as builders
 
 SECTOR = "非鉄金属"
@@ -67,21 +69,37 @@ def unchanged(x_codes):
 
 
 def evaluateSector(
-    x_dataDir, x_companies, x_closes=None, x_ruleChanges=None, x_years=None
+    x_dataDir,
+    x_companies,
+    x_closes=None,
+    x_ruleChanges=None,
+    x_years=None,
+    x_standards=None,
+    x_decemberCodes=(),
+    x_priceDays=None,
 ):
     """x_companies の順の Evaluation の組と、Rules。
 
     x_companies は {証券コード: {年度: BASE_VALUES から変える値}}。
     x_closes は {証券コード: 最新の終値}、x_years は {証券コード: 保存する年度}。
+    x_standards は {証券コード: 会計基準}、x_priceDays は {証券コード: 最新の取引日}。
+    x_decemberCodes の会社は12月決算、ほかは3月決算。
     """
     with builders.openSavedDb(x_dataDir) as p_conn:
         for code, byYear in x_companies.items():
             builders.saveCompany(p_conn, code, x_sector=SECTOR)
+            p_standard = (x_standards or {}).get(code, "日本基準")
             for year in (x_years or {}).get(code, YEARS):
                 p_values = {**BASE_VALUES, **byYear.get(year, {})}
-                builders.saveYear(p_conn, code, date(year + 1, 3, 31), p_values)
+                p_periodEnd = date(year + 1, 3, 31)
+                if code in x_decemberCodes:
+                    p_periodEnd = date(year, 12, 31)
+                builders.saveYear(
+                    p_conn, code, p_periodEnd, p_values, x_standard=p_standard
+                )
             p_close = (x_closes or {}).get(code, "1000")
-            p_price = builders.buildPrice(LATEST_DAY, p_close)
+            p_day = (x_priceDays or {}).get(code, LATEST_DAY)
+            p_price = builders.buildPrice(p_day, p_close)
             builders.savePrices(p_conn, code, [p_price])
     builders.writeComparisonDocument(x_dataDir)
     p_rules = builders.buildRules(x_dataDir, x_ruleChanges)
@@ -352,3 +370,244 @@ def test_004_SPEC_30_values_are_calculated_with_34_digits(tmp_path):
 
     p_discount = getColumn(p_result, "割安度").values[CODES[1]].value
     assert p_discount == Decimal("0." + "6" * 33 + "7")
+
+
+# 直近5年の平均を使う列。
+AVERAGED_LABELS = ("ROE", "粗利率", "営業利益率", "純利益率", "現金を生む力")
+# 会計基準の印がある会社に「そのまま比べられない」を付ける列。
+STANDARD_LABELS = ("ROE", "粗利率", "営業利益率")
+
+
+def getColumnMarks(x_comparison):
+    """{列の名前: 印}。印のある列だけ。"""
+    return {
+        column.label: column.marks for column in x_comparison.columns if column.marks
+    }
+
+
+def makeShortCompanies(x_count):
+    """CODES の4社と、CODES[3] だけ直近 x_count 年度を保存する指定。"""
+    return unchanged(CODES), {CODES[3]: YEARS[-x_count:]}
+
+
+def assertNotRanked(x_column, x_reason):
+    """列の全体で、順位、中央値、差を出していない。"""
+    assert x_column.problem == x_reason
+    assert x_column.ranks == {}
+    assert x_column.differences == {}
+    assert x_column.median.value is None
+    assert x_column.median.status == figures.UNREADABLE_RULE
+    assert x_column.median.reason == x_reason
+
+
+def test_004_AC_14_01_different_accounting_standard_is_marked(tmp_path):
+    p_result = compare(tmp_path, unchanged(CODES), x_standards={CODES[3]: "IFRS"})
+
+    assert p_result.marks == {CODES[3]: ("会計基準が違う",)}
+    assert getColumnMarks(p_result) == {
+        label: {CODES[3]: ("そのまま比べられない",)} for label in STANDARD_LABELS
+    }
+    # 注意を付けても、順位は出す。
+    for label in STANDARD_LABELS:
+        assert getColumn(p_result, label).ranks == byCode(1, 1, 1, 1)
+
+
+def test_004_AC_14_02_same_standard_and_month_have_no_mark(tmp_path):
+    p_result = compare(tmp_path, unchanged(CODES))
+
+    assert p_result.marks == {}
+    assert getColumnMarks(p_result) == {}
+
+
+def test_004_AC_14_03_different_fiscal_month_is_marked(tmp_path):
+    p_result = compare(tmp_path, unchanged(CODES), x_decemberCodes=(CODES[1],))
+
+    assert p_result.marks == {CODES[1]: ("決算月が違う",)}
+    assert getColumnMarks(p_result) == {}
+
+
+def test_004_SPEC_32_every_company_is_marked_when_the_numbers_are_equal(tmp_path):
+    p_result = compare(
+        tmp_path,
+        unchanged(CODES),
+        x_standards={CODES[0]: "IFRS", CODES[1]: "IFRS"},
+        x_decemberCodes=(CODES[0], CODES[2]),
+    )
+
+    assert p_result.marks == byCode(*[("会計基準が違う", "決算月が違う")] * 4)
+    assert getColumn(p_result, "ROE").marks == byCode(*[("そのまま比べられない",)] * 4)
+
+
+def test_004_AC_15_01_same_price_day_lists_the_included_companies(tmp_path):
+    p_result = compare(tmp_path, unchanged(CODES))
+
+    assert p_result.included == CODES
+    assert p_result.dropped == {}
+    assert p_result.marks == {}
+
+
+def test_004_AC_15_02_older_price_is_marked_with_its_date(tmp_path):
+    p_result = compare(
+        tmp_path, unchanged(CODES), x_priceDays={CODES[2]: date(2026, 12, 21)}
+    )
+
+    assert p_result.marks == {CODES[2]: ("株価の日付が古い（2026-12-21）",)}
+    # 印を付けても、順位には入れる。
+    assert CODES[2] in getColumn(p_result, "割安度").ranks
+
+
+def test_004_AC_15_03_failed_company_is_listed_with_the_reason(tmp_path):
+    p_evaluations, p_rules = evaluateSector(tmp_path, unchanged(CODES[:2]))
+    p_dropped = {CODES[2]: "保存した財務がない"}
+
+    p_result = comparison.compareSector(p_evaluations, p_dropped, p_rules)
+
+    assert p_result.included == CODES[:2]
+    assert p_result.dropped == p_dropped
+    assert getColumn(p_result, "ROE").ranks == byCode(1, 1)
+
+
+def test_004_AC_30_03_three_years_are_ranked_by_the_average_of_three(tmp_path):
+    p_companies, p_years = makeShortCompanies(3)
+    p_companies[CODES[3]] = {
+        year: {"net_income": profit * OKU}
+        for year, profit in zip(YEARS[-3:], (100, 200, 600), strict=True)
+    }
+
+    p_result = compare(tmp_path, p_companies, x_years=p_years)
+
+    for label in AVERAGED_LABELS:
+        p_column = getColumn(p_result, label)
+        assert p_column.values[CODES[3]].notes == ("3年の値",)
+        assert p_column.values[CODES[0]].notes == ()
+        assert CODES[3] in p_column.ranks
+        assert CODES[3] in p_column.differences
+    p_returns = getColumn(p_result, "ROE")
+    assert p_returns.values[CODES[3]].value == Decimal("0.3")
+    assert p_returns.ranks == byCode(2, 2, 2, 1)
+
+
+def test_004_AC_30_04_three_years_do_not_change_the_company_result(tmp_path):
+    p_companies, p_years = makeShortCompanies(3)
+    p_evaluations, p_rules = evaluateSector(tmp_path, p_companies, x_years=p_years)
+
+    p_result = comparison.compareSector(p_evaluations, {}, p_rules)
+
+    p_short = p_evaluations[3]
+    p_judgements = {each.rule_id: each for each in p_short.judgements}
+    assert p_judgements["PL-1"].status == item_result.MISSING
+    p_prices = (p_short.valuation.fair, p_short.valuation.tentative)
+    for price in (*p_prices, p_short.valuation.main):
+        assert price.status == item_result.MISSING
+    for label in ("利益の伸び", "利益の安定", "割安度"):
+        p_column = getColumn(p_result, label)
+        assert CODES[3] not in p_column.ranks
+        assert p_column.values[CODES[3]].reason
+        assert CODES[0] in p_column.ranks
+
+
+def test_004_AC_30_05_two_years_leave_the_averaged_columns(tmp_path):
+    p_companies, p_years = makeShortCompanies(2)
+
+    p_result = compare(tmp_path, p_companies, x_years=p_years)
+
+    for label in AVERAGED_LABELS:
+        p_column = getColumn(p_result, label)
+        p_left = p_column.values[CODES[3]]
+        assert p_left.status == item_result.MISSING
+        assert p_left.reason == "3年分の値がない"
+        assert {gap.year for gap in p_left.gaps} == {YEARS[-3]}
+        assert p_column.ranks == byCode(1, 1, 1)
+
+
+def test_004_SPEC_31_denominator_not_positive_in_three_years_leaves(tmp_path):
+    p_companies, p_years = makeShortCompanies(3)
+    p_companies[CODES[3]] = {YEARS[-1]: {"equity": 0}}
+
+    p_column = getColumn(compare(tmp_path, p_companies, x_years=p_years), "ROE")
+
+    p_left = p_column.values[CODES[3]]
+    assert p_left.status == figures.UNCOMPUTABLE
+    assert p_left.reason == "2025年度は分母が0以下"
+    assert CODES[3] not in p_column.ranks
+
+
+def test_004_SPEC_31_unreadable_fallback_years_stops_only_the_substitute(tmp_path):
+    p_companies, p_years = makeShortCompanies(3)
+
+    p_result = compare(
+        tmp_path,
+        p_companies,
+        x_years=p_years,
+        x_ruleChanges={"fallback_years": "0"},
+    )
+
+    p_column = getColumn(p_result, "ROE")
+    p_left = p_column.values[CODES[3]]
+    assert p_left.status == figures.UNREADABLE_RULE
+    assert p_left.reason == (
+        "ルールを読み取れない（context/rules-params.yaml、common.fallback_years）"
+    )
+    assert p_column.problem is None
+    assert p_column.ranks == byCode(1, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("x_changes", "x_ruleId", "x_labels"),
+    [
+        ({"judge_years": "x"}, "common.judge_years", AVERAGED_LABELS),
+        (
+            {"long_years": "x"},
+            "common.long_years",
+            ("利益の伸び", "利益の安定", "割安度"),
+        ),
+        (
+            {"min_long_years": "x"},
+            "common.min_long_years",
+            ("利益の伸び", "利益の安定", "割安度"),
+        ),
+        ({"average_years": "0"}, "common.average_years", ("利益の伸び", "割安度")),
+        ({"excluded_sectors": "{}"}, "B-306", LABELS),
+        ({"B-501": "{}"}, "B-501", ("割安度",)),
+        ({"bond_yield": "{value: x, date: }"}, "B-501", ("割安度",)),
+    ],
+)
+def test_004_SPEC_31_unreadable_rule_stops_the_ranking_in_its_range(
+    tmp_path, x_changes, x_ruleId, x_labels
+):
+    p_result = compare(tmp_path, unchanged(CODES[:2]), x_ruleChanges=x_changes)
+
+    p_reason = f"ルールを読み取れない（context/rules-params.yaml、{x_ruleId}）"
+    for column in p_result.columns:
+        if column.label in x_labels:
+            assertNotRanked(column, p_reason)
+        else:
+            assert column.problem is None
+            assert column.ranks == byCode(1, 1)
+    assert p_result.included == CODES[:2]
+
+
+def test_004_SPEC_33_unreadable_comparison_version_stops_every_ranking(tmp_path):
+    evaluateSector(tmp_path, unchanged(CODES[:2]))
+    (tmp_path / rules.COMPARISON_FILE).write_text("---\n---\n", encoding="utf-8")
+    p_rules = rules.readRules(tmp_path)
+    with closing(db.connectReadOnly(tmp_path / "assethub.db")) as p_conn:
+        p_list = store.load_companies(p_conn)
+        p_evaluations = tuple(
+            evaluation.evaluateCompany(
+                saved.loadCompany(p_conn, p_list, code), p_rules, None
+            )
+            for code in CODES[:2]
+        )
+
+    p_result = comparison.compareSector(p_evaluations, {}, p_rules)
+
+    for column in p_result.columns:
+        assertNotRanked(column, "版を読み取れない（context/rules-comparison.md）")
+        assert column.values[CODES[0]].status == item_result.HAS_VALUE
+    # 財務の判定と価格は止めない。
+    for each in p_evaluations:
+        assert each.valuation.fair.status == item_result.HAS_VALUE
+        assert all(
+            judgement.status != figures.UNREADABLE_RULE for judgement in each.judgements
+        )
