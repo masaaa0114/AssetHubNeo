@@ -8,7 +8,8 @@ import pytest
 
 from assethub import db
 from assethub.data import item_result, store
-from assethub.evaluate import figures, saved, valuation
+from assethub.data.items import ITEMS
+from assethub.evaluate import figures, judging, saved, valuation
 from tests import evaluate_builders as builders
 
 CODE = "80010"
@@ -63,13 +64,42 @@ def valueSaved(
     x_prices=None,
     x_rows=(),
     x_standard="日本基準",
+    x_sector="卸売業",
+    x_documentVersion="1.0",
 ):
     """x_years の年度を保存して、valueCompany の結果を返す。
 
     x_byYear は {年度: BASE_VALUES から変える値}。x_rows は直近の年度の行。
     """
+    p_saved, p_rules = loadSaved(
+        x_dataDir,
+        x_byYear,
+        x_ruleChanges,
+        x_years,
+        x_prices,
+        x_rows,
+        x_standard,
+        x_sector,
+        x_documentVersion,
+    )
+    with figures.exactContext():
+        return valuation.valueCompany(p_saved, p_rules)
+
+
+def loadSaved(
+    x_dataDir,
+    x_byYear=None,
+    x_ruleChanges=None,
+    x_years=YEARS,
+    x_prices=None,
+    x_rows=(),
+    x_standard="日本基準",
+    x_sector="卸売業",
+    x_documentVersion="1.0",
+):
+    """x_years の年度を保存して、(SavedCompany, Rules) を返す。"""
     with builders.openSavedDb(x_dataDir) as p_conn:
-        builders.saveCompany(p_conn, CODE)
+        builders.saveCompany(p_conn, CODE, x_sector=x_sector)
         for year in x_years:
             p_values = {**BASE_VALUES, **(x_byYear or {}).get(year, {})}
             builders.saveYear(
@@ -81,11 +111,10 @@ def valueSaved(
                 x_standard,
             )
         builders.savePrices(p_conn, CODE, x_prices or [builders.buildPrice(LATEST_DAY)])
-    p_rules = builders.buildRules(x_dataDir, x_ruleChanges)
+    p_rules = builders.buildRules(x_dataDir, x_ruleChanges, x_documentVersion)
     with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
         p_saved = saved.loadCompany(p_conn, store.load_companies(p_conn), CODE)
-    with figures.exactContext():
-        return valuation.valueCompany(p_saved, p_rules)
+    return p_saved, p_rules
 
 
 def getValue(x_figure):
@@ -362,3 +391,288 @@ def test_004_SPEC_15_each_value_stops_at_its_own_growth_cap(tmp_path):
     assert getValue(p_result.conservative) == Decimal(2100)
     # 出す g1 は、適正価格（標準の価値）に使った値。
     assert getValue(p_result.growth) == Decimal("0.10")
+
+
+def getDiscounts(x_valuation):
+    p_rates = x_valuation.rates
+    return (
+        getValue(p_rates.conservativeDiscount),
+        getValue(p_rates.standardDiscount),
+    )
+
+
+def makeYieldRule(x_value, x_date="2026-12-25"):
+    return {"bond_yield": f"{{value: {x_value}, date: {x_date}}}"}
+
+
+def priceAt(x_close):
+    return [builders.buildPrice(LATEST_DAY, x_close=x_close)]
+
+
+def assertNoZone(x_valuation, x_reason):
+    assert (x_valuation.zone, x_valuation.zoneRule) == (None, None)
+    assert x_valuation.zoneReason == x_reason
+
+
+def assertPricesStopped(x_valuation, x_status, x_reason):
+    for name in PRICE_FIGURES:
+        p_figure = getattr(x_valuation, name)
+        assert (p_figure.value, p_figure.status) == (None, x_status)
+        assert p_figure.reason == x_reason
+
+
+def test_004_AC_29_01_yield_keeps_the_table_rates_and_is_shown(tmp_path):
+    p_result = valueSaved(tmp_path, x_ruleChanges=makeYieldRule("0.02"))
+
+    assert getDiscounts(p_result) == (Decimal("0.10"), Decimal("0.08"))
+    assert getValue(p_result.rates.bondYield) == Decimal("0.02")
+    assert p_result.rates.bondDate == "2026-12-25"
+    assert getValue(p_result.fair) == Decimal("1558.43707")
+
+
+@pytest.mark.parametrize(
+    ("x_yield", "x_conservative", "x_standard"),
+    [("0.06", "0.10", "0.08"), ("0.07", "0.11", "0.09")],
+)
+def test_004_AC_29_02_high_yield_raises_the_discount_rates(
+    tmp_path, x_yield, x_conservative, x_standard
+):
+    p_result = valueSaved(tmp_path, x_ruleChanges=makeYieldRule(x_yield))
+
+    assert getDiscounts(p_result) == (Decimal(x_conservative), Decimal(x_standard))
+
+
+def test_004_AC_29_02_raised_rates_are_used_for_the_values(tmp_path):
+    p_result = valueSaved(tmp_path, x_ruleChanges=makeYieldRule("0.07"))
+
+    # 成長なしの保守的な価値は（100億円÷0.11＋200億円−100億円）÷1億株
+    assert getValue(p_result.conservative) == Decimal("1009.09091")
+
+
+def test_004_AC_29_03_missing_yield_uses_the_table_rates(tmp_path):
+    p_result = valueSaved(tmp_path)
+
+    assert [
+        roundDown(getValue(x_figure))
+        for x_figure in (p_result.fair, p_result.tentative, p_result.main)
+    ] == [1558, 1168, 737]
+    assert getDiscounts(p_result) == (Decimal("0.10"), Decimal("0.08"))
+    p_yield = p_result.rates.bondYield
+    assert (p_yield.value, p_yield.status, p_yield.reason) == (
+        None,
+        figures.MISSING,
+        "利回りが未入力",
+    )
+    assert p_result.rates.bondDate is None
+
+
+def test_004_AC_29_05_written_yield_is_not_marked_as_missing(tmp_path):
+    p_result = valueSaved(tmp_path, x_ruleChanges=makeYieldRule("0.02", ""))
+
+    p_yield = p_result.rates.bondYield
+    assert (p_yield.status, p_yield.reason) == (item_result.HAS_VALUE, None)
+    assert p_result.rates.bondDate is None
+
+
+def test_004_SPEC_18_negative_yield_uses_the_table_rates(tmp_path):
+    p_result = valueSaved(tmp_path, x_ruleChanges=makeYieldRule("-0.001"))
+
+    assert getValue(p_result.rates.bondYield) == Decimal("-0.001")
+    assert getDiscounts(p_result) == (Decimal("0.10"), Decimal("0.08"))
+    assert getValue(p_result.fair) == Decimal("1558.43707")
+
+
+def test_004_AC_29_04_unreadable_yield_stops_only_the_price(tmp_path):
+    p_reason = "ルールを読み取れない（context/rules-params.yaml、B-501）"
+    p_saved, p_rules = loadSaved(tmp_path, x_ruleChanges=makeYieldRule("二"))
+
+    with figures.exactContext():
+        p_result = valuation.valueCompany(p_saved, p_rules)
+        p_judgements = judging.judgeCompany(p_saved, p_rules, None)
+
+    assertPricesStopped(p_result, figures.UNREADABLE_RULE, p_reason)
+    assertNoZone(p_result, p_reason)
+    assert p_result.rates.bondYield.status == figures.UNREADABLE_RULE
+    assert p_result.rates.standardDiscount.status == figures.UNREADABLE_RULE
+    assert getValue(p_result.baseEarnings) == 100 * OKU
+    assert figures.UNREADABLE_RULE not in {
+        x_judgement.status for x_judgement in p_judgements
+    }
+
+
+def test_004_AC_04_02_unreadable_discount_rate_stops_the_prices(tmp_path):
+    p_reason = "ルールを読み取れない（context/rules-params.yaml、B-501）"
+    p_conservative = (
+        "{discount_rate: 十, bond_spread: 0.04, growth_cap: 0.10, "
+        "terminal_growth: 0.00}"
+    )
+    p_rule = builders.buildPriceRule(x_conservative=p_conservative)
+
+    p_result = valueSaved(tmp_path, x_ruleChanges={"B-501": p_rule})
+
+    assertPricesStopped(p_result, figures.UNREADABLE_RULE, p_reason)
+    assertNoZone(p_result, p_reason)
+    for x_figure in (
+        p_result.baseEarnings,
+        p_result.growth,
+        p_result.rates.conservativeDiscount,
+        p_result.rates.standardTerminal,
+    ):
+        assert (x_figure.value, x_figure.status) == (None, figures.UNREADABLE_RULE)
+
+
+@pytest.mark.parametrize("x_key", ["long_years", "min_long_years", "average_years"])
+def test_004_SPEC_19_unreadable_common_years_stop_the_prices(tmp_path, x_key):
+    p_reason = f"ルールを読み取れない（context/rules-params.yaml、common.{x_key}）"
+
+    p_result = valueSaved(tmp_path, x_ruleChanges={x_key: "未定"})
+
+    assertPricesStopped(p_result, figures.UNREADABLE_RULE, p_reason)
+    assertNoZone(p_result, p_reason)
+    assert p_result.growth.status == figures.UNREADABLE_RULE
+    assert getValue(p_result.baseEarnings) == 100 * OKU
+
+
+@pytest.mark.parametrize(
+    ("x_options", "x_reason"),
+    [
+        (
+            {"x_ruleChanges": {"excluded_sectors": "銀行業"}},
+            "ルールを読み取れない（context/rules-params.yaml、B-306）",
+        ),
+        (
+            {"x_documentVersion": None},
+            "版を読み取れない（context/buffett-analysis.md）",
+        ),
+    ],
+)
+def test_004_SPEC_19_unreadable_sectors_or_document_stop_the_prices(
+    tmp_path, x_options, x_reason
+):
+    p_result = valueSaved(tmp_path, **x_options)
+
+    assertPricesStopped(p_result, figures.UNREADABLE_RULE, x_reason)
+    assertNoZone(p_result, x_reason)
+
+
+@pytest.mark.parametrize("x_sector", ["銀行業", "保険業"])
+def test_004_SPEC_13_excluded_sector_has_no_price(tmp_path, x_sector):
+    p_result = valueSaved(tmp_path, x_sector=x_sector)
+
+    assertPricesStopped(p_result, figures.EXCLUDED, None)
+    assertNoZone(p_result, figures.EXCLUDED)
+    assert p_result.baseEarnings.status == figures.EXCLUDED
+    assert p_result.growth.status == figures.EXCLUDED
+
+
+def test_004_SPEC_13_other_financing_business_is_not_excluded(tmp_path):
+    p_result = valueSaved(tmp_path, x_sector="その他金融業")
+
+    assert getValue(p_result.fair) == Decimal("1558.43707")
+    assert p_result.zone == "買い"
+
+
+@pytest.mark.parametrize(
+    ("x_close", "x_zone", "x_rule"),
+    [
+        ("737", "強い買い", "B-502"),
+        ("738", "買い", "B-504"),
+        ("1168", "買い", "B-504"),
+        ("1169", "ウォッチ", "B-505"),
+        ("1558", "ウォッチ", "B-505"),
+        ("1559", "見送り", "B-506"),
+    ],
+)
+def test_004_AC_20_02_zone_boundaries(tmp_path, x_close, x_zone, x_rule):
+    p_result = valueSaved(tmp_path, x_prices=priceAt(x_close))
+
+    assert (p_result.zone, p_result.zoneRule) == (x_zone, x_rule)
+    assert p_result.zoneReason is None
+
+
+def test_004_AC_20_01_price_between_main_and_tentative_is_buy(tmp_path):
+    p_result = valueSaved(tmp_path, x_prices=priceAt("1000"))
+
+    assert p_result.zone == "買い"
+
+
+@pytest.mark.parametrize(
+    ("x_close", "x_zone"), [("1168.5", "買い"), ("1168.9", "ウォッチ")]
+)
+def test_004_AC_31_03_zone_compares_the_value_before_truncation(
+    tmp_path, x_close, x_zone
+):
+    p_result = valueSaved(tmp_path, x_prices=priceAt(x_close))
+
+    assert roundDown(getValue(p_result.tentative)) == 1168
+    assert p_result.zone == x_zone
+
+
+@pytest.mark.parametrize(
+    ("x_saved", "x_status"),
+    [
+        (item_result.notWritten(), figures.MISSING),
+        (
+            item_result.ItemResult(None, item_result.NEEDS_REVIEW, "確認の理由"),
+            figures.NEEDS_REVIEW,
+        ),
+    ],
+)
+def test_004_AC_20_03_no_zone_when_the_price_has_no_value(tmp_path, x_saved, x_status):
+    p_result = valueSaved(tmp_path, {2025: {"cash_and_deposits": x_saved}})
+
+    assertNoZone(p_result, x_status)
+
+
+@pytest.mark.parametrize(
+    "x_item", ["securities", "short_term_borrowings"], ids=["AC_25_02", "AC_10_02"]
+)
+def test_004_AC_10_02_004_AC_25_02_missing_part_is_named(tmp_path, x_item):
+    p_result = valueSaved(tmp_path, {2025: {x_item: item_result.notWritten()}})
+
+    for name in PRICE_FIGURES:
+        p_figure = getattr(p_result, name)
+        assert (p_figure.value, p_figure.status) == (None, figures.MISSING)
+        assert [(x_gap.label, x_gap.year) for x_gap in p_figure.gaps] == [
+            (ITEMS[x_item].label, 2025)
+        ]
+    assertNoZone(p_result, figures.MISSING)
+
+
+def test_004_AC_27_02_zero_base_earnings_is_uncomputable(tmp_path):
+    p_byYear = {year: {"net_income": 0} for year in RECENT_YEARS}
+
+    p_result = valueSaved(tmp_path, p_byYear)
+
+    assert getValue(p_result.baseEarnings) == 0
+    for name in ("fair", "tentative", "main"):
+        p_figure = getattr(p_result, name)
+        assert (p_figure.value, p_figure.status, p_figure.reason) == (
+            None,
+            figures.UNCOMPUTABLE,
+            "基準オーナー収益が0以下",
+        )
+    assertNoZone(p_result, figures.UNCOMPUTABLE)
+
+
+@pytest.mark.parametrize(
+    "x_debt",
+    [
+        # 保守的の価値だけが0以下（事業の価値 1000億円＋200億円）。
+        1200 * OKU,
+        # 2つの価値とも0以下。
+        5000 * OKU,
+    ],
+)
+def test_004_SPEC_17_value_not_positive_is_uncomputable(tmp_path, x_debt):
+    p_result = valueSaved(tmp_path, {2025: {"short_term_borrowings": x_debt}})
+
+    assert getValue(p_result.conservative) <= 0
+    for name in ("fair", "tentative", "main"):
+        p_figure = getattr(p_result, name)
+        assert (p_figure.value, p_figure.status, p_figure.reason) == (
+            None,
+            figures.UNCOMPUTABLE,
+            "1株の価値が0以下",
+        )
+    assertNoZone(p_result, figures.UNCOMPUTABLE)
