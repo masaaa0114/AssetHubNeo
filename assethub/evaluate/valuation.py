@@ -1,4 +1,4 @@
-"""価格の式（004-SPEC-15、16、20）。割引率は表の値を使う。
+"""価格の式、割引率、区分（004-SPEC-13、15〜20）。
 
 計算は figures.exactContext の中で呼ぶ。
 """
@@ -7,20 +7,35 @@ from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from operator import mul
 
-from assethub.evaluate import figures, indicators, rules, saved, shares
+from assethub.evaluate import figures, indicators, judging, rules, saved, shares
 
 # 1株の価値と価格は小数第6位で四捨五入する（残すのは小数第5位まで）。
 VALUE_STEP = Decimal("0.00001")
 
 
+# 区分と、そのルール番号（004-SPEC-19）。安い順で、最後は適正価格より上。
+ZONES = (("強い買い", "B-502"), ("買い", "B-504"), ("ウォッチ", "B-505"))
+ABOVE_FAIR_ZONE = ("見送り", "B-506")
+
+# 価格を出さない理由（004-SPEC-17）。
+NO_EARNINGS = "基準オーナー収益が0以下"
+NO_VALUE = "1株の価値が0以下"
+NO_BOND_YIELD = "利回りが未入力"
+
+# 価格に使う common の年数（spec §3「読めないときに止まる範囲」）。
+COMMON_KEYS = ("long_years", "min_long_years", "average_years")
+
+
 @dataclass(frozen=True)
 class Rates:
-    """価格の計算に使った割引率と、10年より先の成長率（g2）。"""
+    """価格の計算に使った割引率、10年より先の成長率（g2）、長期国債利回り。"""
 
     conservativeDiscount: figures.Figure
     standardDiscount: figures.Figure
     conservativeTerminal: figures.Figure
     standardTerminal: figures.Figure
+    bondYield: figures.Figure
+    bondDate: str | None
 
 
 @dataclass(frozen=True)
@@ -38,74 +53,199 @@ class Valuation:
     # 価格に使った外の株数。
     shares: figures.Figure
     rates: Rates
+    # 価格の区分と、そのルール番号。出せないときは None で、zoneReason に理由。
+    zone: str | None
+    zoneReason: str | None
+    zoneRule: str | None
 
 
 def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation:
-    p_price = x_rules.get("B-501").values
+    p_priceRule = x_rules.get("B-501")
+    p_bondRule = x_rules.get("bond_yield")
+    p_commonRules = [x_rules.get(f"common.{key}") for key in COMMON_KEYS]
     p_latest = x_saved.latestYear
-    p_years = indicators.listRecentYears(x_saved, p_price["base_years"])
-    p_baseEarnings = figures.average(
-        [x_saved.item(year, "net_income") for year in p_years]
-    )
-    p_rawGrowth = calculateGrowth(x_saved, x_rules, p_years)
     p_shares = shares.sharesOutstanding(
         x_saved, p_latest, x_saved.latestPrice.trade_date
     )
-    p_cash = x_saved.item(p_latest, "cash_and_deposits")
-    p_securities = x_saved.item(p_latest, "securities")
-    p_debt = saved.totalDebt(x_saved, p_latest)
+    p_rates = buildRates(p_priceRule, p_bondRule)
 
-    def readRate(x_key):
-        return Decimal(p_price[x_key])
+    # 止まる範囲。基準オーナー収益、成長率、価値と価格の順に広い。
+    p_baseStop = findUnreadable((p_priceRule,))
+    p_growthStop = findUnreadable((p_priceRule, *p_commonRules))
+    p_valueStop = findUnreadable(
+        (p_priceRule, p_bondRule, *p_commonRules), judging.listStopReasons(x_rules)
+    )
+    p_stop = judging.findStop(x_saved, x_rules)
+    if p_stop is not None and p_stop[0] == figures.EXCLUDED:
+        p_excluded = figures.Figure(None, figures.EXCLUDED)
+        p_baseStop = p_growthStop = p_valueStop = p_excluded
 
-    def valueScenario(x_name):
-        """(1株の価値, 使った g1)。x_name は B-501 の欄の名前。"""
-        p_cap = readRate(f"{x_name}.growth_cap")
-        p_growth = figures.combine(lambda x_growth: min(x_growth, p_cap), p_rawGrowth)
+    p_baseEarnings = p_baseStop
+    if p_baseEarnings is None:
+        p_years = indicators.listRecentYears(x_saved, p_priceRule.values["base_years"])
+        p_baseEarnings = figures.average(
+            [x_saved.item(year, "net_income") for year in p_years]
+        )
+    p_rawGrowth = None
+    if p_growthStop is None:
+        p_rawGrowth = calculateGrowth(x_saved, x_rules, p_years)
+
+    def capGrowth(x_name):
+        """x_name（B-501 の欄の名前）の上限で止めた g1。"""
+        if p_growthStop is not None:
+            return p_growthStop
+        p_cap = Decimal(p_priceRule.values[f"{x_name}.growth_cap"])
+        return figures.combine(lambda x_growth: min(x_growth, p_cap), p_rawGrowth)
+
+    def valueScenario(x_name, x_discount, x_terminal):
+        """1株の価値。"""
         p_business = figures.combine(
-            lambda x_base, x_growth: businessValue(
+            lambda x_base, x_growth, x_rate, x_terminalRate: businessValue(
                 x_base,
                 x_growth,
-                readRate(f"{x_name}.discount_rate"),
-                readRate(f"{x_name}.terminal_growth"),
-                p_price["forecast_years"],
+                x_rate,
+                x_terminalRate,
+                p_priceRule.values["forecast_years"],
             ),
             p_baseEarnings,
-            p_growth,
+            capGrowth(x_name),
+            x_discount,
+            x_terminal,
         )
         p_equity = figures.combine(
             lambda x_business, x_cash, x_securities, x_debt: (
                 x_business + x_cash + x_securities - x_debt
             ),
             p_business,
-            p_cash,
-            p_securities,
-            p_debt,
+            x_saved.item(p_latest, "cash_and_deposits"),
+            x_saved.item(p_latest, "securities"),
+            saved.totalDebt(x_saved, p_latest),
         )
-        return roundValue(figures.ratio(p_equity, p_shares)), p_growth
+        return roundValue(figures.ratio(p_equity, p_shares))
 
-    p_conservative, _ = valueScenario("conservative")
-    p_standard, p_growth = valueScenario("standard")
-    p_rates = (
-        figures.Figure(readRate(key), figures.HAS_VALUE)
-        for key in (
-            "conservative.discount_rate",
-            "standard.discount_rate",
-            "conservative.terminal_growth",
-            "standard.terminal_growth",
+    if p_valueStop is None:
+        p_conservative = valueScenario(
+            "conservative",
+            p_rates.conservativeDiscount,
+            p_rates.conservativeTerminal,
         )
+        p_standard = valueScenario(
+            "standard", p_rates.standardDiscount, p_rates.standardTerminal
+        )
+        p_fair, p_tentative, p_main = buildPrices(
+            p_baseEarnings, p_conservative, p_standard, p_priceRule.values
+        )
+    else:
+        p_conservative = p_standard = p_valueStop
+        p_fair = p_tentative = p_main = p_valueStop
+
+    p_zone, p_zoneReason, p_zoneRule = decideZone(
+        x_saved.latestPrice.close, p_fair, p_tentative, p_main
     )
     return Valuation(
         baseEarnings=p_baseEarnings,
-        growth=p_growth,
+        growth=capGrowth("standard"),
         conservative=p_conservative,
         standard=p_standard,
-        fair=p_standard,
-        tentative=scaleValue(p_standard, p_price["tentative_ratio"]),
-        main=scaleValue(p_conservative, p_price["main_ratio"]),
+        fair=p_fair,
+        tentative=p_tentative,
+        main=p_main,
         shares=p_shares,
-        rates=Rates(*p_rates),
+        rates=p_rates,
+        zone=p_zone,
+        zoneReason=p_zoneReason,
+        zoneRule=p_zoneRule,
     )
+
+
+def findUnreadable(x_entries, x_reasons=()) -> figures.Figure | None:
+    """読めないルールがあれば「ルールを読み取れない」の Figure。なければ None。"""
+    p_reasons = figures.joinUnique((x_reasons, judging.listProblemTexts(x_entries)))
+    if not p_reasons:
+        return None
+    return figures.Figure(None, figures.UNREADABLE_RULE, "、".join(p_reasons))
+
+
+def buildRates(x_priceRule, x_bondRule) -> Rates:
+    """割引率は、表の値と「利回り＋上乗せ」の大きい方（004-SPEC-18）。"""
+    p_bondDate = None
+    p_bondYield = findUnreadable((x_bondRule,))
+    if p_bondYield is None:
+        p_bondDate = x_bondRule.date
+        p_value = x_bondRule.values.get("value")
+        if p_value is None:
+            p_bondYield = figures.Figure(None, figures.MISSING, NO_BOND_YIELD)
+        else:
+            p_bondYield = figures.Figure(Decimal(p_value), figures.HAS_VALUE)
+
+    p_priceStop = findUnreadable((x_priceRule,))
+    p_discountStop = findUnreadable((x_priceRule, x_bondRule))
+
+    def readRate(x_key):
+        return Decimal(x_priceRule.values[x_key])
+
+    def buildDiscount(x_name):
+        if p_discountStop is not None:
+            return p_discountStop
+        p_rate = readRate(f"{x_name}.discount_rate")
+        if p_bondYield.status == figures.HAS_VALUE:
+            p_spread = readRate(f"{x_name}.bond_spread")
+            p_rate = max(p_rate, p_bondYield.value + p_spread)
+        return figures.Figure(p_rate, figures.HAS_VALUE)
+
+    def buildTerminal(x_name):
+        if p_priceStop is not None:
+            return p_priceStop
+        return figures.Figure(readRate(f"{x_name}.terminal_growth"), figures.HAS_VALUE)
+
+    return Rates(
+        conservativeDiscount=buildDiscount("conservative"),
+        standardDiscount=buildDiscount("standard"),
+        conservativeTerminal=buildTerminal("conservative"),
+        standardTerminal=buildTerminal("standard"),
+        bondYield=p_bondYield,
+        bondDate=p_bondDate,
+    )
+
+
+def buildPrices(x_baseEarnings, x_conservative, x_standard, x_price):
+    """(適正価格, 打診買い価格, 本命価格)。x_price は B-501 の値。"""
+    p_reason = findUncomputableReason(x_baseEarnings, x_conservative, x_standard)
+    if p_reason is not None:
+        p_none = replace(
+            x_standard, value=None, status=figures.UNCOMPUTABLE, reason=p_reason
+        )
+        return p_none, p_none, p_none
+    return (
+        x_standard,
+        scaleValue(x_standard, x_price["tentative_ratio"]),
+        scaleValue(x_conservative, x_price["main_ratio"]),
+    )
+
+
+def findUncomputableReason(x_baseEarnings, x_conservative, x_standard) -> str | None:
+    """価格を「計算できない」にする理由（004-SPEC-17）。値がそろわなければ None。"""
+    p_figures = (x_baseEarnings, x_conservative, x_standard)
+    if any(figure.status != figures.HAS_VALUE for figure in p_figures):
+        return None
+    if x_baseEarnings.value <= 0:
+        return NO_EARNINGS
+    if min(x_conservative.value, x_standard.value) <= 0:
+        return NO_VALUE
+    return None
+
+
+def decideZone(x_close, x_fair, x_tentative, x_main):
+    """(区分, 出せない理由, ルール番号)。切り捨てる前の価格と比べる。"""
+    if x_fair.status != figures.HAS_VALUE:
+        # ルールを読み取れないときは、どのファイルのどの番号かまで出す。
+        p_isUnreadable = x_fair.status == figures.UNREADABLE_RULE
+        return None, x_fair.reason if p_isUnreadable else x_fair.status, None
+    for limit, (zone, ruleId) in zip((x_main, x_tentative, x_fair), ZONES, strict=True):
+        if x_close <= limit.value:
+            return zone, None, ruleId
+    p_zone, p_ruleId = ABOVE_FAIR_ZONE
+    return p_zone, None, p_ruleId
 
 
 def calculateGrowth(
