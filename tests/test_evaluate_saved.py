@@ -941,7 +941,7 @@ def test_004_SPEC_26_unconfirmed_long_term_lease_is_missing(dataDir, x_lease):
 @pytest.mark.parametrize("x_name", ["long_term_borrowings", "bonds"])
 def test_004_SPEC_26_long_term_items_need_a_value(dataDir, x_name):
     p_values = DEBT_VALUES | {x_name: makeReview(), "lease_obligations": 0}
-    p_company = loadYear(dataDir, p_values)
+    p_company = loadYear(dataDir, p_values, [makeBondRow()])
 
     assert saved.longTermDebt(p_company, 2025).status == "要確認"
 
@@ -1227,7 +1227,7 @@ def test_004_AC_34_01_long_term_leaves_out_the_current_bonds(
     p_long = saved.longTermDebt(p_company, 2025)
 
     assert p_long.value == Decimal(300)
-    assert listSources(p_long)[1:] == [("社債の行", "固定の社債", 100, DOC_ID)]
+    assert listSources(p_long)[1:-1] == [("社債の行", "固定の社債", 100, DOC_ID)]
     assert saved.totalDebt(p_company, 2025).value == Decimal(340)
 
 
