@@ -1100,6 +1100,15 @@ def test_004_AC_22_12_loss_or_equal_averages_fail(tmp_path, x_netIncomes):
     assert p_result.status == item_result.HAS_VALUE
 
 
+def test_004_AC_22_11_years_of_the_averages_come_from_the_rules(tmp_path):
+    # 3年の平均では後の方が小さいが、1年にすると後の方が大きい。
+    p_years = buildColumns(net_income=[100] * 7 + [10, 10, 101])
+
+    p_result = judge(tmp_path, p_years, {"average_years": 1})["PL-7"]
+
+    assert p_result.mark == "○"
+
+
 def test_004_AC_11_03_eps_series_uses_the_same_split_basis(tmp_path):
     # 2024-01-15 の分割は 2022年度までの提出より後、2023年度の提出より前。
     # 2026-09-28 の分割は、全部の年度の提出より後。
@@ -1134,7 +1143,7 @@ def test_004_SPEC_08_years_of_the_long_rules_come_from_the_rules(tmp_path):
     [
         ({"long_years": "十"}, "common.long_years", LONG_IDS),
         ({"min_long_years": "五"}, "common.min_long_years", LONG_IDS),
-        ({"average_years": "三"}, "common.average_years", ("BS-3",)),
+        ({"average_years": "三"}, "common.average_years", ("BS-3", "PL-7")),
         ({"BS-12": "{view: [堀, 配分]}"}, "BS-12", ("BS-12",)),
     ],
 )
