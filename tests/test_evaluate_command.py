@@ -1932,6 +1932,59 @@ def test_004_AC_15_03_a_failed_company_is_dropped_from_its_sector(tmp_path, fake
     assert listRows(getSection(p_comparison, UNRANKED_TITLE), "5803") == []
 
 
+PEERS_FAILED = "比べる相手が失敗した"
+
+
+@pytest.mark.parametrize("x_failedStage", ["loading", "calculating"])
+def test_004_AC_15_03_losing_the_only_peer_is_told_apart_from_no_peer(
+    tmp_path, fakeClock, monkeypatch, x_failedStage
+):
+    p_companies = {"5801": ("架空電線3", "非鉄金属")}
+    if x_failedStage == "calculating":
+        p_companies["5803"] = ("架空電線1", "非鉄金属")
+        failEvaluation(monkeypatch, "5803")
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+    if x_failedStage == "loading":
+        # 株価がないので、読む段で失敗する。
+        with builders.openSavedDb(p_deps.dataDir) as p_conn:
+            builders.saveCompany(p_conn, "5803", "架空電線1", "非鉄金属")
+            builders.saveYear(p_conn, "5803", LATEST_END, REPORT_VALUES)
+
+    p_code = runCommand(p_deps, "5801", "5803")
+
+    assert p_code == 1
+    p_folder = getFolder(tmp_path)
+    p_comparison = readText(p_folder, "comparison.md")
+    assert f"該当なし（{PEERS_FAILED}）" in p_comparison.splitlines()
+    p_uncompared = getSection(p_comparison, UNRANKED_TITLE)
+    assert listRows(p_uncompared, "5801") == [["5801", "架空電線3", PEERS_FAILED]]
+    p_report = readText(p_folder, "company-5801.md")
+    assert f"該当なし（{PEERS_FAILED}）" in getChapter(p_report, 5).splitlines()
+    p_reasons = getSection(p_report, "### 判定ごとの理由")
+    assert getRow(p_reasons, "BS-2")[2] == PEERS_FAILED
+    assert "同じ業種の指定がない" not in p_comparison + p_report
+
+
+def test_004_AC_15_03_a_sector_that_failed_entirely_does_not_change_other_sectors(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    with builders.openSavedDb(p_deps.dataDir) as p_conn:
+        builders.saveCompany(p_conn, "5801", "架空電線3", "非鉄金属")
+        builders.saveCompany(p_conn, "5803", "架空電線1", "非鉄金属")
+
+    runCommand(p_deps, "8035", "5801", "5803")
+
+    p_folder = getFolder(tmp_path)
+    p_comparison = readText(p_folder, "comparison.md")
+    assert f"該当なし（{PEERS_FAILED}）" in p_comparison.splitlines()
+    # 相手を指定していない会社の理由は変えない。
+    p_uncompared = getSection(p_comparison, UNRANKED_TITLE)
+    assert listRows(p_uncompared, "8035")[0][2] == "同じ業種の指定がない"
+    p_report = readText(p_folder, "company-8035.md")
+    assert NO_PEERS in getChapter(p_report, 5).splitlines()
+
+
 @pytest.mark.parametrize("x_case", ["missing", "notDatabase", "otherVersion"])
 def test_004_SPEC_02_saved_data_that_cannot_be_opened_fails_every_company(
     tmp_path, fakeClock, capsys, x_case
