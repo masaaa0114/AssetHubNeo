@@ -5,7 +5,7 @@
 計算は figures.exactContext の中で呼ぶ。
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from operator import add, ge, gt, le, lt, sub
@@ -105,6 +105,16 @@ class YearlyRule:
     grade: Callable[[int, int, dict, dict], str] = gradeByYears
 
 
+def listYearsWithPrevious(x_years: tuple[int, ...]) -> list[int]:
+    """前の年度も使う年度。"""
+    return [year for year in x_years if year - 1 in x_years]
+
+
+def listYearsAfterOldest(x_years: tuple[int, ...]) -> range:
+    """最も古い使う年度の次の年度から、最新の使う年度まで。使わない年度も含む。"""
+    return range(min(x_years) + 1, max(x_years) + 1)
+
+
 @dataclass(frozen=True)
 class LongRule:
     """長い年数の、値がそろう年度を使って○か×を付ける項目。"""
@@ -114,11 +124,13 @@ class LongRule:
     inputs: tuple[str, ...]
     # この値が全部ある年度だけを使う。
     measures: tuple[Measure, ...]
-    # ({年度: measures の順の値}, 項目のルールの値, common の値) から
-    # (比べた値, 満たすか) を返す。
-    judge: Callable[[dict, dict, dict], tuple[figures.Figure | None, bool]]
-    # 連続する年度の組の、後の年度で要る値。judge の値は measures の後に続く。
-    pairMeasures: tuple[Measure, ...] = ()
+    # ({年度: measures の順の値}, {年度: extraMeasures の順の値},
+    # 項目のルールの値, common の値) から (比べた値, 満たすか) を返す。
+    judge: Callable[[dict, dict, dict, dict], tuple[figures.Figure | None, bool]]
+    # listExtraYears の年度で要る値。1つでもなければ、○△×を付けない。
+    extraMeasures: tuple[Measure, ...] = ()
+    # 値がそろう年度から、extraMeasures が要る年度を返す。
+    listExtraYears: Callable[[tuple[int, ...]], Iterable[int]] = listYearsWithPrevious
     # 表示するだけの推移。
     shownMeasures: tuple[Measure, ...] = ()
     # long_years、min_long_years のほかに使う common のキー。
@@ -251,22 +263,68 @@ def extraordinaryLossRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.
     )
 
 
-def judgeGoodwillSurge(x_values: dict, x_ruleValues: dict, x_common: dict):
+def retainedProfit(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """内部留保（当期純利益−配当）。"""
+    return figures.combine(
+        sub,
+        x_saved.item(x_year, "net_income"),
+        x_saved.item(x_year, "dividends_paid"),
+    )
+
+
+def judgeGoodwillSurge(
+    x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict
+):
     """のれんが急に増えた年がない（BS-6、004-SPEC-28）。
 
-    値は (のれん, 資産合計)。資産合計は、前の年度がある年度にだけある。
+    値は (のれん,)。資産合計は、前の年度がある年度の x_extras にある。
     """
     p_hasSurge = any(
-        year - 1 in x_values
-        and x_values[year][0] > x_values[year - 1][0] * x_ruleValues["max_times"]
+        x_values[year][0] > x_values[year - 1][0] * x_ruleValues["max_times"]
         and x_values[year][0] - x_values[year - 1][0]
-        >= x_values[year][1] * x_ruleValues["min_asset_share"]
-        for year in x_values
+        >= x_extras[year][0] * x_ruleValues["min_asset_share"]
+        for year in x_extras
     )
     return None, not p_hasSurge
 
 
-def judgeInventoryGrowth(x_values: dict, x_ruleValues: dict, x_common: dict):
+def judgeCapexTotal(x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict):
+    """設備投資の合計÷当期純利益の合計（CF-2）。"""
+    p_totals = [
+        figures.Figure(sum(column), figures.HAS_VALUE)
+        for column in zip(*x_values.values(), strict=True)
+    ]
+    p_ratio = figures.ratio(*p_totals)
+    p_isPassed = (
+        p_ratio.status == figures.HAS_VALUE and p_ratio.value < x_ruleValues["below"]
+    )
+    return p_ratio, p_isPassed
+
+
+def judgeMarketCapGrowth(
+    x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict
+):
+    """時価総額の増加÷内部留保の合計（CF-4）。
+
+    値は (年度末の時価総額,)。内部留保は、間の全部の年度の x_extras にある。
+    """
+    if len(x_values) < 2:
+        return figures.Figure(None, figures.MISSING, "年度末が2つ未満"), False
+    p_increase = x_values[max(x_values)][0] - x_values[min(x_values)][0]
+    p_retained = sum(values[0] for values in x_extras.values())
+    p_ratio = figures.ratio(
+        figures.Figure(p_increase, figures.HAS_VALUE),
+        figures.Figure(p_retained, figures.HAS_VALUE),
+    )
+    p_isPassed = (
+        p_ratio.status == figures.HAS_VALUE and p_ratio.value >= x_ruleValues["min"]
+    )
+    return p_ratio, p_isPassed
+
+
+def judgeInventoryGrowth(
+    x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict
+):
     """棚卸資産の年平均の伸び−当期純利益の年平均の伸び（BS-3）。"""
     p_growths = [
         figures.annualGrowth(
@@ -282,7 +340,7 @@ def judgeInventoryGrowth(x_values: dict, x_ruleValues: dict, x_common: dict):
     return p_gap, p_isPassed
 
 
-def judgeDecreases(x_values: dict, x_ruleValues: dict, x_common: dict):
+def judgeDecreases(x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict):
     """前の年度より小さい年の数。連続する年度の組だけを数える（BS-12）。"""
     p_count = sum(
         year - 1 in x_values and x_values[year][0] < x_values[year - 1][0]
@@ -292,7 +350,9 @@ def judgeDecreases(x_values: dict, x_ruleValues: dict, x_common: dict):
     return p_figure, p_count <= x_ruleValues["max_decreases"]
 
 
-def judgeProfitTrend(x_values: dict, x_ruleValues: dict, x_common: dict):
+def judgeProfitTrend(
+    x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict
+):
     """赤字の年度がなく、後の平均が最初の平均より大きい（PL-7）。
 
     平均の年数は common.average_years。
@@ -470,7 +530,7 @@ LONG_RULES = (
         listLabels("goodwill", "total_assets"),
         (Measure("のれん", figures.YEN, readItem("goodwill")),),
         judgeGoodwillSurge,
-        pairMeasures=(Measure("資産合計", figures.YEN, readItem("total_assets")),),
+        extraMeasures=(Measure("資産合計", figures.YEN, readItem("total_assets")),),
     ),
     LongRule(
         "BS-12",
@@ -489,6 +549,29 @@ LONG_RULES = (
         judgeProfitTrend,
         commonKeys=("average_years",),
         shownMeasures=(Measure("1株あたり利益", figures.PRICE, shares.adjustedEps),),
+    ),
+    LongRule(
+        "CF-2",
+        "設備投資比率",
+        listLabels("capex", "net_income"),
+        (
+            Measure("設備投資", figures.YEN, readItem("capex")),
+            Measure("当期純利益", figures.YEN, readItem("net_income")),
+        ),
+        judgeCapexTotal,
+        resultLabel="設備投資の合計÷当期純利益の合計",
+        resultUnit=figures.PERCENT,
+    ),
+    LongRule(
+        "CF-4",
+        "1ドル・テスト",
+        ("年度末の時価総額", *listLabels("net_income", "dividends_paid")),
+        (Measure("年度末の時価総額", figures.YEN, shares.yearEndMarketCap),),
+        judgeMarketCapGrowth,
+        extraMeasures=(Measure("内部留保", figures.YEN, retainedProfit),),
+        listExtraYears=listYearsAfterOldest,
+        resultLabel="時価総額の増加÷内部留保の合計",
+        resultUnit=figures.TIMES,
     ),
 )
 FLAG_RULES = (
@@ -580,14 +663,14 @@ def judgeLong(
         )
         for measure in (
             *x_rule.measures,
-            *x_rule.pairMeasures,
+            *x_rule.extraMeasures,
             *x_rule.shownMeasures,
         )
     )
-    p_pairStart = len(x_rule.measures)
-    p_pairEnd = p_pairStart + len(x_rule.pairMeasures)
-    p_byYear = groupByYear(p_series[:p_pairStart])
-    p_pairByYear = groupByYear(p_series[p_pairStart:p_pairEnd])
+    p_extraStart = len(x_rule.measures)
+    p_extraEnd = p_extraStart + len(x_rule.extraMeasures)
+    p_byYear = groupByYear(p_series[:p_extraStart])
+    p_extraByYear = groupByYear(p_series[p_extraStart:p_extraEnd])
     p_used = {
         year: found
         for year, found in p_byYear.items()
@@ -618,19 +701,22 @@ def judgeLong(
     # 下限が0でも、値のある年度がなければ判定できない。
     if len(p_used) < max(p_minYears, 1):
         return replace(p_lacking, reasons=(f"値のある年度が{p_minYears}未満",))
-    p_pairs = {
-        year: p_pairByYear.get(year, ()) for year in p_used if year - 1 in p_used
+    p_extras = {
+        year: p_extraByYear.get(year, ())
+        for year in x_rule.listExtraYears(tuple(p_used))
     }
-    p_pairFigures = [figure for found in p_pairs.values() for figure in found]
-    p_pairStatus = findLackingStatus(p_pairFigures)
-    if p_pairStatus is not None:
-        p_pairGaps, _ = figures.joinGapsAndNotes(p_pairFigures)
-        return replace(p_judgement, status=p_pairStatus, gaps=p_pairGaps)
-    p_values = {
-        year: tuple(figure.value for figure in (*found, *p_pairs.get(year, ())))
-        for year, found in p_used.items()
-    }
-    p_result, p_isPassed = x_rule.judge(p_values, p_entry.values, p_common)
+    p_extraFigures = [figure for found in p_extras.values() for figure in found]
+    p_extraStatus = findLackingStatus(p_extraFigures)
+    if p_extraStatus is not None:
+        p_extraGaps, _ = figures.joinGapsAndNotes(p_extraFigures)
+        return replace(p_judgement, status=p_extraStatus, gaps=p_extraGaps)
+    p_values, p_extraValues = (
+        {year: tuple(figure.value for figure in found) for year, found in by.items()}
+        for by in (p_used, p_extras)
+    )
+    p_result, p_isPassed = x_rule.judge(
+        p_values, p_extraValues, p_entry.values, p_common
+    )
     p_status = None if p_result is None else p_result.status
     if p_status == figures.MISSING:
         return replace(p_lacking, reasons=(p_result.reason,))
