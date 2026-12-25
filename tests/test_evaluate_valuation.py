@@ -35,6 +35,9 @@ BASE_VALUES = {
     "lease_obligations": 0,
     "shares_issued": 100_000_000,
     "treasury_share_count": 0,
+    # FCF は 120億円。
+    "operating_cf": 150 * OKU,
+    "investing_cf": -30 * OKU,
 }
 
 PRICE_FIGURES = ("conservative", "standard", "fair", "tentative", "main")
@@ -676,3 +679,226 @@ def test_004_SPEC_17_value_not_positive_is_uncomputable(tmp_path, x_debt):
             "1株の価値が0以下",
         )
     assertNoZone(p_result, figures.UNCOMPUTABLE)
+
+
+# 年度末の株価。YEARS の順に 100円〜1000円。
+YEAR_END_CLOSES = tuple(str(100 * step) for step in range(1, 11))
+
+
+def makeHistoryPrices(x_closes=YEAR_END_CLOSES, x_latestClose="1000"):
+    """直近の年度から順にさかのぼる年度末の株価と、最新の株価。
+
+    x_closes は古い順。1株1億株なので、時価総額は「終値」億円になる。
+    """
+    p_years = YEARS[-len(x_closes) :]
+    p_prices = [
+        builders.buildPrice(date(year + 1, 3, 31), x_close=close)
+        for year, close in zip(p_years, x_closes, strict=True)
+    ]
+    return [*p_prices, builders.buildPrice(LATEST_DAY, x_close=x_latestClose)]
+
+
+def listCurrents(x_valuation):
+    p_multiples = x_valuation.multiples
+    return (p_multiples.per, p_multiples.pbr, p_multiples.fcfYield)
+
+
+def getDifferences(x_valuation):
+    return [getValue(multiple.difference) for multiple in listCurrents(x_valuation)]
+
+
+def assertState(x_figure, x_status, x_reason=None):
+    assert (x_figure.value, x_figure.status) == (None, x_status)
+    if x_reason is not None:
+        assert x_figure.reason == x_reason
+
+
+def test_004_SPEC_15_market_cap_multiples_and_safety_margin(tmp_path):
+    p_result = valueSaved(tmp_path, x_prices=priceAt("800"))
+
+    assert getValue(p_result.marketCap) == 800 * OKU
+    p_multiples = p_result.multiples
+    assert getValue(p_multiples.per.current) == 8
+    assert getValue(p_multiples.pbr.current) == Decimal("0.8")
+    assert getValue(p_multiples.fcfYield.current) == Decimal("0.15")
+    assert getValue(p_multiples.oeYield.current) == Decimal("0.125")
+    # OE利回りには過去の水準との差がない。
+    assert p_multiples.oeYield.difference is None
+    with figures.exactContext():
+        p_value = Decimal("1558.43707")
+        p_expected = (p_value - 800) / p_value
+    assert getValue(p_result.safetyMargin) == p_expected
+
+
+def test_004_SPEC_15_safety_margin_is_negative_above_the_value(tmp_path):
+    p_result = valueSaved(tmp_path, x_prices=priceAt("2000"))
+
+    assert getValue(p_result.safetyMargin) < 0
+
+
+def test_004_SPEC_15_safety_margin_of_a_value_not_positive_is_uncomputable(tmp_path):
+    p_byYear = {2025: {"short_term_borrowings": 5000 * OKU}}
+
+    p_result = valueSaved(tmp_path, p_byYear)
+
+    assertState(p_result.safetyMargin, figures.UNCOMPUTABLE, "分母が0以下")
+
+
+def test_004_SPEC_12_market_cap_uses_shares_after_a_split(tmp_path):
+    p_prices = [
+        builders.buildPrice(date(2026, 3, 30)),
+        builders.buildPrice(date(2026, 3, 31)),
+        builders.buildPrice(date(2026, 6, 1), x_factor="0.5"),
+        builders.buildPrice(LATEST_DAY, x_close="500"),
+    ]
+
+    p_result = valueSaved(tmp_path, x_prices=p_prices)
+
+    assert getValue(p_result.marketCap) == 1000 * OKU
+
+
+def test_004_SPEC_15_difference_from_the_median_of_year_ends(tmp_path):
+    p_result = valueSaved(tmp_path, x_prices=makeHistoryPrices())
+
+    # PER の中央値は 5.5 倍、PBR は 0.55 倍、FCF利回りは 22%。
+    assert getDifferences(p_result) == [
+        Decimal("4.5"),
+        Decimal("0.45"),
+        Decimal("-0.10"),
+    ]
+    for p_multiple in listCurrents(p_result):
+        assert p_multiple.difference.notes == ()
+
+
+@pytest.mark.parametrize("x_count", [5, 9])
+def test_004_SPEC_15_difference_from_fewer_years_is_marked(tmp_path, x_count):
+    p_prices = makeHistoryPrices(YEAR_END_CLOSES[-x_count:])
+
+    p_result = valueSaved(tmp_path, x_prices=p_prices)
+
+    for p_multiple in listCurrents(p_result):
+        getValue(p_multiple.difference)
+        assert p_multiple.difference.notes == (f"{x_count}年で計算",)
+
+
+def test_004_SPEC_15_difference_from_four_years_is_missing(tmp_path):
+    p_prices = makeHistoryPrices(YEAR_END_CLOSES[-4:])
+
+    p_result = valueSaved(tmp_path, x_prices=p_prices)
+
+    for p_multiple in listCurrents(p_result):
+        getValue(p_multiple.current)
+        assertState(p_multiple.difference, figures.MISSING, "値のある年度が5未満")
+
+
+def test_004_SPEC_15_years_with_a_denominator_not_positive_are_dropped(tmp_path):
+    p_byYear = {
+        2016: {"net_income": 0},
+        2017: {"equity": -1},
+        # FCF が負の年度は、分母ではないので残る。
+        2018: {"investing_cf": -300 * OKU},
+    }
+
+    p_result = valueSaved(tmp_path, p_byYear, x_prices=makeHistoryPrices())
+
+    p_multiples = p_result.multiples
+    assert p_multiples.per.difference.notes == ("9年で計算",)
+    assert p_multiples.pbr.difference.notes == ("9年で計算",)
+    assert p_multiples.fcfYield.difference.notes == ()
+    # 2017〜2025年度の PER の中央値は 6 倍。
+    assert getValue(p_multiples.per.difference) == 4
+
+
+def test_004_SPEC_15_latest_loss_makes_per_uncomputable(tmp_path):
+    p_byYear = {2025: {"net_income": -1 * OKU, "equity": 0}}
+
+    p_result = valueSaved(tmp_path, p_byYear, x_prices=makeHistoryPrices())
+
+    p_multiples = p_result.multiples
+    for p_multiple in (p_multiples.per, p_multiples.pbr):
+        assertState(p_multiple.current, figures.UNCOMPUTABLE, "分母が0以下")
+        assertState(p_multiple.difference, figures.UNCOMPUTABLE)
+
+
+def test_004_SPEC_15_missing_shares_leave_the_numbers_missing(tmp_path):
+    p_byYear = {2025: {"treasury_share_count": item_result.notWritten()}}
+
+    p_result = valueSaved(tmp_path, p_byYear, x_prices=makeHistoryPrices())
+
+    assertState(p_result.marketCap, figures.MISSING)
+    assertState(p_result.safetyMargin, figures.MISSING)
+    assertState(p_result.multiples.oeYield.current, figures.MISSING)
+    for p_multiple in listCurrents(p_result):
+        assertState(p_multiple.current, figures.MISSING)
+        assertState(p_multiple.difference, figures.MISSING)
+
+
+def test_004_SPEC_18_oe_yield_spread_over_the_bond_yield(tmp_path):
+    p_result = valueSaved(
+        tmp_path, x_ruleChanges=makeYieldRule("0.02"), x_prices=priceAt("2000")
+    )
+
+    assert getValue(p_result.multiples.oeYield.current) == Decimal("0.05")
+    assert getValue(p_result.oeYieldSpread) == Decimal("0.03")
+
+
+def test_004_AC_29_03_oe_yield_spread_is_missing_without_the_yield(tmp_path):
+    p_result = valueSaved(tmp_path)
+
+    getValue(p_result.multiples.oeYield.current)
+    assertState(p_result.oeYieldSpread, figures.MISSING, "利回りが未入力")
+
+
+def test_004_SPEC_18_unreadable_yield_stops_only_the_comparison(tmp_path):
+    p_reason = "ルールを読み取れない（context/rules-params.yaml、B-501）"
+
+    p_result = valueSaved(tmp_path, x_ruleChanges=makeYieldRule("二"))
+
+    assertState(p_result.oeYieldSpread, figures.UNREADABLE_RULE, p_reason)
+    assertState(p_result.safetyMargin, figures.UNREADABLE_RULE, p_reason)
+    getValue(p_result.multiples.oeYield.current)
+    getValue(p_result.marketCap)
+
+
+def test_004_SPEC_15_unreadable_price_rule_stops_the_numbers_using_it(tmp_path):
+    p_reason = "ルールを読み取れない（context/rules-params.yaml、B-501）"
+
+    p_result = valueSaved(tmp_path, x_ruleChanges={"B-501": "未定"})
+
+    for p_figure in (
+        p_result.safetyMargin,
+        p_result.multiples.oeYield.current,
+        p_result.oeYieldSpread,
+    ):
+        assertState(p_figure, figures.UNREADABLE_RULE, p_reason)
+    for p_multiple in listCurrents(p_result):
+        getValue(p_multiple.current)
+
+
+@pytest.mark.parametrize("x_key", ["long_years", "min_long_years"])
+def test_004_SPEC_15_unreadable_long_years_stop_the_difference(tmp_path, x_key):
+    p_reason = f"ルールを読み取れない（context/rules-params.yaml、common.{x_key}）"
+
+    p_result = valueSaved(
+        tmp_path, x_ruleChanges={x_key: "未定"}, x_prices=makeHistoryPrices()
+    )
+
+    for p_multiple in listCurrents(p_result):
+        getValue(p_multiple.current)
+        assertState(p_multiple.difference, figures.UNREADABLE_RULE, p_reason)
+    getValue(p_result.marketCap)
+
+
+def test_004_SPEC_15_excluded_company_has_multiples_but_no_oe_yield(tmp_path):
+    p_result = valueSaved(tmp_path, x_sector="銀行業", x_prices=makeHistoryPrices())
+
+    getValue(p_result.marketCap)
+    for p_multiple in listCurrents(p_result):
+        getValue(p_multiple.current)
+        getValue(p_multiple.difference)
+    for p_figure in (
+        p_result.safetyMargin,
+        p_result.multiples.oeYield.current,
+        p_result.oeYieldSpread,
+    ):
+        assertState(p_figure, figures.EXCLUDED)
