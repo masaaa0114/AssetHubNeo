@@ -825,7 +825,7 @@ def judgeCompany(
 def findStop(
     x_saved: saved.SavedCompany, x_rules: rules.Rules
 ) -> tuple[str, tuple[str, ...]] | None:
-    """28項目の全部を判定しないときの (状態, 理由)。なければ None。"""
+    """28項目の全部を判定せず、価格も出さないときの (状態, 理由)。なければ None。"""
     p_sectors = x_rules.get("B-306")
     # 対象外の業種は、ほかのファイルが読めなくても「対象外」と分かる。
     if (

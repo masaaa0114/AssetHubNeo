@@ -68,18 +68,23 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
         x_saved, p_latest, x_saved.latestPrice.trade_date
     )
     p_rates = buildRates(p_priceRule, p_bondRule)
+    p_cash = x_saved.item(p_latest, "cash_and_deposits")
+    p_securities = x_saved.item(p_latest, "securities")
+    p_debt = saved.totalDebt(x_saved, p_latest)
 
     # 止まる範囲。基準オーナー収益、成長率、価値と価格の順に広い。
-    p_baseStop = findUnreadable((p_priceRule,))
-    p_growthStop = findUnreadable((p_priceRule, *p_commonRules))
-    p_valueStop = findUnreadable(
-        (p_priceRule, p_bondRule, *p_commonRules), judging.listStopReasons(x_rules)
-    )
-    p_stop = judging.findStop(x_saved, x_rules)
-    if p_stop is not None and p_stop[0] == figures.EXCLUDED:
+    p_status, p_reasons = judging.findStop(x_saved, x_rules) or (None, ())
+    if p_status == figures.EXCLUDED:
         p_excluded = figures.Figure(None, figures.EXCLUDED)
         p_baseStop = p_growthStop = p_valueStop = p_excluded
+    else:
+        p_baseStop = findUnreadable((p_priceRule,))
+        p_growthStop = findUnreadable((p_priceRule, *p_commonRules))
+        p_valueStop = findUnreadable(
+            (p_priceRule, p_bondRule, *p_commonRules), p_reasons
+        )
 
+    # 成長率が止まらなければ基準オーナー収益も止まらないので、p_years は決まる。
     p_baseEarnings = p_baseStop
     if p_baseEarnings is None:
         p_years = indicators.listRecentYears(x_saved, p_priceRule.values["base_years"])
@@ -117,9 +122,9 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
                 x_business + x_cash + x_securities - x_debt
             ),
             p_business,
-            x_saved.item(p_latest, "cash_and_deposits"),
-            x_saved.item(p_latest, "securities"),
-            saved.totalDebt(x_saved, p_latest),
+            p_cash,
+            p_securities,
+            p_debt,
         )
         return roundValue(figures.ratio(p_equity, p_shares))
 
