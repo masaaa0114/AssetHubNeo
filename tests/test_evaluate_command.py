@@ -177,7 +177,7 @@ def test_004_AC_12_01_item_6_shows_the_figures(tmp_path):
     _, p_report = buildReport(tmp_path)
 
     p_item6 = getChapter(p_report, 6)
-    p_header = ["数字",*(f"{year}年度" for year in RECENT_YEARS)]
+    p_header = ["数字", *(f"{year}年度" for year in RECENT_YEARS)]
     assert getRow(p_item6, "数字") == p_header
     for label, text in (
         ("粗利率", "40.0％"),
