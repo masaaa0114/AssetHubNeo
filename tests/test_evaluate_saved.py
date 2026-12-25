@@ -9,7 +9,7 @@ import pytest
 
 from assethub import db
 from assethub.clock import JST
-from assethub.data import item_result, store
+from assethub.data import extract, item_result, store
 from assethub.data.items import ITEMS
 from assethub.evaluate import figures, rules, saved
 from tests import evaluate_builders as builders
@@ -862,3 +862,174 @@ def test_004_SPEC_11_debt_of_a_year_that_is_not_saved_is_missing(dataDir, x_func
     assert (p_debt.value, p_debt.status) == (None, "データ不足")
     assert p_debt.reason == "この年度の保存がない"
     assert {gap.year for gap in p_debt.gaps} == {2024}
+
+
+# ここから棚卸資産と支払利息（004-T-06）。
+
+INVENTORY_ITEMS = ("finished_goods", "work_in_process", "raw_materials")
+INVENTORY_VALUES = {"finished_goods": 1, "work_in_process": 2, "raw_materials": 4}
+INVENTORY_NOTE = "棚卸資産の行を使った"
+PROFIT_SECTION = "jppfs_cor:NonOperatingExpenses"
+OPERATING_SECTIONS = (
+    "jppfs_cor:NetCashProvidedByUsedInOperatingActivities",
+    "jppfs_cor:SubtotalOpeCF",
+    "jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS",
+    "jpigp_cor:SubtotalOpeCFIFRS",
+)
+FINANCING_SECTION = "jpigp_cor:NetCashProvidedByUsedInFinancingActivitiesIFRS"
+
+
+def makeInventoryRow(x_amount=500, x_rowName="棚卸資産", **x_overrides):
+    return makeRow(
+        "jppfs_cor:Inventories", x_amount, x_rowName, INVENTORY_ITEMS, **x_overrides
+    )
+
+
+def makeInterestRow(x_concept, x_amount, x_section, x_rowName="支払利息"):
+    return makeRow(x_concept, x_amount, x_rowName, section=x_section)
+
+
+def test_004_SPEC_23_inventories_add_the_three_items(dataDir):
+    p_values = {
+        name: makeItem(value, f"{name}の行") for name, value in INVENTORY_VALUES.items()
+    }
+    p_company = loadYear(dataDir, p_values, [makeInventoryRow()])
+
+    p_figure = saved.inventories(p_company, 2025)
+
+    assert (p_figure.status, p_figure.value) == (figures.HAS_VALUE, Decimal(7))
+    assert p_figure.notes == ()
+    assert listSources(p_figure) == [
+        (ITEMS[name].label, f"{name}の行", value, DOC_ID)
+        for name, value in INVENTORY_VALUES.items()
+    ]
+
+
+@pytest.mark.parametrize("x_name", INVENTORY_ITEMS)
+@pytest.mark.parametrize("x_result", [item_result.notWritten(), makeReview()])
+def test_004_SPEC_23_inventories_use_the_total_line_and_leave_a_note(
+    dataDir, x_name, x_result
+):
+    # 行の名前は「たな卸資産」でも使う（名前では探さない）。
+    p_row = makeInventoryRow(500, "たな卸資産")
+    p_company = loadYear(dataDir, INVENTORY_VALUES | {x_name: x_result}, [p_row])
+
+    p_figure = saved.inventories(p_company, 2025)
+
+    assert (p_figure.status, p_figure.value) == (figures.HAS_VALUE, Decimal(500))
+    assert p_figure.notes == (INVENTORY_NOTE,)
+    assert p_figure.gaps == ()
+    assert listSources(p_figure) == [("棚卸資産の行", "たな卸資産", 500, DOC_ID)]
+
+
+@pytest.mark.parametrize(
+    "x_row",
+    [
+        # 名前が「棚卸資産」でも、3つを全部含まない行は使わない。
+        makeRow("jppfs_cor:Inventories", 500, "棚卸資産", INVENTORY_ITEMS[:2]),
+        makeRow("jppfs_cor:Inventories", 500, "棚卸資産"),
+        makeInventoryRow(None, written="－"),
+        makeInventoryRow(section=extract.DEBT_SECTION),
+    ],
+)
+def test_004_SPEC_23_inventories_without_a_total_line_are_missing(dataDir, x_row):
+    p_values = INVENTORY_VALUES | {"work_in_process": item_result.notWritten()}
+    p_company = loadYear(dataDir, p_values, [x_row])
+
+    p_figure = saved.inventories(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert [gap.label for gap in p_figure.gaps] == [ITEMS["work_in_process"].label]
+    assert p_figure.notes == ()
+    assert p_figure.sources == ()
+
+
+def test_004_SPEC_23_total_line_that_is_not_a_number_needs_review(dataDir):
+    p_company = loadYear(dataDir, {}, [makeInventoryRow(None, written="※1")])
+
+    p_figure = saved.inventories(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (None, "要確認")
+    assert p_figure.notes == ()
+
+
+def test_004_SPEC_21_interest_expense_uses_the_profit_and_loss_value(dataDir):
+    p_values = {"interest_expense": makeItem(-70, "支払利息")}
+    p_row = makeInterestRow("InterestCF", 90, OPERATING_SECTIONS[0])
+    p_company = loadYear(dataDir, p_values, [p_row])
+
+    p_figure = saved.interestExpense(p_company, 2025)
+
+    assert (p_figure.status, p_figure.value) == (figures.HAS_VALUE, Decimal(70))
+    assert listSources(p_figure) == [
+        (ITEMS["interest_expense"].label, "支払利息", 70, DOC_ID)
+    ]
+
+
+@pytest.mark.parametrize("x_section", OPERATING_SECTIONS)
+@pytest.mark.parametrize("x_result", [item_result.notWritten(), makeReview()])
+def test_004_SPEC_21_interest_expense_is_taken_from_the_operating_cash_flow(
+    dataDir, x_section, x_result
+):
+    # 名前は全角と半角、空白の違いをそろえて比べる。金額は大きさ。
+    p_row = makeInterestRow("InterestCF", -90, x_section, "支払 利息")
+    p_company = loadYear(dataDir, {"interest_expense": x_result}, [p_row], "IFRS")
+
+    p_figure = saved.interestExpense(p_company, 2025)
+
+    assert (p_figure.status, p_figure.value) == (figures.HAS_VALUE, Decimal(90))
+    assert p_figure.gaps == ()
+    assert listSources(p_figure) == [("支払利息の行", "支払 利息", 90, DOC_ID)]
+
+
+def test_004_SPEC_21_interest_row_in_two_operating_sections_is_added_once(dataDir):
+    p_rows = [
+        makeInterestRow("InterestCF", 90, section) for section in OPERATING_SECTIONS[:2]
+    ]
+    p_company = loadYear(dataDir, {}, p_rows)
+
+    assert saved.interestExpense(p_company, 2025).value == Decimal(90)
+
+
+def test_004_AC_28_02_finance_costs_are_not_used_as_interest_expense(dataDir):
+    p_rows = [
+        makeInterestRow("FinanceCosts", 10, PROFIT_SECTION, "金融費用"),
+        makeInterestRow("FinanceCostsCF", 20, OPERATING_SECTIONS[3], "金融費用"),
+        makeInterestRow("InterestPaidCF", 30, OPERATING_SECTIONS[2], "利息の支払額"),
+        makeInterestRow("InterestFinCF", 40, FINANCING_SECTION),
+    ]
+    p_company = loadYear(dataDir, {}, p_rows, "IFRS")
+
+    p_figure = saved.interestExpense(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert [gap.label for gap in p_figure.gaps] == ["支払利息"]
+    assert p_figure.sources == ()
+
+
+def test_004_SPEC_21_interest_row_that_is_not_a_number_needs_review(dataDir):
+    p_row = makeRow(
+        "InterestCF",
+        None,
+        "支払利息",
+        section=OPERATING_SECTIONS[0],
+        written="※1",
+    )
+    p_company = loadYear(dataDir, {}, [p_row])
+
+    p_figure = saved.interestExpense(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (None, "要確認")
+
+
+@pytest.mark.parametrize("x_function", ["inventories", "interestExpense"])
+def test_004_SPEC_23_row_values_of_a_year_that_is_not_saved_are_missing(
+    dataDir, x_function
+):
+    p_company = loadYear(dataDir, INVENTORY_VALUES)
+
+    p_figure = getattr(saved, x_function)(p_company, 2024)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert p_figure.reason == "この年度の保存がない"
+    assert {gap.year for gap in p_figure.gaps} == {2024}
