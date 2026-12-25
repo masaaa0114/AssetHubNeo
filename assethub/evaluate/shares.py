@@ -1,16 +1,23 @@
-"""株式の分割・併合の倍率と、それをそろえた株数と1株あたり利益（004-SPEC-12）。"""
+"""株式の分割・併合をそろえた株数、1株あたり利益、年度末の株価と時価総額。
+
+004-SPEC-12、22。
+"""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from math import prod
+from operator import mul, truediv
 
+from assethub.data import store
 from assethub.evaluate import figures, saved
 
 # 倍率は小数第6位で四捨五入する（残すのは小数第5位まで）。
 FACTOR_STEP = Decimal("0.00001")
 FACTOR_LABEL = "株価の調整係数"
 NO_FACTOR = "株価の調整係数がない"
+YEAR_END_PRICE_LABEL = "年度末の株価"
+NO_TRADE_DAY = "決算期末の月に取引日がない"
 
 
 @dataclass(frozen=True)
@@ -19,6 +26,23 @@ class Split:
 
     ex_date: date
     factor: Decimal
+
+
+@dataclass(frozen=True)
+class YearEnd:
+    """年度末の株価と時価総額。
+
+    trade_date、source、fetched_at は、株価の行がない年度では None。
+    """
+
+    year: int
+    price: figures.Figure
+    trade_date: date | None
+    source: str | None
+    fetched_at: datetime | None
+    # 分割をそろえた後の外の株数。
+    shares: figures.Figure
+    marketCap: figures.Figure
 
 
 def listSplits(x_saved: saved.SavedCompany) -> list[Split]:
@@ -107,6 +131,101 @@ def adjustedEps(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     return figures.combine(
         lambda x_eps, x_multiplier: x_eps / x_multiplier, p_eps, p_multiplier
     )
+
+
+def findYearEndRow(x_saved: saved.SavedCompany, x_year: int) -> store.Price | None:
+    """決算期末日以前で、同じ月の最後の取引日の株価。"""
+    p_year = x_saved.years.get(x_year)
+    if p_year is None:
+        return None
+    p_periodEnd = p_year.rows.period_end
+    p_monthStart = p_periodEnd.replace(day=1)
+    return next(
+        (
+            price
+            for price in reversed(x_saved.prices)
+            if p_monthStart <= price.trade_date <= p_periodEnd
+        ),
+        None,
+    )
+
+
+def yearEndPrice(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """年度末の株価の終値。その日に終値がなくても、前の日の値は使わない。"""
+    p_year = x_saved.years.get(x_year)
+    if p_year is None:
+        return saved.buildNoValue(
+            YEAR_END_PRICE_LABEL, x_year, None, figures.MISSING, saved.YEAR_NOT_SAVED
+        )
+    p_row = findYearEndRow(x_saved, x_year)
+    if p_row is None:
+        return saved.buildNoValue(
+            YEAR_END_PRICE_LABEL,
+            x_year,
+            p_year.rows.period_end,
+            figures.MISSING,
+            NO_TRADE_DAY,
+        )
+    if p_row.close_status != figures.HAS_VALUE:
+        return saved.buildNoValue(
+            YEAR_END_PRICE_LABEL,
+            x_year,
+            p_year.rows.period_end,
+            p_row.close_status,
+            p_row.close_reason,
+        )
+    return figures.Figure(p_row.close, figures.HAS_VALUE)
+
+
+def buildYearEnd(x_saved: saved.SavedCompany, x_year: int) -> YearEnd:
+    p_row = findYearEndRow(x_saved, x_year)
+    p_year = x_saved.years.get(x_year)
+    # 株価の行がない年度の株数は、決算期末日を基準にする。
+    # 保存がない年度は、日付を使わずに「データ不足」になる。
+    if p_row is not None:
+        p_day = p_row.trade_date
+    else:
+        p_day = None if p_year is None else p_year.rows.period_end
+    p_price = yearEndPrice(x_saved, x_year)
+    p_shares = sharesOutstanding(x_saved, x_year, p_day)
+    return YearEnd(
+        year=x_year,
+        price=p_price,
+        trade_date=None if p_row is None else p_row.trade_date,
+        source=None if p_row is None else p_row.source,
+        fetched_at=None if p_row is None else p_row.fetched_at,
+        shares=p_shares,
+        marketCap=figures.combine(mul, p_price, p_shares),
+    )
+
+
+def listYearEnds(x_saved: saved.SavedCompany, x_years) -> list[YearEnd]:
+    """x_years の年度ごとの YearEnd。渡した順。"""
+    return [buildYearEnd(x_saved, year) for year in x_years]
+
+
+def yearEndMarketCap(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """年度末の株価×外の株数。"""
+    return buildYearEnd(x_saved, x_year).marketCap
+
+
+def adjustedYearEndPrice(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """年度末の株価を、最新の株価と同じ基準にした値。"""
+    p_price = yearEndPrice(x_saved, x_year)
+    if p_price.status != figures.HAS_VALUE:
+        return p_price
+    p_tradeDay = findYearEndRow(x_saved, x_year).trade_date
+    p_latestDay = x_saved.latestPrice.trade_date
+    p_multiplier = combinedMultiplier(
+        x_saved,
+        x_year,
+        [
+            price
+            for price in x_saved.prices
+            if p_tradeDay < price.trade_date <= p_latestDay
+        ],
+    )
+    return figures.combine(truediv, p_price, p_multiplier)
 
 
 def combinedMultiplier(
