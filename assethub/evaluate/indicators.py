@@ -4,7 +4,7 @@
 """
 
 from dataclasses import dataclass, replace
-from operator import add
+from operator import add, sub
 
 from assethub.evaluate import figures, rules, saved
 
@@ -41,6 +41,15 @@ def freeCashFlow(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
         add,
         x_saved.item(x_year, "operating_cf"),
         x_saved.item(x_year, "investing_cf"),
+    )
+
+
+def retainedProfit(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """内部留保（当期純利益−配当）。"""
+    return figures.combine(
+        sub,
+        x_saved.item(x_year, "net_income"),
+        x_saved.item(x_year, "dividends_paid"),
     )
 
 

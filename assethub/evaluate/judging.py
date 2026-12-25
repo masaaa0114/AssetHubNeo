@@ -335,15 +335,6 @@ def extraordinaryLossRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.
     )
 
 
-def retainedProfit(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    """内部留保（当期純利益−配当）。"""
-    return figures.combine(
-        sub,
-        x_saved.item(x_year, "net_income"),
-        x_saved.item(x_year, "dividends_paid"),
-    )
-
-
 def buybackRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     """自己株式の取得の額÷年度末の時価総額。"""
     return figures.ratio(
@@ -695,7 +686,7 @@ LONG_RULES = (
         ("年度末の時価総額", *listLabels("net_income", "dividends_paid")),
         (Measure("年度末の時価総額", figures.YEN, shares.yearEndMarketCap),),
         judgeMarketCapGrowth,
-        extraMeasures=(Measure("内部留保", figures.YEN, retainedProfit),),
+        extraMeasures=(Measure("内部留保", figures.YEN, indicators.retainedProfit),),
         listExtraYears=listYearsAfterOldest,
         resultLabel="時価総額の増加÷内部留保の合計",
         resultUnit=figures.TIMES,
@@ -706,7 +697,7 @@ LONG_RULES = (
         listLabels("net_income", "dividends_paid"),
         (Measure("当期純利益", figures.YEN, readItem("net_income")),),
         judgeProfitOnRetained,
-        extraMeasures=(Measure("内部留保", figures.YEN, retainedProfit),),
+        extraMeasures=(Measure("内部留保", figures.YEN, indicators.retainedProfit),),
         listExtraYears=listYearsAfterOldest,
         resultLabel="増加した利益÷内部留保の合計",
         resultUnit=figures.TIMES,
