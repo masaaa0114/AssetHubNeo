@@ -56,6 +56,17 @@ class PeerYear:
 
 
 @dataclass(frozen=True)
+class BuybackYear:
+    """自己株式の取得が目安を満たした年度と、割った数（BS-13）。"""
+
+    year: int
+    amount: figures.Figure
+    marketCap: figures.Figure
+    # 自己株式数がないので、時価総額を発行済株式数で出した。
+    usesIssuedShares: bool
+
+
+@dataclass(frozen=True)
 class Judgement:
     """1項目の判定。mark があるのは status が HAS_VALUE のときだけ。"""
 
@@ -77,6 +88,8 @@ class Judgement:
     view: tuple[str, ...] = ()
     # 同じ業種の中央値と比べる項目（BS-2）の、年度ごとの中央値と会社。
     peerYears: tuple[PeerYear, ...] = ()
+    # BS-13 を○にした年度。
+    buybackYears: tuple[BuybackYear, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -373,8 +386,8 @@ def issuedMarketCap(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
 
 def checkBuybackYear(
     x_saved: saved.SavedCompany, x_year: int, x_ruleValues: dict
-) -> tuple[bool, figures.Figure | None]:
-    """(目安を満たすか, 分からない年度ならその状態と足りない項目)。"""
+) -> tuple[BuybackYear | None, figures.Figure | None]:
+    """(目安を満たす年度ならその内訳, 分からない年度ならその状態と足りない項目)。"""
     p_amount = x_saved.item(x_year, "share_buybacks")
     p_marketCap = shares.yearEndMarketCap(x_saved, x_year)
     p_hasMarketCap = p_marketCap.status == figures.HAS_VALUE
@@ -382,15 +395,15 @@ def checkBuybackYear(
     # 満たすことは分かるが、満たさないことは分からない。
     p_base = p_marketCap if p_hasMarketCap else issuedMarketCap(x_saved, x_year)
     if isMet(figures.ratio(p_amount, p_base, x_year), "min", x_ruleValues):
-        return True, None
+        return BuybackYear(x_year, p_amount, p_base, not p_hasMarketCap), None
     # 取得がない年度は、時価総額が出せなくても分かる。
     if p_amount.value == 0 or buybackRatio(x_saved, x_year).status == figures.HAS_VALUE:
-        return False, None
+        return None, None
     # 「要確認」は、取得の額だけが「要確認」の年度。
     p_isReview = p_amount.status == figures.NEEDS_REVIEW and p_hasMarketCap
     p_gaps, _ = figures.joinGapsAndNotes((p_amount, p_marketCap))
     p_status = figures.NEEDS_REVIEW if p_isReview else figures.MISSING
-    return False, figures.Figure(None, p_status, gaps=p_gaps)
+    return None, figures.Figure(None, p_status, gaps=p_gaps)
 
 
 def judgeGoodwillSurge(
@@ -1228,8 +1241,9 @@ def judgeBuybacks(
         view=p_entry.view,
     )
     p_hasValue = replace(p_judgement, status=figures.HAS_VALUE)
-    if any(isPassed for isPassed, _ in p_checks.values()):
-        return replace(p_hasValue, mark=PASSED)
+    p_metYears = tuple(met for met, _ in p_checks.values() if met is not None)
+    if p_metYears:
+        return replace(p_hasValue, mark=PASSED, buybackYears=p_metYears)
     p_status = findLackingStatus(p_unknown)
     if p_status is not None:
         p_gaps, _ = figures.joinGapsAndNotes(p_unknown)

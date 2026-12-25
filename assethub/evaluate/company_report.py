@@ -423,10 +423,22 @@ def describePeerMedians(x_run: run.EvaluateRun, x_judgement: judging.Judgement) 
 
 
 def describeReasons(x_judgement: judging.Judgement) -> str | None:
-    """理由、印、足りない項目と年度（004-SPEC-07）。"""
+    """理由、印、足りない項目と年度（004-SPEC-07）、BS-13 を○にした年度。"""
     p_gaps = [describeGap(gap) for gap in x_judgement.gaps]
-    p_texts = figures.joinUnique((x_judgement.reasons, x_judgement.notes, p_gaps))
+    p_buybacks = [describeBuybackYear(each) for each in x_judgement.buybackYears]
+    p_texts = figures.joinUnique(
+        (x_judgement.reasons, x_judgement.notes, p_gaps, p_buybacks)
+    )
     return " ／ ".join(p_texts) or None
+
+
+def describeBuybackYear(x_buyback: judging.BuybackYear) -> str:
+    p_amount = formatCell(x_buyback.amount, figures.YEN)
+    p_marketCap = formatCell(x_buyback.marketCap, figures.YEN)
+    p_text = f"{x_buyback.year}年度：取得{p_amount}、時価総額{p_marketCap}"
+    if x_buyback.usesIssuedShares:
+        return f"{p_text}（発行済株式数で計算）"
+    return p_text
 
 
 def describeGap(x_gap: figures.Gap) -> str:
