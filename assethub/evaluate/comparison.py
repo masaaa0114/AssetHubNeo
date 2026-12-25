@@ -400,8 +400,9 @@ def listImpacts(
             continue
         for gap in gaps:
             if gap.status == figures.MISSING:
-                p_gaps.setdefault((gap.label, gap.year), gap)
-                p_affected.setdefault((gap.label, gap.year), {})[name] = None
+                p_key = (gap.label, gap.year)
+                p_gaps.setdefault(p_key, gap)
+                p_affected.setdefault(p_key, {})[name] = None
     return [
         Impact(gap.label, gap.year, gap.period_end, gap.reason, tuple(p_affected[key]))
         for key, gap in sorted(p_gaps.items())
