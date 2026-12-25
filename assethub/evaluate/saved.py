@@ -130,7 +130,8 @@ def totalDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
         )
     p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_merged]
     p_parts += uncoveredParts(x_saved, x_year, p_merged, BORROWINGS)
-    p_parts += noncurrentBondParts(x_saved, x_year, p_merged)
+    p_parts += uncoveredBondParts(x_saved, x_year, p_merged, x_isNoncurrent=False)
+    p_parts += uncoveredBondParts(x_saved, x_year, p_merged, x_isNoncurrent=True)
     if includesLease(p_merged):
         p_parts += uncoveredLeaseParts(x_saved, x_year, p_merged)
     else:
@@ -155,7 +156,7 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
         )
     p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_longLines]
     p_parts += uncoveredParts(x_saved, x_year, p_merged, LONG_TERM_ITEMS)
-    p_parts += noncurrentBondParts(x_saved, x_year, p_merged)
+    p_parts += uncoveredBondParts(x_saved, x_year, p_merged, x_isNoncurrent=True)
     if not includesLease(p_longLines):
         p_parts.append(longTermLeasePart(x_saved, x_year))
     return addParts(p_parts)
@@ -275,19 +276,29 @@ def uncoveredLeaseParts(x_saved, x_year, x_merged) -> list[figures.Figure]:
     ]
 
 
-def noncurrentBondParts(x_saved, x_year, x_merged) -> list[figures.Figure]:
-    """固定のまとめた行がなく、流動のまとめた行が社債を含む年度の固定の社債の行。
+def uncoveredBondParts(
+    x_saved, x_year, x_merged, x_isNoncurrent
+) -> list[figures.Figure]:
+    """社債を含むまとめた行が片方の区分だけの年度の、もう片方の区分の社債の行。
 
-    保存した社債の値は流動との合計のことがあるので、行の金額を使う。
+    保存した社債の値は流動と固定の和のことがあるので、行の金額を使う。
+    どのまとめた行も社債を含まない年度は、uncoveredParts が保存した値を足す。
     """
-    p_isCovered = any("bonds" in row.merged_items for row in x_merged)
-    if listLongLines(x_merged) or not p_isCovered:
+    p_sideLines = (
+        listLongLines(x_merged) if x_isNoncurrent else listCurrentLines(x_merged)
+    )
+    if not includesBonds(x_merged) or includesBonds(p_sideLines):
         return []
     p_start = NONCURRENT_BOND_START.get(x_saved.years[x_year].rows.standard)
+    p_slots = slice(p_start, None) if x_isNoncurrent else slice(0, p_start)
     return [
         linePart(x_saved, x_year, row, BOND_LINE)
-        for row in listPartLines(x_saved, x_year, "bonds", slice(p_start, None))
+        for row in listPartLines(x_saved, x_year, "bonds", p_slots)
     ]
+
+
+def includesBonds(x_lines: list) -> bool:
+    return any("bonds" in row.merged_items for row in x_lines)
 
 
 def uncoveredParts(x_saved, x_year, x_merged, x_items) -> list[figures.Figure]:
