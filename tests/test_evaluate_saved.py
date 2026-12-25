@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal, getcontext
 
@@ -1496,6 +1497,225 @@ def test_004_AC_25_01_missing_bonds_with_a_current_row_not_a_number_need_review(
     p_total = saved.totalDebt(p_company, 2025)
 
     assert (p_total.value, p_total.status) == (None, "要確認")
+
+
+# ここから、行の区分（section）で流動と固定を決める（004-F-14、review 004-R-06）。
+
+CURRENT_SECTION = "jpigp_cor:TotalCurrentLiabilitiesIFRS"
+# 7202 の流動負債の区分。
+HELD_FOR_SALE_SECTION = (
+    "jpigp_cor:LiabilitiesOtherThanLiabilitiesDirectlyAssociatedWith"
+    "AssetsHeldForSaleIFRS"
+)
+NONCURRENT_SECTION = "jpigp_cor:NonCurrentLabilitiesIFRS"
+# 流動と固定に分けない区分。
+UNDIVIDED_SECTION = "jpigp_cor:LiabilitiesIFRS"
+SIDE_SECTIONS = (CURRENT_SECTION, NONCURRENT_SECTION)
+COMPANY_CONCEPT = "jpcrp030000-asr_E00000-000:CompanyDebt"
+# 会社独自の要素のまとめた行は、名前で当たる。名前で分かる形はこの2つ。
+NAMED_SHAPES = {
+    ("借入", "社債"): ("社債及び借入金", "借入金及び社債"),
+    ("借入", "社債", "リース"): ("社債、借入金及びリース負債",),
+}
+
+
+def makeNamedRow(x_amount, x_rowName, x_section, x_concept=COMPANY_CONCEPT):
+    """会社独自の要素の行。含まれる項目は、取得の機能と同じく名前から決まる。"""
+    p_items = saved.ITEM_MAP.mergedItems(x_concept, x_rowName)
+    return makeRow(x_concept, x_amount, x_rowName, p_items, section=x_section)
+
+
+def listSideChoices(x_shapes):
+    """その区分の形。None は別の行だけ。ほかは (まとめた行の要素, 科目)。"""
+    p_standard = [("標準", shape) for shape in x_shapes if shape is not None]
+    p_named = [("独自", shape) for shape in NAMED_SHAPES]
+    return [None, *p_standard, *p_named]
+
+
+NAMED_SIDE_CHOICES = [
+    (current, noncurrent)
+    for current in listSideChoices(CURRENT_SHAPES)
+    for noncurrent in listSideChoices(NONCURRENT_SHAPES)
+    if "独自" in {choice[0] for choice in (current, noncurrent) if choice}
+]
+
+
+def nameChoice(x_choice):
+    return "別の行" if x_choice is None else x_choice[0] + "+".join(x_choice[1])
+
+
+def buildSectionSheet(x_current, x_noncurrent):
+    """区分の付いた貸借対照表。まとめた行は標準の要素か会社独自の要素。"""
+    p_rows = []
+    for side, choice in enumerate((x_current, x_noncurrent)):
+        p_section = SIDE_SECTIONS[side]
+        p_kind, p_shape = choice or (None, None)
+        if p_kind == "標準":
+            p_merged = buildMergedSheetRow(f"Merged{side}", p_shape, (side,))
+            p_rows.append(replace(p_merged, section=p_section))
+        if p_kind == "独自":
+            p_amount = buildMergedSheetRow("Merged", p_shape, (side,)).value
+            p_rows.append(
+                makeNamedRow(
+                    p_amount,
+                    NAMED_SHAPES[p_shape][0],
+                    p_section,
+                    f"{COMPANY_CONCEPT}{side}",
+                )
+            )
+        p_rows += [
+            replace(row, section=p_section) for row in buildSeparateRows(p_shape, side)
+        ]
+    return p_rows
+
+
+@pytest.mark.parametrize(
+    ("x_current", "x_noncurrent"), NAMED_SIDE_CHOICES, ids=nameChoice
+)
+def test_004_AC_25_01_named_merged_line_matches_the_balance_sheet_rows(
+    dataDir, x_current, x_noncurrent
+):
+    p_company = loadSheet(dataDir, buildSectionSheet(x_current, x_noncurrent))
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, SHEET_TOTAL)
+    assert sum(source.amount for source in p_total.sources) == SHEET_TOTAL
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, SHEET_LONG_TERM)
+    assert sum(source.amount for source in p_long.sources) == SHEET_LONG_TERM
+
+
+@pytest.mark.parametrize(
+    "x_rows",
+    [
+        # 再現 A。固定だけが会社独自のまとめた行。流動の社債を足す。
+        [
+            makeRow(
+                "jpigp_cor:BorrowingsCLIFRS",
+                100,
+                "借入金",
+                CURRENT_MERGED[1:],
+                section=CURRENT_SECTION,
+            ),
+            makeRow(
+                "jpigp_cor:BondsPayableCLIFRS", 50, "社債", section=CURRENT_SECTION
+            ),
+            makeNamedRow(300, "社債及び借入金", NONCURRENT_SECTION),
+        ],
+        # 再現 B。流動だけが会社独自のまとめた行。固定の借入金と社債を足す。
+        [
+            makeNamedRow(150, "社債及び借入金", HELD_FOR_SALE_SECTION),
+            makeRow(
+                "jpigp_cor:BorrowingsNCLIFRS",
+                200,
+                "借入金",
+                section=NONCURRENT_SECTION,
+            ),
+            makeRow(
+                "jpigp_cor:BondsPayableNCLIFRS",
+                100,
+                "社債",
+                section=NONCURRENT_SECTION,
+            ),
+        ],
+    ],
+    ids=["固定だけ独自", "流動だけ独自"],
+)
+def test_004_AC_25_01_named_line_on_one_side_does_not_hide_the_other_side(
+    dataDir, x_rows
+):
+    p_rows = x_rows + [
+        replace(row, section=section)
+        for row, section in zip(makeLeaseRows(10, 20), SIDE_SECTIONS)
+    ]
+    p_company = loadSheet(dataDir, p_rows)
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, 480)
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, 320)
+
+
+def test_004_AC_25_01_japanese_named_line_uses_its_section(dataDir):
+    p_current = "jppfs_cor:CurrentLiabilities"
+    p_noncurrent = "jppfs_cor:NoncurrentLiabilities"
+    p_rows = [
+        makeRow(
+            "jppfs_cor:ShortTermLoansPayable", 100, "短期借入金", section=p_current
+        ),
+        makeRow("jppfs_cor:CurrentPortionOfBonds", 50, "社債", section=p_current),
+        makeNamedRow(300, "社債及び借入金", p_noncurrent),
+    ]
+    p_values = {"short_term_borrowings": 100, "bonds": 50, "lease_obligations": 0}
+    p_company = loadYear(dataDir, p_values, p_rows)
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(450)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(300)
+
+
+@pytest.mark.parametrize(
+    "x_sections",
+    [
+        (NONCURRENT_SECTION, UNDIVIDED_SECTION),
+        (UNDIVIDED_SECTION, NONCURRENT_SECTION),
+    ],
+)
+def test_004_AC_25_01_section_of_a_line_in_two_places_is_the_divided_one(
+    dataDir, x_sections
+):
+    p_rows = [makeNamedRow(300, "社債及び借入金", section) for section in x_sections]
+    p_rows.append(
+        makeRow(
+            "jpigp_cor:BondsPayableCLIFRS", 50, "流動の社債", section=CURRENT_SECTION
+        )
+    )
+    p_company = loadYear(dataDir, {"lease_obligations": 0}, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(350)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(300)
+
+
+def test_004_AC_25_01_named_line_without_current_and_noncurrent_has_no_long_term(
+    dataDir,
+):
+    p_rows = [makeNamedRow(500, "社債及び借入金", UNDIVIDED_SECTION)]
+    p_company = loadYear(dataDir, {"lease_obligations": 0}, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(500)
+    assert saved.longTermDebt(p_company, 2025).status == "データ不足"
+
+
+@pytest.mark.parametrize(
+    ("x_concept", "x_section", "x_long"),
+    [
+        # 流動と固定を分けない要素でも、区分で分かる。
+        ("jpigp_cor:BondsPayableLiabilitiesIFRS", CURRENT_SECTION, 300),
+        ("jpigp_cor:BondsPayableLiabilitiesIFRS", NONCURRENT_SECTION, 40),
+        # 対応表では固定の要素でも、流動負債の区分にあれば流動。
+        ("jpigp_cor:BondsPayableNCLIFRS", CURRENT_SECTION, 300),
+        ("jpigp_cor:BondsPayableCLIFRS", NONCURRENT_SECTION, 40),
+    ],
+)
+def test_004_AC_25_01_side_of_a_bond_row_is_its_section(
+    dataDir, x_concept, x_section, x_long
+):
+    # まとめた行は、社債の行と反対の区分だけにある。長期の分は固定の行だけ。
+    p_other = NONCURRENT_SECTION if x_section == CURRENT_SECTION else CURRENT_SECTION
+    p_rows = [
+        makeNamedRow(300, "社債及び借入金", p_other),
+        makeRow(x_concept, 40, "別の行の社債", section=x_section),
+    ]
+    p_values = {
+        "short_term_borrowings": 0,
+        "long_term_borrowings": 0,
+        "lease_obligations": 0,
+    }
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(340)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(x_long)
 
 
 # ここから棚卸資産と支払利息（004-T-06）。
