@@ -583,6 +583,11 @@ def loadYear(x_dataDir, x_values, x_rows=(), x_standard="日本基準"):
     return loadSaved(x_dataDir)
 
 
+def makeBondRow(x_amount=16):
+    """固定負債の社債の行。保存した社債の値は、貸借対照表の行から作られる。"""
+    return makeRow("jppfs_cor:BondsPayable", x_amount, "固定の社債")
+
+
 def listSources(x_figure):
     return [
         (source.item, source.row_name, source.amount, source.doc_id)
@@ -619,7 +624,7 @@ def test_004_SPEC_11_without_merged_lines_the_six_items_are_added(dataDir):
         name: makeItem(value, f"{name}の行") for name, value in DEBT_VALUES.items()
     }
     p_lease = makeRow("jppfs_cor:LeaseObligationsNCL", 20, "固定のリース債務")
-    p_company = loadYear(dataDir, p_values, [p_lease])
+    p_company = loadYear(dataDir, p_values, [p_lease, makeBondRow()])
 
     p_total = saved.totalDebt(p_company, 2025)
     p_long = saved.longTermDebt(p_company, 2025)
@@ -632,7 +637,7 @@ def test_004_SPEC_11_without_merged_lines_the_six_items_are_added(dataDir):
     assert p_long.value == Decimal(8 + 16 + 20)
     assert listSources(p_long) == [
         (ITEMS["long_term_borrowings"].label, "long_term_borrowingsの行", 8, DOC_ID),
-        (ITEMS["bonds"].label, "bondsの行", 16, DOC_ID),
+        ("社債の行", "固定の社債", 16, DOC_ID),
         ("1年超のリース", "固定のリース債務", 20, DOC_ID),
     ]
 
@@ -889,6 +894,7 @@ def test_004_AC_34_03_long_term_lease_is_taken_from_the_schedule_rows(dataDir):
         builders.buildScheduleLine(
             3, "リース負債（1年以内に返済予定のものを除く）", 30, DOC_ID
         ),
+        makeBondRow(),
     ]
     p_company = loadYear(dataDir, p_values, p_rows)
 
@@ -907,6 +913,7 @@ def test_004_SPEC_26_balance_sheet_row_comes_before_the_schedule(dataDir):
         builders.buildScheduleLine(
             1, "リース債務(1年以内に返済予定のものを除く。)", 60, DOC_ID
         ),
+        makeBondRow(),
     ]
     p_company = loadYear(dataDir, DEBT_VALUES, p_rows)
 
@@ -914,14 +921,16 @@ def test_004_SPEC_26_balance_sheet_row_comes_before_the_schedule(dataDir):
 
 
 def test_004_SPEC_26_zero_lease_makes_the_long_term_lease_zero(dataDir):
-    p_company = loadYear(dataDir, DEBT_VALUES | {"lease_obligations": 0})
+    p_values = DEBT_VALUES | {"lease_obligations": 0}
+    p_company = loadYear(dataDir, p_values, [makeBondRow()])
 
     assert saved.longTermDebt(p_company, 2025).value == Decimal(24)
 
 
 @pytest.mark.parametrize("x_lease", [32, item_result.notWritten(), makeReview()])
 def test_004_SPEC_26_unconfirmed_long_term_lease_is_missing(dataDir, x_lease):
-    p_company = loadYear(dataDir, DEBT_VALUES | {"lease_obligations": x_lease})
+    p_values = DEBT_VALUES | {"lease_obligations": x_lease}
+    p_company = loadYear(dataDir, p_values, [makeBondRow()])
 
     p_long = saved.longTermDebt(p_company, 2025)
 
@@ -1104,16 +1113,8 @@ def test_004_AC_25_01_total_matches_the_balance_sheet_rows(
     assert sum(source.amount for source in p_total.sources) == SHEET_TOTAL
 
 
-@pytest.mark.parametrize(
-    ("x_current", "x_noncurrent"),
-    [
-        (current, noncurrent)
-        for current, noncurrent in SIDE_SHAPES
-        if "社債" in (current or ()) + (noncurrent or ())
-    ],
-    ids=nameShape,
-)
-def test_004_AC_25_01_long_term_keeps_only_the_noncurrent_rows(
+@pytest.mark.parametrize(("x_current", "x_noncurrent"), SIDE_SHAPES, ids=nameShape)
+def test_004_AC_34_01_long_term_keeps_only_the_noncurrent_rows(
     dataDir, x_current, x_noncurrent
 ):
     p_company = loadSheet(dataDir, buildSheet(x_current, x_noncurrent))
@@ -1188,6 +1189,94 @@ def test_004_AC_25_01_current_bond_row_that_is_not_a_number_needs_review(dataDir
     p_total = saved.totalDebt(p_company, 2025)
 
     assert (p_total.value, p_total.status) == (None, "要確認")
+
+
+# ここから長期の有利子負債の社債（004-F-11、amendments の 004-REQ-34）。
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_current", "x_noncurrent"),
+    [
+        ("IFRS", "jpigp_cor:BondsPayableCLIFRS", "jpigp_cor:BondsPayableNCLIFRS"),
+        ("日本基準", "jppfs_cor:CurrentPortionOfBonds", "jppfs_cor:BondsPayable"),
+        (
+            "日本基準",
+            "jppfs_cor:CurrentPortionOfConvertibleBonds",
+            "jppfs_cor:ConvertibleBonds",
+        ),
+    ],
+)
+def test_004_AC_34_01_long_term_leaves_out_the_current_bonds(
+    dataDir, x_standard, x_current, x_noncurrent
+):
+    # まとめた行がない年度。保存した社債の値は、流動と固定の和。
+    p_values = {
+        "short_term_borrowings": 0,
+        "commercial_papers": 0,
+        "current_portion_of_long_term_borrowings": 0,
+        "long_term_borrowings": 200,
+        "bonds": 140,
+        "lease_obligations": 0,
+    }
+    p_rows = [
+        makeRow(x_current, 40, "流動の社債"),
+        makeRow(x_noncurrent, 100, "固定の社債"),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, x_standard)
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert p_long.value == Decimal(300)
+    assert listSources(p_long)[1:] == [("社債の行", "固定の社債", 100, DOC_ID)]
+    assert saved.totalDebt(p_company, 2025).value == Decimal(340)
+
+
+def test_004_AC_34_01_only_current_bonds_add_nothing_to_long_term(dataDir):
+    p_values = {"long_term_borrowings": 200, "bonds": 40, "lease_obligations": 0}
+    p_rows = [makeRow("jppfs_cor:CurrentPortionOfBonds", 40, "流動の社債")]
+    p_company = loadYear(dataDir, p_values, p_rows)
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, Decimal(200))
+
+
+@pytest.mark.parametrize(
+    "x_rows",
+    [
+        # 流動と固定を分けない行。
+        [("jpigp_cor:BondsPayableLiabilitiesIFRS", 140)],
+        # 区分なしの行と流動の行。
+        [
+            ("jpigp_cor:BondsPayableLiabilitiesIFRS", 140),
+            ("jpigp_cor:BondsPayableCLIFRS", 140),
+        ],
+        # 流動の行だけでは、保存した値に足りない。
+        [("jpigp_cor:BondsPayableCLIFRS", 40)],
+        [],
+    ],
+)
+def test_004_AC_34_01_bonds_that_cannot_be_split_make_long_term_missing(
+    dataDir, x_rows
+):
+    p_values = {"long_term_borrowings": 200, "bonds": 140, "lease_obligations": 0}
+    p_rows = [makeRow(concept, amount, concept) for concept, amount in x_rows]
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.value, p_long.status) == (None, "データ不足")
+    assert [(gap.label, gap.year) for gap in p_long.gaps] == [("固定負債の社債", 2025)]
+
+
+def test_004_AC_34_01_noncurrent_bond_row_not_a_number_needs_review(dataDir):
+    p_values = {"long_term_borrowings": 200, "bonds": 40, "lease_obligations": 0}
+    p_rows = [makeRow("jppfs_cor:BondsPayable", None, "固定の社債", written="※1")]
+    p_company = loadYear(dataDir, p_values, p_rows)
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.value, p_long.status) == (None, "要確認")
 
 
 # ここから棚卸資産と支払利息（004-T-06）。

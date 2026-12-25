@@ -95,6 +95,15 @@ def buildYears(x_changesByYear=None, x_years=YEARS, x_values=VALUES):
     return p_years
 
 
+def addBondRow(x_values, x_rows, x_docId):
+    """社債の値は行から作られるので、社債の行がなければ固定負債の行を足す。"""
+    p_amount = x_values.get("bonds")
+    if not p_amount or any("Bonds" in row.concept for row in x_rows):
+        return x_rows
+    p_row = builders.buildLine("jppfs_cor:BondsPayable", p_amount, x_docId)
+    return [*x_rows, p_row]
+
+
 def judge(
     x_dataDir,
     x_valuesByYear,
@@ -111,7 +120,11 @@ def judge(
         builders.saveCompany(p_conn, CODE, x_sector=x_sector)
         for year, values in x_valuesByYear.items():
             p_periodEnd = date(year + 1, 3, 31)
-            p_rows = p_rowsByYear.get(year, ())
+            p_rows = addBondRow(
+                values,
+                p_rowsByYear.get(year, ()),
+                builders.buildDocId(CODE, p_periodEnd),
+            )
             builders.saveYear(p_conn, CODE, p_periodEnd, values, p_rows)
         builders.savePrices(p_conn, CODE, p_prices)
     p_rules = builders.buildRules(x_dataDir, x_changes, x_documentVersion)
@@ -600,6 +613,31 @@ def test_004_AC_34_01_and_004_AC_34_02_four_years_include_the_lease(
     p_results = judge(tmp_path, buildDebtYears(x_lease), x_rowsByYear=p_rows)
 
     assert p_results["BS-9"].mark == x_mark
+
+
+def test_004_AC_34_01_current_bonds_are_not_counted(tmp_path):
+    # 保存した社債は流動50億円と固定100億円の和。固定だけならちょうど4年。
+    p_years = buildYears(
+        x_values={
+            **VALUES,
+            "long_term_borrowings": 200 * OKU,
+            "bonds": 150 * OKU,
+            "lease_obligations": 100 * OKU,
+            "net_income": 100 * OKU,
+        }
+    )
+    p_rows = buildLeaseRows(
+        lambda x_docId: [
+            builders.buildLine("jppfs_cor:CurrentPortionOfBonds", 50 * OKU, x_docId),
+            builders.buildLine("jppfs_cor:BondsPayable", 100 * OKU, x_docId),
+            builders.buildLine("jppfs_cor:LeaseObligationsNCL", 100 * OKU, x_docId),
+        ]
+    )
+
+    p_result = judge(tmp_path, p_years, x_rowsByYear=p_rows)["BS-9"]
+
+    assert listValues(p_result.series[0]) == [Decimal(4)] * 5
+    assert p_result.mark == "○"
 
 
 def test_004_AC_34_03_long_term_lease_comes_from_the_schedule(tmp_path):
