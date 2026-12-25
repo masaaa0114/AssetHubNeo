@@ -81,9 +81,7 @@ def firstAppliedDay(x_saved: saved.SavedCompany, x_periodEnd: date) -> date:
     保存した株価に2日分なければ、保存した取引日の全部が対象。
     """
     p_days = [
-        price.trade_date
-        for price in x_saved.prices
-        if price.trade_date <= x_periodEnd
+        price.trade_date for price in x_saved.prices if price.trade_date <= x_periodEnd
     ]
     return p_days[-2] if len(p_days) >= 2 else date.min
 
