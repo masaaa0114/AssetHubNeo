@@ -137,13 +137,13 @@ class Rules:
 
 def readRules(x_contextDir):
     p_versions = {
-        p_file: readDocumentVersion(x_contextDir / p_file)
-        for p_file in (BUFFETT_FILE, COMPARISON_FILE)
+        file: readDocumentVersion(x_contextDir / file)
+        for file in (BUFFETT_FILE, COMPARISON_FILE)
     }
     p_problems = [
-        RuleProblem(p_file, ALL_RULES, VERSION_UNREADABLE)
-        for p_file, p_version in p_versions.items()
-        if p_version is None
+        RuleProblem(file, ALL_RULES, VERSION_UNREADABLE)
+        for file, version in p_versions.items()
+        if version is None
     ]
     p_text = readText(x_contextDir / PARAMS_FILE)
     p_unsupported = []
@@ -151,18 +151,15 @@ def readRules(x_contextDir):
         p_top, p_repeated = readMap(composeText(p_text))
     except Unreadable as p_error:
         p_version = None
-        p_problem = RuleProblem(PARAMS_FILE, ALL_RULES, str(p_error))
-        p_entries = dict.fromkeys(listRuleIds(), p_problem)
-        p_problems.append(p_problem)
+        p_entries = stopAll(listRuleIds(), p_error, ALL_RULES)
+        p_problems += p_entries.values()
     else:
         p_entries = readEntries(p_top, p_repeated, p_unsupported)
         p_version = readParamsVersion(p_top, p_repeated)
         if p_version is None:
             p_problems.append(RuleProblem(PARAMS_FILE, "version", VERSION_UNREADABLE))
         p_problems += [
-            p_entry
-            for p_entry in p_entries.values()
-            if isinstance(p_entry, RuleProblem)
+            entry for entry in p_entries.values() if isinstance(entry, RuleProblem)
         ]
     p_versions[PARAMS_FILE] = p_version
     p_bondYield = p_entries["bond_yield"]
@@ -170,8 +167,12 @@ def readRules(x_contextDir):
         versions=p_versions,
         text=p_text,
         entries=p_entries,
-        # bond_yield と B-501 は同じ番号で出るので、1つにする。
-        problems=tuple({(p.file, p.rule_id): p for p in p_problems}.values()),
+        # 同じ番号は1回だけ出す（bond_yield と B-501 は同じ番号になる）。
+        problems=tuple(
+            {
+                (problem.file, problem.rule_id): problem for problem in p_problems
+            }.values()
+        ),
         unsupported=tuple(p_unsupported),
         isBondYieldMissing=(
             isinstance(p_bondYield, RuleValues) and not p_bondYield.values
@@ -182,7 +183,7 @@ def readRules(x_contextDir):
 def listRuleIds():
     """Rules.get で聞ける番号の全部。"""
     return [
-        *(f"common.{p_key}" for p_key in COMMON_FIELDS),
+        *(f"common.{key}" for key in COMMON_FIELDS),
         *RULE_FIELDS,
         "B-306",
         *SECTION_FIELDS,
@@ -231,7 +232,7 @@ def readParamsVersion(x_top, x_repeated):
 
 def readEntries(x_top, x_repeated, x_unsupported):
     """番号ごとの RuleValues、RuleProblem、UNDECIDED。"""
-    x_unsupported += [p_key for p_key in x_top if p_key not in TOP_KEYS]
+    x_unsupported += [key for key in x_top if key not in TOP_KEYS]
     p_entries = readCommon(x_top, x_repeated, x_unsupported)
     p_entries |= readRuleSection(x_top, x_repeated, x_unsupported)
     p_entries["B-306"] = readEntry(
@@ -265,16 +266,21 @@ def readEntry(x_shownId, x_read):
         return RuleProblem(PARAMS_FILE, x_shownId, str(p_error))
 
 
+def stopAll(x_ids, x_error, x_shownId=None):
+    """x_ids の全部を読めない番号にする。x_shownId がなければ番号ごとに出す。"""
+    return {
+        rule_id: RuleProblem(PARAMS_FILE, x_shownId or rule_id, str(x_error))
+        for rule_id in x_ids
+    }
+
+
 def readCommon(x_top, x_repeated, x_unsupported):
-    p_ids = {p_key: f"common.{p_key}" for p_key in COMMON_FIELDS}
+    p_ids = {key: f"common.{key}" for key in COMMON_FIELDS}
     try:
         p_nodes, p_repeated = readMap(takeChild(x_top, x_repeated, "common"))
     except Unreadable as p_error:
-        return {
-            p_id: RuleProblem(PARAMS_FILE, p_id, str(p_error))
-            for p_id in p_ids.values()
-        }
-    x_unsupported += [f"common.{p_key}" for p_key in p_nodes if p_key not in p_ids]
+        return stopAll(p_ids.values(), p_error)
+    x_unsupported += [f"common.{key}" for key in p_nodes if key not in p_ids]
     p_entries = {}
     for key, rule_id in p_ids.items():
         p_entries[rule_id] = readEntry(
@@ -318,10 +324,8 @@ def readRuleSection(x_top, x_repeated, x_unsupported):
     try:
         p_nodes, p_repeated = readMap(takeChild(x_top, x_repeated, "rules"))
     except Unreadable as p_error:
-        return {
-            p_id: RuleProblem(PARAMS_FILE, p_id, str(p_error)) for p_id in RULE_FIELDS
-        }
-    x_unsupported += [p_id for p_id in p_nodes if p_id not in RULE_FIELDS]
+        return stopAll(RULE_FIELDS, p_error)
+    x_unsupported += [rule_id for rule_id in p_nodes if rule_id not in RULE_FIELDS]
     return {
         rule_id: readEntry(
             rule_id,
@@ -338,12 +342,12 @@ def readRule(x_node, x_ruleId, x_unsupported):
     p_kinds = RULE_FIELDS[x_ruleId]
     p_nodes = readFields(x_node, ("view", *p_kinds), x_ruleId, x_unsupported)
     p_view = readTexts(p_nodes["view"])
-    if any(p_item not in VIEWS for p_item in p_view):
+    if any(view not in VIEWS for view in p_view):
         raise Unreadable("値の形が合わない")
     p_values = {
-        p_key: readNumber(p_nodes[p_key], p_kind)
-        for p_key, p_kind in p_kinds.items()
-        if not isUndecided(p_nodes[p_key])
+        key: readNumber(p_nodes[key], kind)
+        for key, kind in p_kinds.items()
+        if not isUndecided(p_nodes[key])
     }
     if len(p_values) < len(p_kinds):
         return UNDECIDED
@@ -376,7 +380,7 @@ def readBondYield(x_node, x_unsupported):
     """空欄の value と date は、値なし・日付なしにする。"""
     p_nodes, p_repeated = readMap(x_node)
     x_unsupported += [
-        f"bond_yield.{p_key}" for p_key in p_nodes if p_key not in ("value", "date")
+        f"bond_yield.{key}" for key in p_nodes if key not in ("value", "date")
     ]
     p_value = takeChild(p_nodes, p_repeated, "value")
     p_values = {} if isNull(p_value) else {"value": readNumber(p_value, RATIO)}
@@ -391,8 +395,8 @@ def readBondYield(x_node, x_unsupported):
 def readFields(x_node, x_keys, x_label, x_unsupported):
     """x_keys の全部の節。知らない項目は「未対応」に足して、読み続ける。"""
     p_nodes, p_repeated = readMap(x_node)
-    x_unsupported += [f"{x_label}.{p_key}" for p_key in p_nodes if p_key not in x_keys]
-    return {p_key: takeChild(p_nodes, p_repeated, p_key) for p_key in x_keys}
+    x_unsupported += [f"{x_label}.{key}" for key in p_nodes if key not in x_keys]
+    return {key: takeChild(p_nodes, p_repeated, key) for key in x_keys}
 
 
 def readMap(x_node):
@@ -421,11 +425,10 @@ def takeChild(x_nodes, x_repeated, x_key):
 def readTexts(x_node):
     """文字の並び。"""
     if not isinstance(x_node, yaml.SequenceNode) or not all(
-        isFilledScalar(p_item) and p_item.value != UNDECIDED_TEXT
-        for p_item in x_node.value
+        isFilledScalar(item) and item.value != UNDECIDED_TEXT for item in x_node.value
     ):
         raise Unreadable("値の形が合わない")
-    return tuple(p_item.value for p_item in x_node.value)
+    return tuple(item.value for item in x_node.value)
 
 
 def readNumber(x_node, x_kind):
