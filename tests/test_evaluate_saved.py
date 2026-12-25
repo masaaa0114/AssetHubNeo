@@ -1391,3 +1391,214 @@ def test_004_SPEC_12_missing_factor_up_to_the_submission_day_does_not_block_eps(
     p_figure = shares.adjustedEps(p_company, 2025)
 
     assert (p_figure.value, p_figure.status) == (Decimal(600), "値あり")
+
+
+# ここから年度末の株価と時価総額（004-T-08）。
+
+
+def loadYearEnd(x_dataDir, x_prices, x_issued=1000, x_treasury=0):
+    """x_prices は {取引日: (終値, 調整係数)}。"""
+    p_values = {"shares_issued": x_issued}
+    if x_treasury is not None:
+        p_values["treasury_share_count"] = x_treasury
+    p_rows = [
+        builders.buildPrice(day, close, factor)
+        for day, (close, factor) in sorted(x_prices.items())
+    ]
+    saveListedCompany(x_dataDir, {PERIOD_END: p_values}, p_rows)
+    return loadSaved(x_dataDir)
+
+
+def makeYearEndPrices(x_changes=None):
+    """期末の前後の取引日。終値は1000、調整係数は1で、x_changes の日は差し替える。"""
+    p_days = (
+        date(2026, 3, 27),
+        date(2026, 3, 30),
+        date(2026, 3, 31),
+        date(2026, 6, 1),
+        LATEST_DAY,
+    )
+    return dict.fromkeys(p_days, ("1000", "1")) | (x_changes or {})
+
+
+def listYearEndFigures(x_company):
+    """2025年度の (株価, 時価総額, 直した後の株価)。"""
+    return (
+        shares.yearEndPrice(x_company, 2025),
+        shares.yearEndMarketCap(x_company, 2025),
+        shares.adjustedYearEndPrice(x_company, 2025),
+    )
+
+
+def test_004_AC_11_01_year_end_market_cap_uses_the_shares_after_the_split(dataDir):
+    p_prices = makeYearEndPrices({date(2026, 3, 30): ("1000", SPLIT_SIX)})
+    p_company = loadYearEnd(dataDir, p_prices, x_issued=295_863_421)
+
+    p_yearEnds = shares.listYearEnds(p_company, [2025])
+    p_marketCap = shares.yearEndMarketCap(p_company, 2025)
+
+    assert p_yearEnds == [
+        shares.YearEnd(
+            year=2025,
+            price=makeValue(1000),
+            trade_date=date(2026, 3, 31),
+            source=p_company.latestPrice.source,
+            fetched_at=builders.NOW,
+            shares=makeValue(1_775_180_526),
+            marketCap=makeValue(1_775_180_526_000),
+        )
+    ]
+    assert p_marketCap == makeValue(1_775_180_526_000)
+
+
+def test_004_SPEC_22_year_end_market_cap_excludes_the_treasury_shares(dataDir):
+    p_company = loadYearEnd(
+        dataDir,
+        makeYearEndPrices(),
+        x_issued=110_000_000,
+        x_treasury=10_000_000,
+    )
+
+    p_figure = shares.yearEndMarketCap(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (Decimal(100_000_000_000), "値あり")
+
+
+def test_004_SPEC_22_year_without_treasury_count_has_no_market_cap(dataDir):
+    p_company = loadYearEnd(dataDir, makeYearEndPrices(), x_treasury=None)
+
+    p_price, p_marketCap, _ = listYearEndFigures(p_company)
+
+    assert p_price.value == Decimal(1000)
+    assert (p_marketCap.value, p_marketCap.status) == (None, "データ不足")
+    assert [gap.label for gap in p_marketCap.gaps] == [
+        ITEMS["treasury_share_count"].label
+    ]
+
+
+def test_004_SPEC_22_year_end_price_is_the_last_trading_day_of_the_month(dataDir):
+    # 決算期末日の取引がない。期末日より後の日は使わない。
+    p_prices = {
+        date(2026, 3, 27): ("900", "1"),
+        date(2026, 3, 30): ("950", "1"),
+        date(2026, 4, 1): ("990", "1"),
+    }
+    p_company = loadYearEnd(dataDir, p_prices)
+
+    p_yearEnd = shares.listYearEnds(p_company, [2025])[0]
+
+    assert p_yearEnd.trade_date == date(2026, 3, 30)
+    assert p_yearEnd.price.value == Decimal(950)
+
+
+def test_004_SPEC_22_no_trading_day_in_the_month_gives_no_price(dataDir):
+    p_prices = {date(2026, 2, 27): ("900", "1"), date(2026, 4, 1): ("990", "1")}
+    p_company = loadYearEnd(dataDir, p_prices)
+
+    p_yearEnd = shares.listYearEnds(p_company, [2025])[0]
+
+    assert (p_yearEnd.trade_date, p_yearEnd.source, p_yearEnd.fetched_at) == (
+        None,
+        None,
+        None,
+    )
+    for figure in listYearEndFigures(p_company):
+        assert (figure.value, figure.status) == (None, "データ不足")
+        assert figure.reason == "決算期末の月に取引日がない"
+        assert [(gap.label, gap.year) for gap in figure.gaps] == [
+            ("年度末の株価", 2025)
+        ]
+
+
+def test_004_SPEC_22_last_trading_day_without_close_gives_no_price(dataDir):
+    # 前の取引日の終値は使わない。
+    p_prices = makeYearEndPrices({date(2026, 3, 31): (None, "1")})
+    p_company = loadYearEnd(dataDir, p_prices)
+    p_row = next(
+        price for price in p_company.prices if price.trade_date == date(2026, 3, 31)
+    )
+
+    p_yearEnd = shares.listYearEnds(p_company, [2025])[0]
+
+    assert p_yearEnd.trade_date == date(2026, 3, 31)
+    for figure in listYearEndFigures(p_company):
+        assert (figure.value, figure.status) == (None, p_row.close_status)
+        assert figure.reason == p_row.close_reason
+
+
+def test_004_SPEC_22_year_end_of_a_year_that_is_not_saved_is_missing(dataDir):
+    p_company = loadYearEnd(dataDir, makeYearEndPrices())
+
+    p_yearEnd = shares.listYearEnds(p_company, [2024])[0]
+    p_adjusted = shares.adjustedYearEndPrice(p_company, 2024)
+
+    assert (p_yearEnd.year, p_yearEnd.trade_date) == (2024, None)
+    for figure in (
+        p_yearEnd.price,
+        p_yearEnd.shares,
+        p_yearEnd.marketCap,
+        p_adjusted,
+    ):
+        assert (figure.value, figure.status) == (None, "データ不足")
+        assert figure.reason == "この年度の保存がない"
+
+
+def test_004_SPEC_12_year_end_price_is_divided_by_the_later_splits(dataDir):
+    # 年度末の日までの分割は終値に反映されている。後の分割だけで割る。
+    p_prices = makeYearEndPrices(
+        {
+            date(2026, 3, 31): ("1000", "0.5"),
+            date(2026, 6, 1): ("500", "0.5"),
+        }
+    )
+    p_company = loadYearEnd(dataDir, p_prices)
+
+    p_price, p_marketCap, p_adjusted = listYearEndFigures(p_company)
+
+    assert p_price.value == Decimal(1000)
+    assert p_marketCap.value == Decimal(2_000_000)
+    assert (p_adjusted.value, p_adjusted.status) == (Decimal(500), "値あり")
+
+
+def test_004_SPEC_12_split_after_the_latest_close_does_not_divide_the_price(dataDir):
+    p_prices = makeYearEndPrices({date(2026, 12, 25): (None, "0.5")})
+    p_company = loadYearEnd(dataDir, p_prices)
+
+    p_figure = shares.adjustedYearEndPrice(p_company, 2025)
+
+    assert p_figure.value == Decimal(1000)
+
+
+@pytest.mark.parametrize("x_missingDay", [date(2026, 3, 30), date(2026, 3, 31)])
+def test_004_SPEC_12_missing_factor_up_to_the_year_end_blocks_market_cap(
+    dataDir, x_missingDay
+):
+    p_company = loadYearEnd(dataDir, makeYearEndPrices({x_missingDay: ("1000", None)}))
+
+    p_figure = shares.yearEndMarketCap(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert p_figure.reason == NO_FACTOR_REASON
+
+
+@pytest.mark.parametrize("x_missingDay", [date(2026, 6, 1), LATEST_DAY])
+def test_004_SPEC_12_missing_factor_after_the_year_end_blocks_the_adjusted_price(
+    dataDir, x_missingDay
+):
+    p_company = loadYearEnd(dataDir, makeYearEndPrices({x_missingDay: ("1000", None)}))
+
+    p_price, p_marketCap, p_adjusted = listYearEndFigures(p_company)
+
+    assert (p_adjusted.value, p_adjusted.status) == (None, "データ不足")
+    assert p_adjusted.reason == NO_FACTOR_REASON
+    assert p_price.value == Decimal(1000)
+    assert p_marketCap.value == Decimal(1_000_000)
+
+
+def test_004_SPEC_12_missing_factor_before_the_period_does_not_block_year_end(dataDir):
+    p_prices = makeYearEndPrices({date(2026, 3, 27): ("1000", None)})
+    p_company = loadYearEnd(dataDir, p_prices)
+
+    p_figures = listYearEndFigures(p_company)
+
+    assert [figure.value for figure in p_figures] == [1000, 1_000_000, 1000]
