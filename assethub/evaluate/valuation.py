@@ -187,7 +187,7 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
         zoneReason=p_zoneReason,
         zoneRule=p_zoneRule,
         marketCap=p_marketCap,
-        safetyMargin=calculateSafetyMargin(p_standard, p_close),
+        safetyMargin=calculateSafetyMargin(p_standard, p_fair, p_close),
         multiples=p_multiples,
         oeYieldSpread=calculateYieldSpread(
             p_multiples.oeYield.current, p_rates.bondYield
@@ -206,8 +206,13 @@ def findStopped(*x_figures) -> figures.Figure | None:
     )
 
 
-def calculateSafetyMargin(x_standard, x_close) -> figures.Figure:
-    """今の株価が標準の価値より何割安いか。高ければマイナス。"""
+def calculateSafetyMargin(x_standard, x_fair, x_close) -> figures.Figure:
+    """今の株価が標準の価値より何割安いか。高ければマイナス。
+
+    基準オーナー収益が0以下で価格を出さないときは、安全域も出さない。
+    """
+    if x_fair.reason == NO_EARNINGS:
+        return x_fair
     return findStopped(x_standard) or figures.ratio(
         figures.combine(lambda x_value: x_value - x_close, x_standard), x_standard
     )
