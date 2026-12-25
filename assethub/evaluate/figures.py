@@ -78,6 +78,11 @@ class Series:
     problem: str | None = None
 
 
+def unreadableText(x_problem: rules.RuleProblem) -> str:
+    """読めないルールを使う欄に出す文（004-SPEC-04）。"""
+    return f"{UNREADABLE_RULE}（context/{x_problem.file}、{x_problem.rule_id}）"
+
+
 def joinUnique(x_groups):
     """並びをつないで、重なりを除く。順番は保つ。"""
     return tuple(dict.fromkeys(item for group in x_groups for item in group))
