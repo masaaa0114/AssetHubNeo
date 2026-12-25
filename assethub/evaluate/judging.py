@@ -1,8 +1,8 @@
-"""28項目の判定（004-SPEC-07〜10、21、23、26〜28）。
+"""28項目の判定と合格ライン B-310（004-SPEC-07〜10、13、14、21、23、26〜28）。
 
 直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、BS-13、PL-7、CF-2、CF-4、
 直近の年を見る BS-11、判定しない BS-4、BS-7、BS-8、PL-3、CF-5、CF-6。
-計算は figures.exactContext の中で呼ぶ。
+対象外の業種などでは全部の判定を止める。計算は figures.exactContext の中で呼ぶ。
 """
 
 from collections.abc import Callable, Iterable
@@ -854,6 +854,36 @@ def listStopReasons(x_rules: rules.Rules) -> tuple[str, ...]:
     return p_reasons
 
 
+def countMarks(x_table: list[Judgement]) -> tuple[int, int]:
+    """(○の数, ○△×が付いた項目の数)。"""
+    return (
+        sum(each.mark == PASSED for each in x_table),
+        sum(each.mark is not None for each in x_table),
+    )
+
+
+def decideTotalStatus(
+    x_rules: rules.Rules,
+    x_statuses: list[str],
+    x_tables: tuple[tuple[int, int], ...],
+    x_failedSafety: tuple[str, ...],
+) -> str:
+    """B-310 の結果。x_tables は表ごとの countMarks の値。"""
+    if x_statuses and set(x_statuses) == {figures.EXCLUDED}:
+        return figures.EXCLUDED
+    p_line = x_rules.get("B-310")
+    if listStopReasons(x_rules) or isinstance(p_line, rules.RuleProblem):
+        return figures.UNREADABLE_RULE
+    # 下限が0でも、印の付いた項目がない表は判定できない。
+    p_minJudged = max(p_line.values["min_judged"], 1)
+    if any(judged < p_minJudged for _, judged in x_tables):
+        return UNDETERMINABLE
+    # 割り算をせずに、丸める前の値で比べる。
+    p_rate = p_line.values["pass_rate"]
+    p_isRateMet = all(passed >= p_rate * judged for passed, judged in x_tables)
+    return MET if p_isRateMet and not x_failedSafety else NOT_MET
+
+
 def judgeTotal(
     x_judgements: tuple[Judgement, ...], x_rules: rules.Rules
 ) -> TotalResult:
@@ -862,43 +892,21 @@ def judgeTotal(
     数は、B-310 を読めないときも入れる。
     """
     p_bs = [each for each in x_judgements if each.rule_id.startswith("BS-")]
-    p_plcf = [each for each in x_judgements if not each.rule_id.startswith("BS-")]
-    (p_bsPassed, p_bsJudged), (p_plcfPassed, p_plcfJudged) = (
-        (
-            sum(each.mark == PASSED for each in table),
-            sum(each.mark is not None for each in table),
-        )
-        for table in (p_bs, p_plcf)
-    )
+    p_plcf = [each for each in x_judgements if each not in p_bs]
+    p_bsCounts = countMarks(p_bs)
+    p_plcfCounts = countMarks(p_plcf)
     p_failedSafety = tuple(
         each.rule_id
         for each in x_judgements
         if each.mark == FAILED and SAFETY_VIEW in each.view
     )
     p_statuses = [each.status for each in x_judgements]
-    p_line = x_rules.get("B-310")
-    if p_statuses and set(p_statuses) == {figures.EXCLUDED}:
-        p_status = figures.EXCLUDED
-    elif listStopReasons(x_rules) or isinstance(p_line, rules.RuleProblem):
-        p_status = figures.UNREADABLE_RULE
-    # 下限が0でも、印の付いた項目がない表は判定できない。
-    elif min(p_bsJudged, p_plcfJudged) < max(p_line.values["min_judged"], 1):
-        p_status = UNDETERMINABLE
-    else:
-        # 割り算をせずに、丸める前の値で比べる。
-        p_rate = p_line.values["pass_rate"]
-        p_isMet = (
-            p_bsPassed >= p_rate * p_bsJudged
-            and p_plcfPassed >= p_rate * p_plcfJudged
-            and not p_failedSafety
-        )
-        p_status = MET if p_isMet else NOT_MET
     return TotalResult(
-        p_status,
-        p_bsPassed,
-        p_bsJudged,
-        p_plcfPassed,
-        p_plcfJudged,
+        decideTotalStatus(
+            x_rules, p_statuses, (p_bsCounts, p_plcfCounts), p_failedSafety
+        ),
+        *p_bsCounts,
+        *p_plcfCounts,
         p_failedSafety,
         {
             view: sum(each.mark == PASSED and view in each.view for each in p_bs)
