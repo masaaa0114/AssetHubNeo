@@ -135,12 +135,13 @@ def buildSeries(
     x_label: str,
     x_unit: str,
     x_function,
+    x_key: str = "judge_years",
 ) -> figures.Series:
-    """直近の年数分の推移。x_judgeYears は common.judge_years のルール。"""
+    """直近の年数分の推移。x_judgeYears は common の x_key のルール。"""
     if isinstance(x_judgeYears, rules.RuleProblem):
         p_problem = figures.unreadableText(x_judgeYears)
         return figures.Series(x_label, x_unit, (), p_problem)
-    p_years = listRecentYears(x_saved, x_judgeYears.values["judge_years"])
+    p_years = listRecentYears(x_saved, x_judgeYears.values[x_key])
     p_points = tuple((year, x_function(x_saved, year)) for year in p_years)
     return figures.Series(x_label, x_unit, p_points)
 

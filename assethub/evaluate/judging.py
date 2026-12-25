@@ -1,15 +1,16 @@
-"""28項目の判定（004-SPEC-07、09、10、21、26、27）。今あるのは年度ごとの項目。
+"""28項目の判定（004-SPEC-07〜10、21、23、26、27）。
 
+今あるのは、年度ごとの項目と、10年で見る BS-3、BS-12、PL-7。
 計算は figures.exactContext の中で呼ぶ。
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from operator import add, ge, gt, le, lt
+from operator import add, ge, gt, le, lt, sub
 
 from assethub.data.items import ITEMS
-from assethub.evaluate import figures, indicators, rules, saved
+from assethub.evaluate import figures, indicators, rules, saved, shares
 
 PASSED = "○"
 BORDER = "△"
@@ -26,6 +27,10 @@ COMPARATORS = {
 }
 # 直近の年度を数える項目が使う、年数のルール。
 YEAR_KEYS = ("judge_years", "pass_years", "border_years")
+# 10年で見る項目が使う、年数のルール。
+LONG_KEYS = ("long_years", "min_long_years")
+# PL-7 が比べる、最初と後の平均の年数。spec の式の値で、common.average_years ではない。
+PROFIT_AVERAGE_YEARS = 3
 # 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
 DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
@@ -73,6 +78,26 @@ class YearlyRule:
     measures: tuple[Measure, ...]
     # 比べる目安を、ルールの値でなく同じ業種の中央値にする（BS-2）。
     usesPeerMedian: bool = False
+
+
+@dataclass(frozen=True)
+class LongRule:
+    """長い年数の、値がそろう年度を使って○か×を付ける項目。"""
+
+    rule_id: str
+    label: str
+    inputs: tuple[str, ...]
+    # この値が全部ある年度だけを使う。
+    measures: tuple[Measure, ...]
+    # ({年度: measures の順の値}, 項目のルールの値, common の値) から
+    # (比べた値, 満たすか) を返す。
+    judge: Callable[[dict, dict, dict], tuple[figures.Figure | None, bool]]
+    # 表示するだけの推移。
+    shownMeasures: tuple[Measure, ...] = ()
+    # long_years、min_long_years のほかに使う common のキー。
+    commonKeys: tuple[str, ...] = ()
+    resultLabel: str | None = None
+    resultUnit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +203,53 @@ def interestRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
         x_saved.item(x_year, "operating_income"),
         x_year,
     )
+
+
+def netIncome(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "net_income")
+
+
+def retainedEarnings(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "retained_earnings")
+
+
+def judgeInventoryGrowth(x_values: dict, x_ruleValues: dict, x_common: dict):
+    """棚卸資産の年平均の伸び−当期純利益の年平均の伸び（BS-3）。"""
+    p_growths = [
+        figures.annualGrowth(
+            {year: values[index] for year, values in x_values.items()},
+            x_common["average_years"],
+        )
+        for index in (0, 1)
+    ]
+    p_gap = figures.combine(sub, *p_growths)
+    p_isPassed = (
+        p_gap.status == figures.HAS_VALUE and p_gap.value <= x_ruleValues["max_gap"]
+    )
+    return p_gap, p_isPassed
+
+
+def judgeDecreases(x_values: dict, x_ruleValues: dict, x_common: dict):
+    """前の年度より小さい年の数。連続する年度の組だけを数える（BS-12）。"""
+    p_count = sum(
+        year - 1 in x_values and x_values[year][0] < x_values[year - 1][0]
+        for year in x_values
+    )
+    p_figure = figures.Figure(Decimal(p_count), figures.HAS_VALUE)
+    return p_figure, p_count <= x_ruleValues["max_decreases"]
+
+
+def judgeProfitTrend(x_values: dict, x_ruleValues: dict, x_common: dict):
+    """赤字の年度がなく、後の3年の平均が最初の3年の平均より大きい（PL-7）。"""
+    # 年度の数が平均の年数以下だと、2つの組が同じになる。
+    if len(x_values) <= PROFIT_AVERAGE_YEARS:
+        return figures.Figure(None, figures.MISSING, "中央の年度の差が0以下"), False
+    p_profits = [x_values[year][0] for year in sorted(x_values)]
+    # 同じ年数の平均どうしは、合計で比べられる。
+    p_isGrown = sum(p_profits[-PROFIT_AVERAGE_YEARS:]) > sum(
+        p_profits[:PROFIT_AVERAGE_YEARS]
+    )
+    return None, min(p_profits) >= 0 and p_isGrown
 
 
 def buildRatioRule(x_ruleId, x_label, x_items, x_unit, x_calculate, x_key):
@@ -295,6 +367,47 @@ YEARLY_RULES = (
 )
 
 
+LONG_RULES = (
+    LongRule(
+        "BS-3",
+        "棚卸資産の推移",
+        ("棚卸資産", *listLabels("net_income")),
+        (
+            Measure("棚卸資産", figures.YEN, saved.inventories),
+            Measure("当期純利益", figures.YEN, netIncome),
+        ),
+        judgeInventoryGrowth,
+        commonKeys=("average_years",),
+        resultLabel="棚卸資産と当期純利益の年平均の伸びの差",
+        resultUnit=figures.PERCENT,
+    ),
+    LongRule(
+        "BS-12",
+        "利益剰余金の推移",
+        listLabels("retained_earnings"),
+        (Measure("利益剰余金", figures.YEN, retainedEarnings),),
+        judgeDecreases,
+        resultLabel="利益剰余金が減った年の数",
+        resultUnit=figures.COUNT,
+    ),
+    LongRule(
+        "PL-7",
+        "純利益・EPSの推移",
+        listLabels("net_income"),
+        (Measure("当期純利益", figures.YEN, netIncome),),
+        judgeProfitTrend,
+        shownMeasures=(Measure("1株あたり利益", figures.PRICE, shares.adjustedEps),),
+    ),
+)
+# 番号順（rules の一覧の順）。
+ALL_RULES = tuple(
+    sorted(
+        (*YEARLY_RULES, *LONG_RULES),
+        key=lambda x_rule: list(rules.RULE_FIELDS).index(x_rule.rule_id),
+    )
+)
+
+
 def judgeCompany(
     x_saved: saved.SavedCompany,
     x_rules: rules.Rules,
@@ -302,7 +415,94 @@ def judgeCompany(
 ) -> tuple[Judgement, ...]:
     """番号順の判定。x_peerMedians は peerMedians の戻り値（BS-2 で使う）。"""
     return tuple(
-        judgeYearly(x_saved, x_rules, rule, x_peerMedians) for rule in YEARLY_RULES
+        judgeLong(x_saved, x_rules, rule)
+        if isinstance(rule, LongRule)
+        else judgeYearly(x_saved, x_rules, rule, x_peerMedians)
+        for rule in ALL_RULES
+    )
+
+
+def judgeLong(
+    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: LongRule
+) -> Judgement:
+    """値がそろう年度が少なければ「データ不足」。そろえば○か×。"""
+    p_entry = x_rules.get(x_rule.rule_id)
+    p_commonEntries = {
+        key: x_rules.get(f"common.{key}") for key in (*LONG_KEYS, *x_rule.commonKeys)
+    }
+    p_series = tuple(
+        indicators.buildSeries(
+            x_saved,
+            p_commonEntries["long_years"],
+            measure.label,
+            measure.unit,
+            measure.calculate,
+            "long_years",
+        )
+        for measure in (*x_rule.measures, *x_rule.shownMeasures)
+    )
+    p_judged = p_series[: len(x_rule.measures)]
+    p_byYear = {
+        points[0][0]: tuple(figure for _, figure in points)
+        for points in zip(*(series.points for series in p_judged), strict=True)
+    }
+    p_used = {
+        year: found
+        for year, found in p_byYear.items()
+        if all(figure.status == figures.HAS_VALUE for figure in found)
+    }
+    p_problems = figures.joinUnique(
+        [figures.unreadableText(entry)]
+        for entry in (p_entry, *p_commonEntries.values())
+        if isinstance(entry, rules.RuleProblem)
+    )
+    p_judgement = Judgement(
+        x_rule.rule_id,
+        x_rule.label,
+        mark=None,
+        status=figures.UNREADABLE_RULE,
+        usedYears=tuple(p_used),
+        inputs=x_rule.inputs,
+        series=p_series,
+        reasons=p_problems,
+    )
+    if p_problems:
+        return p_judgement
+    if p_entry == rules.UNDECIDED:
+        return replace(p_judgement, status=figures.UNDECIDED)
+    p_common = {key: entry.values[key] for key, entry in p_commonEntries.items()}
+    p_gaps, _ = figures.joinGapsAndNotes(
+        [figure for found in p_byYear.values() for figure in found]
+    )
+    p_judgement = replace(p_judgement, view=p_entry.view)
+    p_lacking = replace(p_judgement, status=figures.MISSING, gaps=p_gaps)
+    p_minYears = p_common["min_long_years"]
+    # 下限が0でも、値のある年度がなければ判定できない。
+    if len(p_used) < max(p_minYears, 1):
+        return replace(p_lacking, reasons=(f"値のある年度が{p_minYears}未満",))
+    p_values = {
+        year: tuple(figure.value for figure in found) for year, found in p_used.items()
+    }
+    p_result, p_isPassed = x_rule.judge(p_values, p_entry.values, p_common)
+    p_status = None if p_result is None else p_result.status
+    if p_status == figures.MISSING:
+        return replace(p_lacking, reasons=(p_result.reason,))
+    # joinGapsAndNotes は2回たどるので、ジェネレーターを渡さない。
+    _, p_notes = figures.joinGapsAndNotes(
+        [figure for found in p_used.values() for figure in found]
+    )
+    if len(p_used) < p_common["long_years"]:
+        p_notes = (f"{len(p_used)}年で計算", *p_notes)
+    return replace(
+        p_judgement,
+        mark=PASSED if p_isPassed else FAILED,
+        status=figures.HAS_VALUE,
+        result=p_result,
+        resultLabel=x_rule.resultLabel,
+        resultUnit=x_rule.resultUnit,
+        # 伸びを出せないのは、3年の平均が0以下のとき（004-SPEC-10）。
+        reasons=("分母が0以下",) if p_status == figures.UNCOMPUTABLE else (),
+        notes=p_notes,
     )
 
 
