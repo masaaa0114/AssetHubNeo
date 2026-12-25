@@ -1,7 +1,15 @@
-"""会社ごとの文書（004-SPEC-29）。受け取った値を文字にするだけで、計算しない。"""
+"""会社ごとの文書（004-SPEC-15、18、29、34、35）。
+
+受け取った値を文字にするだけで、計算しない。
+"""
+
+from datetime import datetime
 
 from assethub.data.item_result import HAS_VALUE
+from assethub.data.items import ITEMS
+from assethub.data.store import FinYear
 from assethub.evaluate import (
+    comparison,
     evaluation,
     figures,
     indicators,
@@ -11,6 +19,25 @@ from assethub.evaluate import (
     run,
     valuation,
 )
+
+PREMISE_TEXT = "これは計算の前提で、バフェット本人の基準ではない"
+BOND_YIELD_NOTE = "利回りが未入力で、引き上げの条件を確かめていない"
+NOT_ENTERED = "未入力"
+SIGNAL = "005 で扱う"
+IMPACT_TITLE = "## 付記A データ不足の項目と、判定できなくなる項目"
+SOURCE_TITLE = "## 付記B 使った数字と出どころ"
+NO_DOC_ID = "書類 ID なし"
+# 価格、合格ライン、比較のルール番号（plan §1.7 の番号63）。
+PRICE_RULE = "B-501"
+TOTAL_RULE = "B-310"
+COMPARISON_RULE = "C-102"
+# 45項目の種類ごとの単位。
+ITEM_UNITS = {
+    "yen": figures.YEN,
+    "count": figures.SHARES,
+    "decimal": figures.PRICE,
+    "flag": figures.FLAG,
+}
 
 NO_PEERS = "該当なし（同じ業種の指定がない）"
 NOT_WRITTEN_YET = "未作成（005 で扱う）"
@@ -24,11 +51,14 @@ NOTHING = "なし"
 def buildCompanyReport(
     x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
 ) -> str:
-    """見出し、項目5、項目6。ブロックの間は1行空ける。"""
+    """見出し、項目5・6・8、付記A・B。ブロックの間は1行空ける。"""
     p_blocks = [
         *buildHeading(x_run, x_evaluation),
         *buildCompetitors(x_run, x_evaluation),
         *buildStrength(x_run, x_evaluation),
+        *buildPricing(x_run, x_evaluation),
+        *buildImpacts(x_run, x_evaluation),
+        *buildSources(x_run, x_evaluation),
     ]
     return "\n\n".join("\n".join(block) for block in p_blocks) + "\n"
 
@@ -60,12 +90,8 @@ def buildHeading(
             [p_saved.latestPrice.source],
         ]
     )
-    p_versions = "、".join(
-        f"{file} {version or rules.VERSION_UNREADABLE}"
-        for file, version in x_run.rules.versions.items()
-    )
-    p_valuation = x_evaluation.valuation
-    p_zone = p_valuation.zone or f"出せない（{p_valuation.zoneReason}）"
+    p_versions = describeVersions(x_run.rules)
+    p_zone = describeZone(x_evaluation.valuation)
     p_blocks = [
         [f"# {p_saved.company.name}（{p_saved.company.code}）"],
         [
@@ -82,6 +108,18 @@ def buildHeading(
         *(f"- {describeProblem(problem)}" for problem in x_run.rules.problems),
     ]
     return [*p_blocks, p_problems] if p_problems else p_blocks
+
+
+def describeVersions(x_rules: rules.Rules) -> str:
+    return "、".join(
+        f"{file} {version or rules.VERSION_UNREADABLE}"
+        for file, version in x_rules.versions.items()
+    )
+
+
+def describeZone(x_valuation: valuation.Valuation) -> str:
+    """価格の区分。出せないときは理由（004-SPEC-19）。"""
+    return x_valuation.zone or f"出せない（{x_valuation.zoneReason}）"
 
 
 def describeProblem(x_problem: rules.RuleProblem) -> str:
@@ -329,8 +367,8 @@ def describeReasons(x_judgement: judging.Judgement) -> str | None:
 
 
 def describeGap(x_gap: figures.Gap) -> str:
-    p_periodEnd = "" if x_gap.period_end is None else f"（{x_gap.period_end}）"
-    return f"{x_gap.label} {x_gap.year}年度{p_periodEnd}{x_gap.status}：{x_gap.reason}"
+    p_year = describeYear(x_gap.year, x_gap.period_end)
+    return f"{x_gap.label} {p_year}{x_gap.status}：{x_gap.reason}"
 
 
 def buildTotal(x_evaluation: evaluation.Evaluation) -> list[str]:
@@ -353,3 +391,295 @@ def buildTotal(x_evaluation: evaluation.Evaluation) -> list[str]:
         f"- B-310（合格ライン）：{p_total.status}",
         f"- ×の「安全」の項目：{p_safety}",
     ]
+
+
+def formatPrice(x_close) -> str:
+    """保存した終値。"""
+    return markdown.formatFigure(figures.Figure(x_close, HAS_VALUE), figures.PRICE)
+
+
+def formatTime(x_time: datetime) -> str:
+    return x_time.isoformat(timespec="seconds")
+
+
+def buildPricing(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[list[str]]:
+    """項目8（番号53〜59）。"""
+    p_latest = x_evaluation.saved.latestPrice
+    p_valuation = x_evaluation.valuation
+    p_rates = p_valuation.rates
+    p_prices = (p_valuation.fair, p_valuation.tentative, p_valuation.main)
+    p_lines = [
+        f"- 現在株価：{formatPrice(p_latest.close)}（{p_latest.trade_date}）",
+        f"- 時価総額：{formatCell(p_valuation.marketCap, figures.YEN)}",
+    ]
+    p_lines += [
+        f"- {label}：{formatCell(price, figures.VALUE_PER_SHARE)}"
+        for label, price in zip(
+            ("適正価格", "打診買い価格", "本命価格"), p_prices, strict=True
+        )
+    ]
+    p_gaps = figures.joinUnique(price.gaps for price in p_prices)
+    if p_gaps:
+        p_missing = " ／ ".join(describeGap(gap) for gap in p_gaps)
+        p_lines.append(f"- 価格に足りない項目と年度：{p_missing}")
+    p_conservative = formatCell(p_valuation.conservative, figures.VALUE_PER_SHARE)
+    p_standard = formatCell(p_valuation.standard, figures.VALUE_PER_SHARE)
+    p_lines += [
+        f"- 価格の区分：{describeZone(p_valuation)}",
+        f"- 保守的な価値：{p_conservative}",
+        f"- 標準の価値：{p_standard}",
+        f"- 安全域：{formatCell(p_valuation.safetyMargin, figures.PERCENT)}",
+        f"- 基準オーナー収益：{formatCell(p_valuation.baseEarnings, figures.YEN)}",
+        f"- g1（最初の10年の成長率）：{formatCell(p_valuation.growth, figures.PERCENT)}",
+        describeRates("割引率", p_rates.conservativeDiscount, p_rates.standardDiscount),
+        describeRates(
+            "g2（10年より先の成長率）",
+            p_rates.conservativeTerminal,
+            p_rates.standardTerminal,
+        ),
+        f"- 長期国債利回り：{formatCell(p_rates.bondYield, figures.PERCENT)}",
+    ]
+    if p_rates.bondYield.status == HAS_VALUE:
+        p_lines.append(f"- 長期国債利回りの日付：{p_rates.bondDate or NOT_ENTERED}")
+    if x_run.rules.isBondYieldMissing:
+        p_lines.append(f"- {BOND_YIELD_NOTE}")
+    p_lines += [
+        f"- {PREMISE_TEXT}",
+        f"- {ESTIMATE_TEXT}",
+        f"- 決算の合図：{SIGNAL}",
+    ]
+    return [["## 8. 買い時の値段"], p_lines]
+
+
+def describeRates(
+    x_label: str, x_conservative: figures.Figure, x_standard: figures.Figure
+) -> str:
+    p_conservative = formatCell(x_conservative, figures.PERCENT)
+    p_standard = formatCell(x_standard, figures.PERCENT)
+    return f"- {x_label}：保守的 {p_conservative}、標準 {p_standard}"
+
+
+def findComparison(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> comparison.SectorComparison | None:
+    """その会社が入っている比較。同じ業種の指定がない会社と対象外の会社は None。"""
+    p_code = x_evaluation.saved.company.code
+    return next((each for each in x_run.comparisons if p_code in each.included), None)
+
+
+def buildImpacts(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[list[str]]:
+    """付記A（番号60〜62）。"""
+    p_impacts = comparison.listImpacts(
+        x_evaluation, findComparison(x_run, x_evaluation)
+    )
+    if not p_impacts:
+        return [[IMPACT_TITLE], [NOTHING]]
+    p_rows = [
+        (
+            each.label,
+            describeYear(each.year, each.period_end),
+            each.reason,
+            "、".join(each.affected),
+        )
+        for each in p_impacts
+    ]
+    p_header = ("足りない項目", "年度", "理由", "影響する判定")
+    return [[IMPACT_TITLE], markdown.buildTable(p_header, p_rows)]
+
+
+def describeYear(x_year: int, x_periodEnd) -> str:
+    p_periodEnd = "" if x_periodEnd is None else f"（{x_periodEnd}）"
+    return f"{x_year}年度{p_periodEnd}"
+
+
+def buildSources(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[list[str]]:
+    """付記B（番号63〜71）。"""
+    return [
+        [SOURCE_TITLE],
+        *buildRuleNumbers(x_run, x_evaluation),
+        *buildYears(x_evaluation),
+        *buildItems(x_evaluation),
+        *buildDerived(x_evaluation),
+        *buildPriceSources(x_evaluation),
+        *buildReasons(x_evaluation),
+    ]
+
+
+def buildRuleNumbers(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[list[str]]:
+    p_ids = "、".join(each.rule_id for each in x_evaluation.judgements)
+    p_valuation = x_evaluation.valuation
+    return [
+        ["### ルールの番号と版"],
+        [
+            f"- 版：{describeVersions(x_run.rules)}",
+            f"- 財務の判定：{p_ids}",
+            f"- 価格：{PRICE_RULE}",
+            f"- 価格の区分：{p_valuation.zoneRule or describeZone(p_valuation)}",
+            f"- 合格ライン：{TOTAL_RULE}",
+            f"- 比較：{COMPARISON_RULE}",
+        ],
+    ]
+
+
+def buildYears(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
+    """使った年度ごとの決算期、会計基準、書類、取得元、取得日時。"""
+    p_rows = []
+    for year in x_evaluation.usedYears:
+        p_year = x_evaluation.saved.years[year]
+        p_rows.append(
+            (
+                f"{year}年度",
+                p_year.rows.period_end.isoformat(),
+                p_year.rows.standard,
+                p_year.doc_id or NO_DOC_ID,
+                p_year.source,
+                formatTime(p_year.fetched_at),
+            )
+        )
+    p_header = ("年度", "決算期", "会計基準", "書類 ID", "取得元", "取得日時")
+    return [["### 年度ごとの出どころ"], markdown.buildTable(p_header, p_rows)]
+
+
+def buildItems(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
+    """年度ごとの45項目の値と状態。"""
+    p_header = ("項目", "値", "行の名前", "書類 ID", "取得元", "取得日時")
+    p_blocks = [["### 使った数字"]]
+    for year in x_evaluation.usedYears:
+        p_year = x_evaluation.saved.years[year]
+        p_rows = [
+            buildItemRow(x_evaluation, year, p_year, key, item)
+            for key, item in ITEMS.items()
+        ]
+        p_blocks += [
+            [f"#### {year}年度の項目"],
+            markdown.buildTable(p_header, p_rows),
+        ]
+    return p_blocks
+
+
+def buildItemRow(
+    x_evaluation: evaluation.Evaluation,
+    x_year: int,
+    x_finYear: FinYear,
+    x_key: str,
+    x_item,
+) -> tuple:
+    p_saved = x_evaluation.saved
+    p_result = x_finYear.items[x_key]
+    p_origin = (x_finYear.source, x_finYear.fetched_at)
+    # 訂正報告書など、年度の書類と違う書類の値は、その書類の取得元を出す。
+    if p_result.doc_id not in (None, x_finYear.doc_id):
+        p_origin = p_saved.origin(x_year, p_result.doc_id)
+    p_source, p_fetchedAt = p_origin
+    return (
+        x_item.label,
+        formatCell(p_saved.item(x_year, x_key), ITEM_UNITS[x_item.kind]),
+        p_result.row_name,
+        p_result.doc_id or NO_DOC_ID,
+        p_source,
+        formatTime(p_fetchedAt),
+    )
+
+
+def buildDerived(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
+    """行から取った値と、足した項目と行（番号66）。"""
+    p_rows = []
+    for series in x_evaluation.derivedValues:
+        for year, figure in series.points:
+            p_total = (series.label, f"{year}年度", formatCell(figure, series.unit))
+            if not figure.sources:
+                p_rows.append((*p_total, None, None, None, None, None, None))
+            p_rows += [
+                (
+                    *p_total,
+                    each.item,
+                    each.row_name,
+                    markdown.formatFigure(
+                        figures.Figure(each.amount, HAS_VALUE), series.unit
+                    ),
+                    each.doc_id or NO_DOC_ID,
+                    each.source,
+                    formatTime(each.fetched_at),
+                )
+                for each in figure.sources
+            ]
+    p_header = (
+        "値",
+        "年度",
+        "合計",
+        "足した項目",
+        "行の名前",
+        "金額",
+        "書類 ID",
+        "取得元",
+        "取得日時",
+    )
+    return [["### 行から取った値"], markdown.buildTable(p_header, p_rows)]
+
+
+def buildPriceSources(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
+    """株価、年度末の株価、分割、株数（番号67〜69）。"""
+    p_latest = x_evaluation.saved.latestPrice
+    p_latestRow = (
+        p_latest.trade_date.isoformat(),
+        formatPrice(p_latest.close),
+        p_latest.source,
+        formatTime(p_latest.fetched_at),
+    )
+    p_yearEndRows = [
+        (
+            f"{each.year}年度",
+            None if each.trade_date is None else each.trade_date.isoformat(),
+            formatCell(each.price, figures.PRICE),
+            each.source,
+            None if each.fetched_at is None else formatTime(each.fetched_at),
+            formatCell(each.shares, figures.SHARES),
+            formatCell(each.marketCap, figures.YEN),
+        )
+        for each in x_evaluation.yearEnds
+    ]
+    p_splitRows = [
+        (each.ex_date.isoformat(), f"{each.factor.normalize():f}")
+        for each in x_evaluation.splits
+    ]
+    p_splits = [f"- 分割・併合：{NOTHING}"]
+    if p_splitRows:
+        p_splits = markdown.buildTable(("権利落ち日", "倍率"), p_splitRows)
+    p_shares = formatCell(x_evaluation.valuation.shares, figures.SHARES)
+    p_latestHeader = ("取引日", "終値", "取得元", "取得日時")
+    p_yearEndHeader = (
+        "年度",
+        "取引日",
+        "終値",
+        "取得元",
+        "取得日時",
+        "直した後の株数",
+        "時価総額",
+    )
+    return [
+        ["### 最新の株価"],
+        markdown.buildTable(p_latestHeader, [p_latestRow]),
+        ["### 年度末の株価"],
+        markdown.buildTable(p_yearEndHeader, p_yearEndRows),
+        ["### 分割と株数"],
+        p_splits,
+        [f"- 価格に使った外の株数：{p_shares}"],
+    ]
+
+
+def buildReasons(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
+    """判定ごとの理由と、使った値の名前（番号70）。"""
+    p_rows = [
+        (each.rule_id, "、".join(each.inputs), describeReasons(each))
+        for each in x_evaluation.judgements
+    ]
+    p_header = ("ID", "使った値", "理由と印")
+    return [["### 判定ごとの理由"], markdown.buildTable(p_header, p_rows)]

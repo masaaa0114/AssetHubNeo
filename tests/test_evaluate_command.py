@@ -441,7 +441,8 @@ def test_004_SPEC_15_prices_without_value_show_the_missing_item(tmp_path):
     _, p_report = buildReport(tmp_path, x_changes=p_changes)
 
     p_chapter = getChapter(p_report, 8)
-    p_text = f"データ不足（{item_result.NOT_WRITTEN}）"
+    # 利益の伸びは残る9年度で測るので、その印も付く。
+    p_text = f"データ不足（{item_result.NOT_WRITTEN}、9年で計算）"
     for label in ("適正価格", "打診買い価格", "本命価格"):
         assert f"- {label}：{p_text}" in p_chapter.splitlines()
     assert "- 価格の区分：出せない（データ不足）" in p_chapter.splitlines()
