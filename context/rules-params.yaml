@@ -1,0 +1,50 @@
+version: 1
+updated: 2026-12-25
+common:
+  judge_years: 5        # 数える直近の年数
+  pass_years: 4         # ○になる年数
+  border_years: 3       # △になる年数
+  long_years: 10
+  min_long_years: 5
+  average_years: 3      # 伸びを測る平均の年数
+  fallback_years: 3     # 比較の表で5年分がないときの年数
+excluded_sectors:       # B-306
+  names: [銀行業, 保険業]
+rules:
+  BS-1:  {view: [安全, 堀], min: 1.0}
+  BS-2:  {view: [堀]}
+  BS-3:  {view: [堀], max_gap: 0.05}
+  BS-4:  {view: [安全]}
+  BS-5:  {view: [堀, 安全], max: 1.0}
+  BS-6:  {view: [配分], max_times: 1.5, min_asset_share: 0.05}
+  BS-7:  {view: [堀]}
+  BS-8:  {view: [安全]}
+  BS-9:  {view: [安全, 堀], max: 4}
+  BS-10: {view: [安全, 堀], below: 0.80}
+  BS-11: {view: [安全, 配分]}
+  BS-12: {view: [堀, 配分], max_decreases: 1}
+  BS-13: {view: [配分], min: 0.005}
+  BS-14: {view: [堀], roe_min: 0.15, debt_ratio_below: 0.80}
+  PL-1:  {view: [堀], min: 0.40}
+  PL-2:  {view: [堀], below: 0.30}
+  PL-3:  {view: [堀]}
+  PL-4:  {view: [堀], below: 0.10}
+  PL-5:  {view: [安全, 堀], below: 0.15}
+  PL-6:  {view: [堀], above: 0.20}
+  PL-7:  {view: [堀]}
+  PL-8:  {view: [配分], loss_share: 0.10, max_count: 2}
+  CF-1:  {view: [堀], above: 0}
+  CF-2:  {view: [堀], below: 0.50}
+  CF-3:  {view: [安全], min: 0.9}
+  CF-4:  {view: [配分], min: 1.0}
+  CF-5:  {view: [配分]}
+  CF-6:  {view: [配分]}
+B-310: {pass_rate: 0.70, min_judged: 6}
+B-501:
+  base_years: 5
+  forecast_years: 10
+  conservative: {discount_rate: 0.10, bond_spread: 0.04, growth_cap: 0.10, terminal_growth: 0.00}
+  standard:     {discount_rate: 0.08, bond_spread: 0.02, growth_cap: 0.10, terminal_growth: 0.02}
+  tentative_ratio: 0.75   # 打診買い価格
+  main_ratio: 0.67        # 本命価格
+bond_yield: {value: , date: }   # 例: value: 0.02, date: 2026-12-25
