@@ -109,6 +109,21 @@ class KnownLines:
 
 
 @dataclass(frozen=True)
+class DoubtRule:
+    """1項目の0を疑う語（003-SPEC-14）。どれも {会計基準: [語]}。
+
+    条件A は、対応表にない行の名前に words の語があり、except_words の語がなければ
+    疑う。条件B は、名前に amounts の語があり、except_amounts の語がない行に
+    0でない金額があれば疑う。
+    """
+
+    words: dict[str, list[str]] = field(default_factory=dict)
+    except_words: dict[str, list[str]] = field(default_factory=dict)
+    amounts: dict[str, list[str]] = field(default_factory=dict)
+    except_amounts: dict[str, list[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ItemMap:
     entries: dict[str, ItemEntry]
     merged: tuple[MergedLine, ...] = ()
@@ -119,6 +134,8 @@ class ItemMap:
     knownLines: KnownLines = field(default_factory=KnownLines)
     # {足す行の要素名: その行が属する区分の、合計の要素名}。
     partSections: dict[str, str] = field(default_factory=dict)
+    # {項目名: 0を疑う語}。
+    doubts: dict[str, DoubtRule] = field(default_factory=dict)
 
     def sectionsOfPart(self, x_slot: tuple[str, ...]) -> tuple[str, ...]:
         """足す行1本が属する区分の、合計の要素名。分からなければ空。"""
@@ -224,7 +241,9 @@ def load_item_map(x_path: Path) -> ItemMap:
     p_tables = p_document["items"]
     p_merged = tuple(MergedLine(**table) for table in p_document.get("merged", ()))
     p_sectionItems = p_document.get("sections", {})
+    p_doubts = p_document.get("doubts", {})
     p_names = set(p_tables).union(
+        p_doubts,
         *(line.items for line in p_merged),
         *(names for totals in p_sectionItems.values() for names in totals.values()),
     )
@@ -238,4 +257,5 @@ def load_item_map(x_path: Path) -> ItemMap:
         p_sectionItems,
         KnownLines(**p_document.get("known_lines", {})),
         p_document.get("part_sections", {}),
+        {name: DoubtRule(**table) for name, table in p_doubts.items()},
     )

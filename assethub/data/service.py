@@ -80,6 +80,8 @@ def run_fetch(
 
     p_codes = list(dict.fromkeys(x_codes))
     p_companies = []
+    # 保存した年度の変わった項目。後の処理が例外になっても残るように、ここで持つ。
+    p_changes = []
     with closing(db.connect(x_deps.settings.data_dir / "assethub.db")) as p_conn:
         p_listed = store.load_companies(p_conn)
         p_scanFailure = None
@@ -108,6 +110,7 @@ def run_fetch(
                     p_scanFailure,
                     p_startedAt,
                     x_refetch,
+                    p_changes,
                 )
                 p_updatePrices = partial(
                     updatePrices, x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
@@ -134,6 +137,7 @@ def run_fetch(
         companies=p_companies,
         failures=p_failures,
         missingSettings=x_deps.settings.missing_keys(),
+        changes=p_changes,
     )
     return finishRun(x_deps, p_run, p_dayLog)
 
@@ -274,8 +278,9 @@ def updateEdinetSide(
     x_scanFailure: result.Failure | None,
     x_startedAt: datetime,
     x_refetch: bool,
+    x_changes: list[store.ItemChange],
 ) -> list[result.Failure]:
-    """一覧にある1社の EDINET 側を進め、失敗を返す。
+    """一覧にある1社の EDINET 側を進め、失敗を返す。変わった項目は x_changes に足す。
 
     鍵がない、書類一覧の失敗、有価証券報告書がないときは、財務を取らない
     （002-SPEC-05、002-SPEC-06、002-SPEC-27）。
@@ -296,6 +301,7 @@ def updateEdinetSide(
         x_itemMap,
         x_startedAt,
         x_refetch,
+        x_changes,
     )
 
 
@@ -328,6 +334,7 @@ def updateFinancials(
     x_itemMap: items.ItemMap,
     x_startedAt: datetime,
     x_refetch: bool,
+    x_changes: list[store.ItemChange],
 ) -> list[result.Failure]:
     """1社の、まだ保存していない年度と、新しい訂正のある保存済みの年度を保存する。
 
@@ -402,7 +409,7 @@ def updateFinancials(
         p_prepared.append(PreparedYear(plan, p_docIds, p_rows, p_derived))
 
     p_saveFailures = savePreparedYears(
-        x_deps, x_dayLog, x_conn, x_code, p_prepared, p_failedIds
+        x_deps, x_dayLog, x_conn, x_code, p_prepared, p_failedIds, x_changes
     )
     return p_readFailures + p_saveFailures
 
@@ -414,8 +421,11 @@ def savePreparedYears(
     x_code: str,
     x_prepared: list[PreparedYear],
     x_failedIds: set[str],
+    x_changes: list[store.ItemChange],
 ) -> list[result.Failure]:
     """そろった年度を1年度ずつ保存し、件数をログに残して、失敗を返す。
+
+    保存できた年度の、変わった項目は x_changes に足す。
 
     書類は、それを使う最後の年度の保存と同じ取引で取得済みにする。
     x_failedIds の書類と、保存に失敗した年度の書類は、取得済みにしない。
@@ -436,7 +446,7 @@ def savePreparedYears(
             if p_lastUses[docId] == number and docId not in p_failedIds
         ]
         try:
-            store.save_year(
+            x_changes += store.save_year(
                 x_conn,
                 x_code,
                 year.plan,

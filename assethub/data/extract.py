@@ -1,6 +1,7 @@
 """XBRL の読み取り結果から、1年度の行を取り出す。
 
-002-SPEC-07、002-SPEC-21、002-SPEC-33。連結か単体、当期か前期の値を選ぶ。
+002-SPEC-07、002-SPEC-21、002-SPEC-33、003-SPEC-01、003-SPEC-16、
+003-SPEC-17、003-SPEC-19。連結か単体、当期か前期の値を選ぶ。
 項目の値は決めない。
 """
 
@@ -17,6 +18,12 @@ NO_SECTION = "-"
 # 株式の明細と社債の明細の行の section。
 SHARE_SECTION = "株式の明細"
 BOND_SECTION = "社債の明細"
+# 借入金等明細表の行の section。
+DEBT_SECTION = "借入金等明細表"
+# 明細の行の区分。貸借対照表などの行として扱わない。
+SCHEDULE_SECTIONS = (SHARE_SECTION, BOND_SECTION, DEBT_SECTION)
+# 明細表がないか読めないことを残す、印の行の要素名。
+UNREADABLE_CONCEPT = "unreadable"
 # 以下の要素名は、EDINET タクソノミの要素一覧（ESE140114 の「9」）で確かめた。
 _SHARE_AXIS = "jpcrp_cor:ClassesOfSharesAxis"
 _SHARE_CLASS = "jpcrp_cor:ClassIssuedSharesTotalNumberOfSharesEtc"
@@ -40,6 +47,13 @@ _BOND_SCHEDULES = {
     True: "jpcrp_cor:AnnexedConsolidatedDetailedScheduleOfCorporateBondsTextBlock",
     False: (
         "jpcrp_cor:AnnexedDetailedScheduleOfCorporateBondsFinancialStatementsTextBlock"
+    ),
+}
+# 借入金等明細表（連結は様式第十号、単体は様式第十三号）。キーは連結かどうか。
+_DEBT_SCHEDULES = {
+    True: "jpcrp_cor:AnnexedConsolidatedDetailedScheduleOfBorrowingsTextBlock",
+    False: (
+        "jpcrp_cor:AnnexedDetailedScheduleOfBorrowingsFinancialStatementsTextBlock"
     ),
 }
 # 社債明細表の、銘柄ではない行（合計と注記）。空白を除いた形で比べる。
@@ -111,10 +125,11 @@ def extract_year(
         if concept not in p_companyConcepts
     ):
         return None
+    p_standard = _STANDARDS.get(x_filing.standard, x_filing.standard)
     return YearRows(
         period_start=p_period.start,
         period_end=p_period.end,
-        standard=_STANDARDS.get(x_filing.standard, x_filing.standard),
+        standard=p_standard,
         consolidated=x_filing.consolidated,
         rows=[
             row
@@ -125,7 +140,63 @@ def extract_year(
         + buildScheduleRows(
             SHARE_SECTION, readShareNames(x_filing) if x_which == "current" else []
         )
-        + buildScheduleRows(BOND_SECTION, readBondNames(x_filing, p_period)),
+        + buildScheduleRows(BOND_SECTION, readBondNames(x_filing, p_period))
+        # 借入金等明細表は、日本基準の書類だけで使う（003-SPEC-19）。
+        + (
+            buildDebtRows(x_filing, x_which, x_isCorrection)
+            if p_standard == "日本基準"
+            else []
+        ),
+    )
+
+
+def buildDebtRows(x_filing: Filing, x_which: str, x_isCorrection: bool) -> list[Row]:
+    """借入金等明細表の行。読めなければ、理由を持つ印の行1つ。
+
+    明細表のない訂正は、前の明細表を変えないので、何も返さない。
+    """
+    # debt_schedule はこのファイルの Row を使うので、先頭で import すると輪になる。
+    from assethub.data import debt_schedule
+
+    p_html = findDebtSchedule(x_filing)
+    if p_html is None:
+        return [] if x_isCorrection else [buildUnreadableRow("明細表がない")]
+    try:
+        return debt_schedule.readSchedule(p_html, x_which)
+    except debt_schedule.UnreadableSchedule as p_err:
+        return [buildUnreadableRow(str(p_err))]
+
+
+def findDebtSchedule(x_filing: Filing) -> str | None:
+    """借入金等明細表の HTML。なければ None。
+
+    前期の値も、当期の書類の明細表（当期首残高の列）から読む。
+    """
+    p_concept = _DEBT_SCHEDULES[x_filing.consolidated]
+    return next(
+        (
+            fact.value
+            for fact in x_filing.facts
+            if fact.concept == p_concept
+            and fact.context.end == x_filing.current.end
+            and fact.context.members in ((), _SINGLE)
+            and fact.value
+        ),
+        None,
+    )
+
+
+def buildUnreadableRow(x_reason: str) -> Row:
+    """明細表がない、または読めないことを残す印の行。"""
+    return Row(
+        section=DEBT_SECTION,
+        concept=UNREADABLE_CONCEPT,
+        is_total=False,
+        row_name=None,
+        value=None,
+        written=x_reason,
+        sign=1,
+        unit=1,
     )
 
 

@@ -187,6 +187,54 @@ def buildBondSchedule(x_html, x_single=False, x_context="CurrentYearDuration"):
     return buildFact(f"jpcrp_cor:{p_name}", x_html, x_context, x_unit=None)
 
 
+# 借入金等明細表の、9社の書類と同じ列の見出し。"\n" は改行（別の部品）になる。
+DEBT_HEADER = (
+    "区分",
+    "当期首残高\n(百万円)",
+    "当期末残高\n(百万円)",
+    "平均利率\n(％)",
+    "返済期限",
+)
+
+
+def buildDebtTable(x_rows, x_header=DEBT_HEADER):
+    """借入金等明細表の表。x_rows は見出しより下の行（セルの並び）。
+
+    セルは文字か (文字, 結合する行数, 結合する列数)。"<" で始まる文字は、
+    欄の中の HTML としてそのまま入れる。
+    """
+    p_lines = []
+    for x_cells in (x_header, *x_rows):
+        p_line = ""
+        for x_cell in x_cells:
+            p_text, p_rows, p_columns = (
+                x_cell if isinstance(x_cell, tuple) else (x_cell, 1, 1)
+            )
+            if p_text.startswith("<"):
+                p_body = p_text
+            else:
+                p_parts = "<br/>".join(escape(x_part) for x_part in p_text.split("\n"))
+                p_body = f"<p><span>{p_parts}</span></p>"
+            p_line += f'<td rowspan="{p_rows}" colspan="{p_columns}">{p_body}</td>'
+        p_lines.append(f"<tr>\n{p_line}\n</tr>")
+    return f"<table><tbody>{''.join(p_lines)}</tbody></table>"
+
+
+def buildDebtRow(x_name, x_current="－", x_prior="－"):
+    """借入金等明細表の1行。列は DEBT_HEADER の並び。"""
+    return (x_name, x_prior, x_current, "1.5", "－")
+
+
+def buildDebtSchedule(x_html, x_single=False, x_context="CurrentYearDuration"):
+    """借入金等明細表のテキストブロック。x_single は単体の財務諸表の明細表。"""
+    p_name = (
+        "AnnexedDetailedScheduleOfBorrowingsFinancialStatementsTextBlock"
+        if x_single
+        else "AnnexedConsolidatedDetailedScheduleOfBorrowingsTextBlock"
+    )
+    return buildFact(f"jpcrp_cor:{p_name}", x_html, x_context, x_unit=None)
+
+
 def buildXbrlZip(
     x_facts,
     x_sections=None,

@@ -13,6 +13,15 @@ from pathlib import Path
 import pytest
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "assethub"
+TESTS_DIR = Path(__file__).resolve().parent
+
+# 002-AC-13-01（同じ連携先の呼び出しの間隔）を確かめるテスト。
+INTERVAL_TEST_NAMES = {
+    "test_002_AC_13_01_interval_is_counted_from_end_of_previous_call",
+    "test_002_AC_13_01_waits_only_the_remaining_seconds",
+    "test_002_AC_13_01_interval_applies_after_a_failed_fetch",
+    "test_002_AC_13_01_retry_keeps_interval_longer_than_retry_wait",
+}
 
 FUNCTION_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
@@ -99,7 +108,38 @@ def findViolations(x_source):
     return sorted(set(p_violations))
 
 
-def test_002_AC_13_01_assethub_follows_naming_rule():
+def listTestNames():
+    """tests/ にあるテストの関数の名前。"""
+    return [
+        p_node.name
+        for p_file in sorted(TESTS_DIR.rglob("*.py"))
+        for p_node in ast.walk(ast.parse(p_file.read_text(encoding="utf-8")))
+        if isinstance(p_node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and p_node.name.startswith("test_")
+    ]
+
+
+def test_003_AC_12_01_interval_id_is_only_on_interval_tests():
+    p_names = {p_name for p_name in listTestNames() if "002_AC_13_01" in p_name}
+
+    assert p_names
+    assert p_names - INTERVAL_TEST_NAMES == set()
+
+
+def test_003_AC_12_02_rule_check_tests_carry_the_finding_id():
+    # 命名規則を確かめるテストは、名前に naming_rule か naming_check を持つ。
+    p_names = [
+        p_name
+        for p_name in listTestNames()
+        if "naming_rule" in p_name or "naming_check" in p_name
+    ]
+
+    assert len(p_names) >= 4
+    assert [p_name for p_name in p_names if "002_AC_13_01" in p_name] == []
+    assert [p_name for p_name in p_names if "002_R_02" not in p_name] == []
+
+
+def test_002_R_02_assethub_follows_naming_rule():
     p_files = sorted(PACKAGE_DIR.rglob("*.py"))
     p_violations = [
         f"{p_file.relative_to(PACKAGE_DIR.parent).as_posix()}:{p_line} {p_kind} {p_name}"
@@ -138,7 +178,7 @@ def test_002_AC_13_01_assethub_follows_naming_rule():
         ),
     ],
 )
-def test_002_AC_13_01_naming_check_finds_violation(x_source, x_badName):
+def test_002_R_02_naming_check_finds_violation(x_source, x_badName):
     assert [p_name for _, _, p_name in findViolations(x_source)] == [x_badName]
 
 
@@ -156,5 +196,5 @@ def test_002_AC_13_01_naming_check_finds_violation(x_source, x_badName):
         "def f():\n    import os\n    def helper(): pass\n    class Local:\n        name = 1",
     ],
 )
-def test_002_AC_13_01_naming_check_accepts_names_outside_rule(x_source):
+def test_002_R_02_naming_check_accepts_names_outside_rule(x_source):
     assert findViolations(x_source) == []

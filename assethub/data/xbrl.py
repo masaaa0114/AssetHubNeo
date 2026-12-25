@@ -226,13 +226,29 @@ def readSpan(x_text: str | None) -> int:
 
 def readTables(x_html: str) -> list[list[dict[int, tuple[str, int]]]]:
     """テキストブロックの中の表。"""
+    return [
+        [
+            {
+                column: ("".join(parts), height)
+                for column, (parts, height) in row.items()
+            }
+            for row in table
+        ]
+        for table in readTableCells(x_html)
+    ]
+
+
+def readTableCells(
+    x_html: str,
+) -> list[list[dict[int, tuple[tuple[str, ...], int]]]]:
+    """readTables と同じ並びの表。文字はつながず、空でない部品の組にする。"""
     p_reader = TableReader()
     p_reader.feed(x_html)
     p_reader.close()
     return [
         [
             {
-                column: ("".join(pieces), height)
+                column: (tuple(piece for piece in pieces if piece), height)
                 for column, (pieces, height) in row.items()
             }
             for row in table["rows"]

@@ -16,6 +16,9 @@ from builders import (
     buildBar,
     buildBondSchedule,
     buildCompany,
+    buildDebtRow,
+    buildDebtSchedule,
+    buildDebtTable,
     buildDocument,
     buildDocumentList,
     buildFact,
@@ -3323,3 +3326,480 @@ def test_002_AC_03_02_partial_failure_logs_the_counts_without_success(
     assert financialLines(dataDir, fakeClock) == [
         ("情報", "1301", "財務 一部失敗 書類1件 2年度")
     ]
+
+
+# ここから借入金等明細表の訂正と前期の値の通し（003-SPEC-16、003-SPEC-17）。
+MILLION = 1_000_000
+CURRENT_PORTION = "current_portion_of_long_term_borrowings"
+
+
+def buildDebtLines(x_short=("200", "170"), x_current=("100", "80")):
+    """短期借入金と1年内の行。組は (当期末残高, 当期首残高)。単位は百万円。"""
+    return [
+        buildDebtRow("短期借入金", *x_short),
+        buildDebtRow("1年以内に返済予定の長期借入金", *x_current),
+    ]
+
+
+def buildDebtZip(x_lines, x_netSales=2000):
+    """日本基準の書類。貸借対照表には短期借入金の行だけがあり、1年内の行はない。
+
+    短期借入金の行は、当期300、前期250（百万円）。
+    """
+    p_facts = []
+    for context, short in (("CurrentYear", 300), ("Prior1Year", 250)):
+        p_instant = f"{context}Instant"
+        p_facts.append(buildFact("jppfs_cor:Assets", 1000 * MILLION, p_instant))
+        p_facts.append(
+            buildFact("jppfs_cor:NetSales", x_netSales * MILLION, f"{context}Duration")
+        )
+        p_facts.append(
+            buildFact("jppfs_cor:ShortTermLoansPayable", short * MILLION, p_instant)
+        )
+    p_facts.append(buildDebtSchedule(buildDebtTable(x_lines)))
+    return buildXbrlZip(p_facts)
+
+
+def buildDebtOnlyZip(x_lines):
+    """借入金等明細表だけを書いた訂正。"""
+    return buildXbrlZip([buildDebtSchedule(buildDebtTable(x_lines))])
+
+
+def savedDebt(x_dataDir, x_item):
+    """決算期の年ごとの (値, 理由, 書類 ID)。"""
+    return {
+        year.rows.period_end.year: (
+            year.items[x_item].value,
+            year.items[x_item].reason,
+            year.items[x_item].doc_id,
+        )
+        for year in loadYears(x_dataDir, "1301")
+    }
+
+
+def test_003_AC_09_01_correction_schedule_replaces_the_saved_amounts(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildDebtZip(buildDebtLines())],
+    )
+    assert savedDebt(dataDir, CURRENT_PORTION)[2026] == (
+        100 * MILLION,
+        None,
+        "S1002026",
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildDebtOnlyZip(buildDebtLines(("180", "160"), ("120", "90")))],
+    )
+
+    assert p_run.failures == []
+    # 前期の値で保存した2025年は、訂正の当期首残高を使う（003-SPEC-17）。
+    assert savedDebt(dataDir, CURRENT_PORTION) == {
+        2026: (120 * MILLION, None, "S100COR1"),
+        2025: (90 * MILLION, None, "S100COR1"),
+    }
+    assert savedDebt(dataDir, "short_term_borrowings") == {
+        2026: (180 * MILLION, None, "S100COR1"),
+        2025: (160 * MILLION, None, "S100COR1"),
+    }
+
+
+def test_003_AC_09_02_correction_without_a_schedule_keeps_the_saved_amounts(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildDebtZip(buildDebtLines())],
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip({"NetSales": 2500}, {"NetSales": 1700})],
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, "net_sales") == {
+        2026: [2500 * MILLION],
+        2025: [1700 * MILLION],
+    }
+    assert savedDebt(dataDir, CURRENT_PORTION) == {
+        2026: (100 * MILLION, None, "S1002026"),
+        2025: (80 * MILLION, None, "S1002026"),
+    }
+
+
+def test_003_AC_09_03_year_saved_from_prior_value_takes_the_opening_balance(
+    finDeps, fakeOpener, dataDir
+):
+    replyReports(
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildDebtZip([buildDebtRow("リース債務", "70", "50")])],
+    )
+
+    p_run = service.run_fetch(finDeps, ["1301"], False)
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, "lease_obligations") == {
+        2026: [70 * MILLION],
+        2025: [50 * MILLION],
+    }
+    assert originsOf(dataDir)[1] == (2025, documents.PRIOR_VALUE, "S1002026")
+
+
+def test_003_SPEC_16_unreadable_correction_schedule_leaves_the_amounts_unknown(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildDebtZip(buildDebtLines())],
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildDebtOnlyZip(buildDebtLines(("abc", "abc")))],
+    )
+
+    assert p_run.failures == []
+    p_unknown = (None, "明細表を読み取れない", None)
+    for item in ("short_term_borrowings", CURRENT_PORTION):
+        assert savedDebt(dataDir, item) == {2026: p_unknown, 2025: p_unknown}
+
+
+def test_003_SPEC_16_older_correction_found_later_keeps_the_newer_schedule(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026), buildCorrection("S100COR2")],
+        [
+            buildDebtZip(buildDebtLines()),
+            buildDebtOnlyZip(buildDebtLines(("180", "160"), ("120", "90"))),
+        ],
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1", "2026-07-25 15:00")],
+        [buildDebtOnlyZip(buildDebtLines(("190", "165"), ("110", "85")))],
+    )
+
+    assert p_run.failures == []
+    assert savedDebt(dataDir, CURRENT_PORTION) == {
+        2026: (120 * MILLION, None, "S100COR2"),
+        2025: (90 * MILLION, None, "S100COR2"),
+    }
+
+
+def test_003_AC_07_01_amounts_and_sources_are_read_after_raw_files_are_deleted(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_facts = []
+    for context in ("CurrentYear", "Prior1Year"):
+        p_facts.append(
+            buildFact("jppfs_cor:Assets", 1000 * MILLION, f"{context}Instant")
+        )
+        p_facts.append(
+            buildFact("jppfs_cor:NetSales", 2000 * MILLION, f"{context}Duration")
+        )
+    p_lines = [
+        buildDebtRow("短期借入金"),
+        buildDebtRow("1年以内に返済予定のリース債務", "80", "60"),
+        buildDebtRow("リース債務（1年以内に返済予定のものを除く。）", "300", "200"),
+        buildDebtRow("合計", "380", "260"),
+    ]
+    p_facts.append(buildDebtSchedule(buildDebtTable(p_lines)))
+    replyReports(fakeOpener, [buildYearReport(2026)], [buildXbrlZip(p_facts)])
+    p_startedAt = fakeClock.now()
+    service.run_fetch(finDeps, ["1301"], False)
+    p_finishedAt = fakeClock.now()
+
+    shutil.rmtree(dataDir / "raw")
+    p_year = loadYears(dataDir, "1301")[0]
+
+    p_rows = {(row.section, row.concept): row for row in p_year.rows.rows}
+
+    def readBasis(x_item):
+        """根拠の (種類, 行の名前, 金額) と、根拠の行。"""
+        p_basis = p_year.items[x_item].basis
+        p_used = [p_rows[(basis.section, basis.concept)] for basis in p_basis]
+        p_texts = [
+            (basis.kind, row.row_name, row.written or row.value)
+            for basis, row in zip(p_basis, p_used)
+        ]
+        return p_texts, p_used
+
+    p_leaseTexts, p_leaseRows = readBasis("lease_obligations")
+    assert p_year.items["lease_obligations"].value == 380 * MILLION
+    assert p_leaseTexts == [
+        ("明細表の金額", "1年以内に返済予定のリース債務", 80 * MILLION),
+        (
+            "明細表の金額",
+            "リース債務（1年以内に返済予定のものを除く。）",
+            300 * MILLION,
+        ),
+    ]
+    p_shortTexts, p_shortRows = readBasis("short_term_borrowings")
+    assert p_year.items["short_term_borrowings"].value == 0
+    assert ("明細表から0", "短期借入金", "－") in p_shortTexts
+    for row in p_leaseRows + p_shortRows:
+        assert (row.unit, row.doc_id, row.source) == (MILLION, "S1002026", "EDINET")
+        assert p_startedAt <= row.fetched_at <= p_finishedAt
+
+
+def deleteSavedSchedules(x_dataDir):
+    """保存データを、明細表の行がない形（この機能より前の形）にする。"""
+    p_conn = db.connect(x_dataDir / "assethub.db")
+    with db.transaction(p_conn):
+        for table in ("fin_basis", "fin_row"):
+            p_conn.execute(
+                f"DELETE FROM {table} WHERE section = ?", (extract.DEBT_SECTION,)
+            )
+    p_conn.close()
+
+
+@pytest.mark.parametrize("x_amount", ["120", "abc"], ids=["readable", "unreadable"])
+def test_003_SPEC_16_correction_does_not_add_a_schedule_to_a_year_saved_without_one(
+    finDeps, fakeClock, fakeOpener, dataDir, x_amount
+):
+    runFirst(
+        finDeps,
+        fakeClock,
+        fakeOpener,
+        [buildYearReport(2026)],
+        [buildDebtZip(buildDebtLines())],
+    )
+    deleteSavedSchedules(dataDir)
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [
+            buildDebtZip(
+                buildDebtLines(("180", "160"), (x_amount, x_amount)), x_netSales=2500
+            )
+        ],
+    )
+
+    assert p_run.failures == []
+    assert savedValues(dataDir, "net_sales") == {
+        2026: [2500 * MILLION],
+        2025: [2500 * MILLION],
+    }
+    assert [
+        row
+        for year in loadYears(dataDir, "1301")
+        for row in year.rows.rows
+        if row.section == extract.DEBT_SECTION
+    ] == []
+    # 借入の5項目は 002 の決まりのまま（OQ-03）。
+    assert savedValues(dataDir, "short_term_borrowings") == {
+        2026: [300 * MILLION],
+        2025: [250 * MILLION],
+    }
+    p_notWritten = (None, "書類に記載がない", None)
+    assert savedDebt(dataDir, CURRENT_PORTION) == {
+        2026: p_notWritten,
+        2025: p_notWritten,
+    }
+
+
+# ここから取り直しで変わった項目の一覧（003-SPEC-18）。
+CHANGES_TITLE = "取り直しで変わった項目"
+CHANGES_HEADER = [
+    "| 証券コード | 決算期 | 項目 | 変更前 | 変更後 | 書類 ID | 対象 |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+]
+
+
+def buildLeaseZip(x_lease, x_total, x_netSales=2000):
+    """当期の1年内のリース債務が x_lease（百万円の書き方）の書類。前期は「－」。
+
+    短期借入金は当期300、前期250。x_total は当期の合計で、前期の合計は250。
+    """
+    p_lines = [
+        buildDebtRow("短期借入金", "300", "250"),
+        buildDebtRow("1年以内に返済予定のリース債務", x_lease),
+        buildDebtRow("合計", x_total, "250"),
+    ]
+    return buildDebtZip(p_lines, x_netSales)
+
+
+def runWithoutLease(x_deps, x_clock, x_opener):
+    """1回目の実行。2026年と2025年のリース債務は、明細表から0で保存される。"""
+    p_zip = buildLeaseZip("－", "300")
+    runFirst(x_deps, x_clock, x_opener, [buildYearReport(2026)], [p_zip])
+
+
+def refetchByCommand(x_deps, x_opener, x_zip):
+    """命令で 1301 を取り直す。"""
+    replyRerun(x_opener, [[], []], [x_zip])
+    return cli.main(["fetch", "--refetch", "1301"], x_deps)
+
+
+def readRefetchResult(x_dataDir):
+    """取り直しの結果ファイルの中身。"""
+    [p_path] = (x_dataDir / "results").glob("*_refetch*.md")
+    return readSections(p_path)
+
+
+def test_003_AC_13_04_refetch_leaves_the_history_of_the_lease_obligations(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+    assert savedValues(dataDir, "lease_obligations")[2026] == [0]
+    p_before = fakeClock.now()
+
+    p_code = refetchByCommand(finDeps, fakeOpener, buildLeaseZip("38,342", "38,642"))
+
+    assert p_code == 0
+    p_conn = db.connect(dataDir / "assethub.db")
+    [p_change] = p_conn.execute(
+        "SELECT changed_at, origin, old_value, new_value FROM change_log"
+        " WHERE item = 'lease_obligations' AND target = '2026-03-31'"
+    ).fetchall()
+    p_conn.close()
+    assert p_before <= datetime.fromisoformat(p_change[0]) <= fakeClock.now()
+    assert p_change[1:] == ("S1002026", "0", "38342000000")
+
+
+def test_003_AC_16_01_refetch_lists_the_changed_lease_as_a_target(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("38", "338"))
+
+    assert readRefetchResult(dataDir)[CHANGES_TITLE] == [
+        *CHANGES_HEADER,
+        "| 1301 | 2026-03-31 | リース債務 | 0 | 38000000 | S1002026 | 対象 |",
+    ]
+
+
+def test_003_AC_16_02_refetch_lists_a_changed_sales_as_not_a_target(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("－", "300", 2500))
+
+    assert readRefetchResult(dataDir)[CHANGES_TITLE] == [
+        *CHANGES_HEADER,
+        "| 1301 | 2026-03-31 | 売上高 | 2000000000 | 2500000000 | S1002026 | 対象外 |",
+        "| 1301 | 2025-03-31 | 売上高 | 2000000000 | 2500000000 | S1002026 | 対象外 |",
+    ]
+
+
+def test_003_SPEC_18_refetch_without_any_change_says_none(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("－", "300"))
+
+    assert readRefetchResult(dataDir)[CHANGES_TITLE] == ["なし"]
+
+
+def test_003_SPEC_18_normal_fetch_has_no_chapter_of_changes(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runFirst(
+        finDeps, fakeClock, fakeOpener, [buildYearReport(2026)], [buildYearZip(2026)]
+    )
+
+    p_run = runAgain(
+        finDeps,
+        fakeOpener,
+        [buildCorrection("S100COR1")],
+        [buildCorrectionZip({"NetSales": 2500})],
+    )
+
+    assert countChanges(dataDir) > 0
+    assert CHANGES_TITLE not in readSections(p_run.resultPath)
+
+
+def test_003_SPEC_18_year_that_failed_to_download_is_not_listed(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    p_reports = [buildYearReport(2026), buildYearReport(2025)]
+    p_zips = [buildYearZip(2026), buildYearZip(2025)]
+    runFirst(finDeps, fakeClock, fakeOpener, p_reports, p_zips)
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyFourTimes(fakeOpener)
+    replyCompany(fakeOpener, "1301", buildYearZip(2025, x_base=1500))
+
+    cli.main(["fetch", "--refetch", "1301"], finDeps)
+
+    p_sections = readRefetchResult(dataDir)
+    assert [row.split(" | ")[1:3] for row in p_sections[CHANGES_TITLE][2:]] == [
+        ["2025-03-31", "資産合計"],
+        ["2025-03-31", "売上高"],
+        ["2024-03-31", "資産合計"],
+        ["2024-03-31", "売上高"],
+    ]
+    assert p_sections["失敗"][2].startswith("| 1301 | EDINET | 2026-03-31 |")
+
+
+def test_003_SPEC_18_year_that_failed_to_save_is_not_listed(
+    finDeps, fakeClock, fakeOpener, dataDir
+):
+    runWithoutLease(finDeps, fakeClock, fakeOpener)
+    p_conn = db.connect(dataDir / "assethub.db")
+    p_conn.execute(
+        "CREATE TRIGGER block_change BEFORE INSERT ON change_log"
+        " WHEN NEW.target = '2025-03-31'"
+        " BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+    )
+    p_conn.close()
+
+    refetchByCommand(finDeps, fakeOpener, buildLeaseZip("－", "300", 2500))
+
+    p_sections = readRefetchResult(dataDir)
+    assert [row.split(" | ")[1] for row in p_sections[CHANGES_TITLE][2:]] == [
+        "2026-03-31"
+    ]
+    assert p_sections["失敗"][2].startswith("| 1301 | 保存 | 2025-03-31 |")
+
+
+def test_003_SPEC_18_readme_explains_which_changes_are_targets():
+    # 003-AC-16-03 で人が一覧を見るときの説明。
+    p_readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    p_row = next(line for line in p_readme.splitlines() if line.startswith("| 対象 |"))
+    # 借入の5項目は、いつも「対象」。
+    for name in (
+        "短期借入金",
+        "1年内返済予定の長期借入金",
+        "長期借入金",
+        "コマーシャル・ペーパー",
+        "リース債務",
+    ):
+        assert name in p_row
+    # ほかは、疑う行がある「データ不足」が「対象」。理由の文には依らない。
+    assert "疑う行" in p_row
+    assert "足す行の一部がない項目も含む" in p_row
+    assert "0と確かめられず" not in p_row
+    # 002 の確認で確かめられない項目は「対象外」。
+    assert "区分の合計が合わない" in p_row

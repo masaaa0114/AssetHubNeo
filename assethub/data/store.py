@@ -9,7 +9,8 @@ from decimal import Decimal
 from assethub import db
 from assethub.data.derive import HAS_VALUE, MISSING, Basis, ItemResult, newestDocId
 from assethub.data.documents import YearPlan
-from assethub.data.extract import BOND_SECTION, SHARE_SECTION, Row, YearRows
+from assethub.data.extract import SCHEDULE_SECTIONS, Row, YearRows
+from assethub.data.item_result import DEBT_ITEMS, DOUBTFUL_LINE
 from assethub.data.items import ITEMS
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
@@ -206,6 +207,21 @@ class FinYear:
     fetched_at: datetime
 
 
+@dataclass(frozen=True)
+class ItemChange:
+    """保存で値か状態が変わった項目。値の書き方は変更の履歴と同じ。"""
+
+    code: str
+    period_end: date
+    item: str
+    old_value: str
+    new_value: str
+    # 変更の履歴に残した書類 ID と同じ。
+    doc_id: str
+    # 003 の対象（借入の5項目か、確かめられない行があるデータ不足）。
+    isTarget: bool
+
+
 class MissingDocumentId(ValueError):
     """書類 ID のない財務の値は保存しない（002-SPEC-08）。"""
 
@@ -224,10 +240,11 @@ def save_year(
     x_items: dict[str, ItemResult],
     x_now: datetime,
     x_fetchedDocIds: Sequence[str] = (),
-) -> None:
+) -> list[ItemChange]:
     """1社の1年度分を保存し、x_fetchedDocIds の書類を取得済みにする。
 
     保存済みの年度は、違うところだけを置き換え、変わった数字を履歴に残す。
+    値か状態が変わった項目を返す（初めての年度は空）。
     """
     p_missing = [
         item
@@ -238,11 +255,12 @@ def save_year(
         raise MissingDocumentId(x_code, p_missing)
     p_key = (x_code, x_rows.period_end.isoformat())
     p_now = x_now.isoformat(timespec="seconds")
+    p_changes = []
     with db.transaction(x_conn):
         p_saved = findSavedYear(x_conn, x_code, x_rows.period_end)
         # 初めての年度には、履歴を作らない。
         if p_saved is not None:
-            logItemChanges(x_conn, x_code, p_saved, x_rows, x_items, p_now)
+            p_changes = logItemChanges(x_conn, x_code, p_saved, x_rows, x_items, p_now)
             logLineChanges(x_conn, x_code, p_saved, x_rows, p_now)
         replaceYearInfo(x_conn, p_key, p_saved, x_plan, x_rows, p_now)
         replaceValues(x_conn, p_key, p_saved, x_rows.rows, x_items)
@@ -251,6 +269,7 @@ def save_year(
             "UPDATE edinet_document SET fetched_at = ? WHERE doc_id = ?",
             [(p_now, docId) for docId in x_fetchedDocIds],
         )
+    return p_changes
 
 
 def findSavedYear(
@@ -274,9 +293,10 @@ def logItemChanges(
     x_rows: YearRows,
     x_items: dict[str, ItemResult],
     x_changedAt: str,
-) -> None:
-    """値か状態が変わった項目を履歴に残す。取引の中で呼ぶ。"""
+) -> list[ItemChange]:
+    """値か状態が変わった項目を履歴に残し、同じ中身を返す。取引の中で呼ぶ。"""
     p_newestDocId = newestDocId(x_rows.rows)
+    p_changes = []
     for item, result in x_items.items():
         p_old = x_saved.items.get(item)
         if p_old is None or (p_old.status, p_old.value) == (
@@ -286,16 +306,35 @@ def logItemChanges(
             continue
         # 値が同じで状態だけが変わるのは、ほかの行が変わったため。
         p_isNewValue = p_old.value != result.value and result.doc_id
+        p_change = ItemChange(
+            x_code,
+            x_rows.period_end,
+            item,
+            toHistoryText(p_old),
+            toHistoryText(result),
+            result.doc_id if p_isNewValue else p_newestDocId,
+            isTargetItem(item, result),
+        )
         insertChange(
             x_conn,
             x_changedAt,
             x_code,
             item,
             x_rows.period_end.isoformat(),
-            result.doc_id if p_isNewValue else p_newestDocId,
-            toHistoryText(p_old),
-            toHistoryText(result),
+            p_change.doc_id,
+            p_change.old_value,
+            p_change.new_value,
         )
+        p_changes.append(p_change)
+    return p_changes
+
+
+def isTargetItem(x_item: str, x_result: ItemResult) -> bool:
+    """003 の対象の項目か。借入の5項目か、確かめられない行があるデータ不足。"""
+    return x_item in DEBT_ITEMS or (
+        x_result.status == MISSING
+        and any(basis.kind == DOUBTFUL_LINE for basis in x_result.basis)
+    )
 
 
 def toHistoryText(x_result: ItemResult) -> str:
@@ -316,13 +355,9 @@ def logLineChanges(
 ) -> None:
     """書類の行の数字の変化を履歴に残す。取引の中で呼ぶ。"""
     p_newestDocId = newestDocId(x_rows.rows)
-    # 数字は要素名ごとに1つ。明細の行は数字ではないので、残さない。
+    # 数字は要素名ごとに1つ。明細の行は表の中の行で、要素名を持たないので、残さない。
     p_old, p_new = (
-        {
-            row.concept: row
-            for row in lines
-            if row.section not in (SHARE_SECTION, BOND_SECTION)
-        }
+        {row.concept: row for row in lines if row.section not in SCHEDULE_SECTIONS}
         for lines in (x_saved.rows.rows, x_rows.rows)
     )
     for concept in {**p_old, **p_new}:

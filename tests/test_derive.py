@@ -220,6 +220,13 @@ def assertUnconfirmed(x_result, x_reason=UNCONFIRMED):
     assert x_result.basis == []
 
 
+def assertDoubted(x_result):
+    """名前から疑った項目。根拠に、確かめられない行が残る（003-SPEC-14）。"""
+    assert (x_result.value, x_result.status) == (None, "データ不足")
+    assert x_result.reason == UNCONFIRMED
+    assert {basis.kind for basis in x_result.basis} == {"確かめられない行"}
+
+
 def test_002_AC_06_03_keeps_bonds_as_zero_and_records_the_sections_used():
     p_parts = ("jppfs_cor:NotesAndAccountsPayableTrade", "jppfs_cor:IncomeTaxesPayable")
     p_noncurrent = ("jppfs_cor:DeferredTaxLiabilities",)
@@ -366,6 +373,13 @@ def test_002_SPEC_10_records_the_newest_document_used_to_confirm_zero():
 
 
 def test_002_AC_19_02_keeps_lease_as_zero_when_an_other_line_exists():
+    # 日本基準のリース債務を0にするのは、明細表にもない場合（003-SPEC-07）。
+    p_table = builders.buildDebtTable(
+        [
+            builders.buildDebtRow("短期借入金", "100"),
+            builders.buildDebtRow("合計", "100"),
+        ]
+    )
     p_current = "jppfs_cor:OtherCL"
     p_noncurrent = "jppfs_cor:OtherNCL"
     p_filing = xbrl.read_filing(
@@ -375,6 +389,7 @@ def test_002_AC_19_02_keeps_lease_as_zero_when_an_other_line_exists():
                 builders.buildFact(p_current, "100000000", x_name="その他"),
                 builders.buildFact(NONCURRENT, "50000000"),
                 builders.buildFact(p_noncurrent, "50000000", x_name="その他"),
+                builders.buildDebtSchedule(p_table),
             ],
             {
                 "rol_ConsolidatedBalanceSheet": {
@@ -386,7 +401,8 @@ def test_002_AC_19_02_keeps_lease_as_zero_when_an_other_line_exists():
     )
     p_rows = extract.extract_year(p_filing, itemMap(), "current")
     p_result = derive.derive_items(p_rows, itemMap())["lease_obligations"]
-    assertZero(p_result)
+    assert (p_result.value, p_result.status, p_result.reason) == (0, "値あり", None)
+    assert {basis.kind for basis in p_result.basis} == {"明細表から0"}
     assert [row.merged_items for row in p_rows.rows if row.row_name == "その他"] == [
         (),
         (),
@@ -412,7 +428,10 @@ def test_002_SPEC_11_does_not_put_zero_next_to_an_unmapped_debt_line(x_name):
         if item == "long_term_borrowings":
             # 流動負債の行は、固定負債だけの項目には関係しない。
             assertZero(p_results[item])
+        elif item == "bonds":
+            assertDoubted(p_results[item])
         else:
+            # 日本基準の借入の5項目は、002 の確認だけで、根拠の行は残さない。
             assertUnconfirmed(p_results[item])
     # コマーシャル・ペーパーは借入、社債の名前だけを疑う。リースの行には含まれない。
     if "ﾘｰｽ" in x_name:
@@ -453,7 +472,7 @@ def test_002_AC_06_02_does_not_put_zero_into_commercial_papers_beside_merged_deb
     p_results = deriveRows(
         *buildIfrsSection(IFRS_CURRENT, x_concept, x_name), x_standard="IFRS"
     )
-    assertUnconfirmed(p_results["commercial_papers"])
+    assertDoubted(p_results["commercial_papers"])
 
 
 @pytest.mark.parametrize(
@@ -496,7 +515,7 @@ def test_002_AC_06_02_does_not_put_zero_into_securities_beside_unmapped_securiti
     p_results = deriveRows(
         *buildIfrsSection(x_total, p_concept, x_name), x_standard=x_standard
     )
-    assertUnconfirmed(p_results["securities"])
+    assertDoubted(p_results["securities"])
     # 同じ区分の、有価証券でない項目は0のまま。
     assertZero(p_results["cash_and_deposits"])
 
@@ -574,7 +593,7 @@ def test_002_AC_06_02_does_not_put_zero_into_securities_beside_noncurrent_securi
     p_results = deriveRows(
         *buildNoncurrentAssets(x_standard, p_concept, x_name), x_standard=x_standard
     )
-    assertUnconfirmed(p_results["securities"])
+    assertDoubted(p_results["securities"])
     # 流動資産の、有価証券でない項目は0のまま。
     assertZero(p_results["cash_and_deposits"])
 
@@ -640,7 +659,7 @@ def test_002_AC_06_02_does_not_put_zero_into_capex_beside_unmapped_fixed_assets(
     p_results = deriveRows(
         *buildInvesting(x_standard, x_name, x_isBelow), x_standard=x_standard
     )
-    assertUnconfirmed(p_results["capex"])
+    assertDoubted(p_results["capex"])
 
 
 @pytest.mark.parametrize("x_isBelow", [False, True])
@@ -685,7 +704,7 @@ def test_002_SPEC_11_keeps_a_line_combining_short_term_bonds_as_unknown():
     p_current[1] = replace(p_current[1], row_name="短期社債及び借入金")
     p_results = deriveRows(*p_current, *buildNoncurrent())
     assertUnconfirmed(p_results["short_term_borrowings"])
-    assertUnconfirmed(p_results["bonds"])
+    assertDoubted(p_results["bonds"])
 
 
 @pytest.mark.parametrize(
@@ -1029,10 +1048,10 @@ def test_002_AC_19_01_keeps_the_items_of_a_merged_line_as_missing():
     )
     for item in p_included:
         assertUnconfirmed(p_results[item], INCLUDED + MERGED_DEBT)
-    # 名前から含まれると分からない項目は、合計の一致で0にする。
-    assertZero(p_results["lease_obligations"])
-    # コマーシャル・ペーパーは、借入、社債のまとめた行の横では0にしない。
-    assertUnconfirmed(p_results["commercial_papers"])
+    # リース債務とコマーシャル・ペーパーは明細表で決める。
+    # この書類には明細表がない（003-SPEC-11、003-SPEC-12）。
+    for item in ("lease_obligations", "commercial_papers"):
+        assertUnconfirmed(p_results[item], "明細表を読み取れない")
     # まとめた行の名前と値は、行として残る。
     assert [
         (row.row_name, row.value, set(row.merged_items))
@@ -1475,3 +1494,119 @@ def test_002_AC_09_03_does_not_change_the_rows_passed_in():
     p_before = (list(p_original.rows), list(p_correction.rows))
     derive.overlay(p_original, p_correction)
     assert (p_original.rows, p_correction.rows) == p_before
+
+
+# ここから、借入金等明細表の行の扱い（003-SPEC-01・16・19）。
+def buildDebtLines(*x_names):
+    """借入金等明細表の行。値は百万円単位。"""
+    return [
+        buildRow(
+            f"1-{x_number}",
+            100 * OKU,
+            section=extract.DEBT_SECTION,
+            row_name=x_name,
+        )
+        for x_number, x_name in enumerate(x_names, start=1)
+    ]
+
+
+def test_003_SPEC_01_does_not_take_a_balance_item_from_a_debt_schedule_line():
+    p_lines = buildDebtLines(
+        "短期借入金", "コマーシャル・ペーパー", "長期借入金", "合計"
+    )
+
+    p_results = deriveRows(*buildCurrent(), *p_lines)
+
+    p_expected = deriveRows(*buildCurrent())
+    p_fromSchedule = (
+        "short_term_borrowings",
+        "commercial_papers",
+        "long_term_borrowings",
+    )
+    # 貸借対照表の行としては拾わず、明細表の金額として使う（003-SPEC-04）。
+    for item in p_fromSchedule:
+        p_result = p_results.pop(item)
+        del p_expected[item]
+        assert p_result.value == 100 * OKU
+        assert [basis.kind for basis in p_result.basis] == ["明細表の金額"]
+    # 明細表にない項目は、合計（100億）が行の和と合わないので0にしない（003-AC-04-02）。
+    for item in ("current_portion_of_long_term_borrowings", "lease_obligations"):
+        p_result = p_results.pop(item)
+        del p_expected[item]
+        assert (p_result.value, p_result.status, p_result.reason) == (
+            None,
+            "データ不足",
+            "書類に記載がなく、合計で確かめられない",
+        )
+    assert p_results == p_expected
+
+
+@pytest.mark.parametrize("x_newer", [["三"], [None]], ids=["lines", "unreadable-mark"])
+def test_003_SPEC_16_replaces_the_whole_debt_schedule(x_newer):
+    p_original = buildOriginal(*buildDebtLines("一", "二"))
+    p_correction = buildFiled("S100CCCC", 20, *buildDebtLines(*x_newer))
+    # 明細表のない訂正は、前の明細表を残す。
+    p_without = buildFiled("S100DDDD", 25, buildRow(NET_SALES, 480 * OKU))
+
+    p_merged = derive.overlay(derive.overlay(p_original, p_correction), p_without)
+
+    assert [
+        (row.row_name, row.doc_id)
+        for row in p_merged.rows
+        if row.section == extract.DEBT_SECTION
+    ] == [(x_name, "S100CCCC") for x_name in x_newer]
+
+
+@pytest.mark.parametrize("x_names", [["三"], [None]], ids=["lines", "unreadable-mark"])
+def test_003_SPEC_16_does_not_add_a_schedule_to_a_year_saved_without_one(x_names):
+    # 元の年度に明細表の行も印の行もない（この機能より前に保存した）場合（OQ-03）。
+    p_correction = buildFiled(
+        "S100CCCC",
+        20,
+        buildRow(NET_SALES, 480 * OKU),
+        *buildDebtLines(*x_names),
+    )
+
+    p_merged = derive.overlay(buildOriginal(), p_correction)
+
+    assert [row for row in p_merged.rows if row.section == extract.DEBT_SECTION] == []
+    # 明細表のほかの行は重ねる。
+    p_sales = derive.derive_items(p_merged, itemMap())["net_sales"]
+    assert (p_sales.value, p_sales.doc_id) == (480 * OKU, "S100CCCC")
+
+
+DEBT_ITEM_NAMES = (
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    "long_term_borrowings",
+    "lease_obligations",
+)
+
+
+def test_003_AC_08_01_keeps_the_002_results_of_an_ifrs_filing_without_a_schedule():
+    # 003-SPEC-19
+    p_filing = xbrl.read_filing(
+        builders.buildXbrlZip(
+            [
+                builders.buildFact("jpigp_cor:BorrowingsNCLIFRS", "300000000"),
+                builders.buildFact("jpigp_cor:LeaseLiabilitiesCLIFRS", "20000000"),
+                builders.buildFact("jpigp_cor:LeaseLiabilitiesNCLIFRS", "70000000"),
+            ],
+            x_standard="IFRS",
+        )
+    )
+    p_rows = extract.extract_year(p_filing, itemMap(), "current")
+
+    p_results = derive.derive_items(p_rows, itemMap())
+
+    assert [
+        (p_results[item].value, p_results[item].status, p_results[item].reason)
+        for item in DEBT_ITEM_NAMES
+    ] == [
+        (None, "データ不足", "書類に記載がない"),
+        (None, "データ不足", "書類に記載がない"),
+        (None, "データ不足", "書類に記載がない"),
+        (300_000_000, "値あり", None),
+        (90_000_000, "値あり", None),
+    ]
