@@ -28,7 +28,12 @@ def buildDeps() -> service.Deps:
 
 
 def showResult(x_run: run.EvaluateRun) -> int:
-    """成否の件数と結果のフォルダを表示する（004-SPEC-29）。"""
+    """成否の件数、失敗の会社と理由、結果のフォルダを表示する（004-SPEC-02、29）。"""
     print(f"成功{len(x_run.evaluations)}件、失敗{len(x_run.failures)}件")
-    print(f"結果のフォルダ: {x_run.folder}")
-    return 1 if x_run.rules.problems else 0
+    p_order = x_run.codes.index
+    for failure in sorted(x_run.failures, key=lambda x_each: p_order(x_each.code)):
+        print(f"失敗: {failure.code} {'、'.join(failure.reasons)}")
+    # 保存データを開けないときは、フォルダを作らない。
+    if x_run.folder is not None:
+        print(f"結果のフォルダ: {x_run.folder}")
+    return 1 if x_run.failures or x_run.rules.problems else 0
