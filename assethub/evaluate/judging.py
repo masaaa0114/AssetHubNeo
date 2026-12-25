@@ -278,6 +278,18 @@ def judgeYearly(
     return countYears(p_judgement, x_rule, p_entry, p_passYears, p_borderYears)
 
 
+def listCheckedYears(
+    x_rule: YearlyRule, x_series: tuple[figures.Series, ...]
+) -> list[tuple[tuple[str, figures.Figure], ...]]:
+    """年度ごとの (比べるルールの値のキー, 値) の並び。表示だけの推移は除く。"""
+    p_columns = [
+        [(measure.key, figure) for _, figure in series.points]
+        for measure, series in zip(x_rule.measures, x_series, strict=True)
+        if measure.key is not None
+    ]
+    return list(zip(*p_columns, strict=True))
+
+
 def isMet(x_figure: figures.Figure, x_key: str, x_entry: rules.RuleValues) -> bool:
     if x_figure == DEBT_FREE:
         return True
@@ -294,20 +306,8 @@ def countYears(
     x_borderYears: int,
 ) -> Judgement:
     """満たす年を数える。値がない年があれば、○△×を付けない。"""
-    p_checked = [
-        (measure.key, series)
-        for measure, series in zip(x_rule.measures, x_judgement.series, strict=True)
-        if measure.key is not None
-    ]
-    p_keys = [key for key, _ in p_checked]
-    # 年度ごとの、比べる値の並び。
-    p_years = list(
-        zip(
-            *([figure for _, figure in series.points] for _, series in p_checked),
-            strict=True,
-        )
-    )
-    p_figures = [figure for year in p_years for figure in year]
+    p_years = listCheckedYears(x_rule, x_judgement.series)
+    p_figures = [figure for year in p_years for _, figure in year]
     p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
     p_judgement = replace(
         x_judgement,
@@ -325,11 +325,7 @@ def countYears(
         if any(figure.status == status for figure in p_figures):
             return replace(p_judgement, status=status)
     p_metCount = sum(
-        all(
-            isMet(figure, key, x_entry)
-            for key, figure in zip(p_keys, year, strict=True)
-        )
-        for year in p_years
+        all(isMet(figure, key, x_entry) for key, figure in year) for year in p_years
     )
     if p_metCount >= x_passYears:
         p_mark = PASSED
