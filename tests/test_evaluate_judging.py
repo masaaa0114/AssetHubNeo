@@ -18,10 +18,12 @@ OPERATING_SECTION = "jppfs_cor:NetCashProvidedByUsedInOperatingActivities"
 PEER_CODE = "80020"
 OTHER_CODE = "80030"
 NOT_JUDGED_REASON = "同じ業種の指定がない"
-BS_IDS = ["BS-1", "BS-2", "BS-3", "BS-5", "BS-9", "BS-10", "BS-12", "BS-14"]
-RULE_IDS = [*BS_IDS, "PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "PL-7", "CF-3"]
+BS_IDS = ["BS-1", "BS-2", "BS-3", "BS-5", "BS-6"]
+BS_IDS += ["BS-9", "BS-10", "BS-11", "BS-12", "BS-14"]
+PL_IDS = ["PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "PL-7", "PL-8"]
+RULE_IDS = [*BS_IDS, *PL_IDS, "CF-1", "CF-3"]
 # 10年で見る項目。
-LONG_IDS = ("BS-3", "BS-12", "PL-7")
+LONG_IDS = ("BS-3", "BS-6", "BS-12", "PL-7")
 LONG_YEARS = tuple(range(2016, 2026))
 INVENTORY_NOTE = "棚卸資産の行を使った"
 OKU = 100_000_000
@@ -65,6 +67,12 @@ VALUES = {
     "raw_materials": 10,
     "retained_earnings": 600,  # BS-12 は減った年がない
     "eps": 25,
+    "goodwill": 100,  # BS-6 は増えた年がない
+    "total_assets": 1400,
+    "has_preferred_shares": "なし",
+    "has_subordinated_bonds": "なし",
+    "extraordinary_loss": 5,  # PL-8 は 0.02
+    "income_before_tax": 250,
 }
 
 
@@ -136,8 +144,10 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("売掛金の比率", None, figures.NOT_JUDGED, ("堀",)),
         ("棚卸資産の推移", "○", item_result.HAS_VALUE, ("堀",)),
         ("有形固定資産と設備投資", "○", item_result.HAS_VALUE, ("堀", "安全")),
+        ("のれんの推移", "○", item_result.HAS_VALUE, ("配分",)),
         ("長期負債の返済年数", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("調整後 負債資本比率", "○", item_result.HAS_VALUE, ("安全", "堀")),
+        ("優先株・種類株", "○", item_result.HAS_VALUE, ("安全", "配分")),
         ("利益剰余金の推移", "○", item_result.HAS_VALUE, ("堀", "配分")),
         ("ROE", "○", item_result.HAS_VALUE, ("堀",)),
         ("粗利率", "○", item_result.HAS_VALUE, ("堀",)),
@@ -147,6 +157,8 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("純利益率", "○", item_result.HAS_VALUE, ("堀",)),
         # 純利益が毎年同じなので、後の3年の平均は大きくならない。
         ("純利益・EPSの推移", "×", item_result.HAS_VALUE, ("堀",)),
+        ("特別損益の頻度", "○", item_result.HAS_VALUE, ("配分",)),
+        ("オーナー・アーニングス", "○", item_result.HAS_VALUE, ("堀",)),
         ("利益の現金化", "○", item_result.HAS_VALUE, ("安全",)),
     ]
 
@@ -155,8 +167,11 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
     p_years = buildYears(x_years=range(2019, 2026))
 
     p_judgements = judge(tmp_path, p_years)
+    # BS-11 は直近の年だけを見る。
     p_results = {
-        key: value for key, value in p_judgements.items() if key not in LONG_IDS
+        key: value
+        for key, value in p_judgements.items()
+        if key not in (*LONG_IDS, "BS-11")
     }
 
     assert [result.inputs for result in p_results.values()] == [
@@ -171,10 +186,12 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
         ("減価償却費", "売上総利益"),
         ("支払利息", "営業利益"),
         ("当期純利益", "売上高"),
+        ("特別損失", "税引前利益"),
+        ("当期純利益",),
         ("営業CF", "当期純利益"),
     ]
     p_units = [figures.TIMES, figures.PERCENT, figures.TIMES, figures.YEARS]
-    p_units += [figures.PERCENT] * 7 + [figures.TIMES]
+    p_units += [figures.PERCENT] * 8 + [figures.YEN, figures.TIMES]
     assert [result.series[0].unit for result in p_results.values()] == p_units
     for result in p_results.values():
         assert result.usedYears == YEARS
@@ -307,6 +324,8 @@ def test_004_SPEC_07_years_that_are_not_saved_are_missing(tmp_path):
 
     # BS-2 は、同じ業種の指定がなければ年度が欠けても「判定なし」。
     assert p_results.pop("BS-2").status == figures.NOT_JUDGED
+    # BS-11 は直近の年だけを見る。
+    assert p_results.pop("BS-11").mark == "○"
     # 10年で見る項目は、値のある年度の数で決まる。
     for ruleId in LONG_IDS:
         assert p_results.pop(ruleId).status == item_result.MISSING
@@ -1171,3 +1190,292 @@ def test_004_SPEC_08_undecided_long_rule_shows_only_numbers(tmp_path):
     assert p_result.status == figures.UNDECIDED
     assert p_result.mark is None
     assert len(p_result.series[0].points) == 10
+
+
+def buildGoodwill(x_amounts, x_totalAssets=None, x_years=LONG_YEARS):
+    """のれんが x_amounts、資産合計が x_totalAssets（省くと毎年 10000）の会社。"""
+    return buildColumns(
+        x_years,
+        goodwill=x_amounts,
+        total_assets=x_totalAssets or [10000] * len(x_years),
+    )
+
+
+def test_004_AC_07_03_goodwill_of_zero_is_a_value(tmp_path):
+    p_result = judge(tmp_path, buildGoodwill([0] * 10))["BS-6"]
+
+    assert p_result.mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.gaps == ()
+    assert p_result.inputs == ("のれん", "資産合計")
+    assert [(series.label, series.unit) for series in p_result.series] == [
+        ("のれん", figures.YEN),
+        ("資産合計", figures.YEN),
+    ]
+    assert listValues(p_result.series[0]) == [Decimal(0)] * 10
+    assert p_result.usedYears == LONG_YEARS
+
+
+def test_004_SPEC_28_increase_from_zero_is_over_the_times(tmp_path):
+    p_result = judge(tmp_path, buildGoodwill([0] * 9 + [500]))["BS-6"]
+
+    assert p_result.mark == "×"
+
+
+def test_004_AC_22_04_one_jump_of_exactly_five_percent_of_assets_fails(tmp_path):
+    # 2020年度に 1000 が 1600（1.6倍）。増えた 600 は資産合計 12000 の 5%。
+    p_years = buildGoodwill([1000] * 4 + [1600] * 6, [12000] * 10)
+
+    p_result = judge(tmp_path, p_years)["BS-6"]
+
+    assert p_result.mark == "×"
+    assert p_result.status == item_result.HAS_VALUE
+
+
+def test_004_AC_22_05_jumps_that_meet_only_one_condition_pass(tmp_path):
+    # 1000→1500 は 1.5倍ちょうどで 5%。490→980 は 2倍で 4.9%。
+    p_amounts = [1000, 1500, 1500, 1500, 490, 980, 980, 980, 980, 980]
+
+    p_result = judge(tmp_path, buildGoodwill(p_amounts))["BS-6"]
+
+    assert p_result.mark == "○"
+
+
+def test_004_SPEC_28_assets_of_the_increased_year_are_used(tmp_path):
+    # 増えた年の資産合計に対しては 1%。前の年の資産合計なら 10%。
+    p_totals = [1000] * 4 + [10000] * 6
+
+    p_result = judge(tmp_path, buildGoodwill([100] * 4 + [200] * 6, p_totals))["BS-6"]
+
+    assert p_result.mark == "○"
+
+
+def test_004_SPEC_28_thresholds_come_from_the_rules(tmp_path):
+    p_years = buildGoodwill([1000] * 4 + [1400] * 6)
+    p_changes = {"BS-6": "{view: [配分], max_times: 1.3, min_asset_share: 0.04}"}
+
+    p_result = judge(tmp_path, p_years, p_changes)["BS-6"]
+
+    assert p_result.mark == "×"
+
+
+def test_004_SPEC_28_years_apart_are_not_compared(tmp_path):
+    # 2019年度の値がない。2018年度の 100 と 2020年度の 5000 は比べない。
+    p_amounts = [100, 100, 100, None, 5000, 5000, 5000, 5000, 5000, 5000]
+
+    p_result = judge(tmp_path, buildGoodwill(p_amounts))["BS-6"]
+
+    assert p_result.mark == "○"
+    assert p_result.notes == ("9年で計算",)
+
+
+def test_004_SPEC_28_four_years_of_goodwill_are_missing(tmp_path):
+    p_amounts = [None] * 6 + [100] * 4
+
+    p_result = judge(tmp_path, buildGoodwill(p_amounts))["BS-6"]
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert p_result.reasons == ("値のある年度が5未満",)
+    assert [gap.year for gap in p_result.gaps] == list(LONG_YEARS[:6])
+
+
+@pytest.mark.parametrize(
+    ("x_total", "x_status"),
+    [
+        (None, item_result.MISSING),
+        (
+            item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある"),
+            item_result.NEEDS_REVIEW,
+        ),
+    ],
+    ids=["missing", "needs-review"],
+)
+def test_004_SPEC_28_assets_of_a_compared_year_are_needed(tmp_path, x_total, x_status):
+    p_totals = [10000] * 10
+    p_totals[5] = x_total
+    p_years = buildColumns(goodwill=[100] * 10)
+    for year, total in zip(LONG_YEARS, p_totals, strict=True):
+        if total is not None:
+            p_years[year]["total_assets"] = total
+
+    p_result = judge(tmp_path, p_years)["BS-6"]
+
+    assert p_result.status == x_status
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("資産合計", 2021)]
+
+
+def test_004_SPEC_28_assets_of_the_first_year_are_not_needed(tmp_path):
+    p_years = buildGoodwill([100] * 10, [None] + [10000] * 9)
+
+    p_result = judge(tmp_path, p_years)["BS-6"]
+
+    assert p_result.mark == "○"
+    assert p_result.gaps == ()
+
+
+PREFERRED = "has_preferred_shares"
+SUBORDINATED = "has_subordinated_bonds"
+
+
+def judgeFlags(x_dataDir, x_preferred, x_subordinated, x_changes=None):
+    """直近の年の有無だけを変え、それより前の年は「あり」にして BS-11 を判定する。"""
+    p_older = {PREFERRED: "あり", SUBORDINATED: "あり"}
+    p_changesByYear = {year: p_older for year in YEARS[:-1]}
+    p_changesByYear[YEAR] = {PREFERRED: x_preferred, SUBORDINATED: x_subordinated}
+    return judge(x_dataDir, buildYears(p_changesByYear), x_changes)["BS-11"]
+
+
+def test_004_AC_22_06_neither_in_the_latest_year_passes(tmp_path):
+    p_result = judgeFlags(tmp_path, "なし", "なし")
+
+    assert p_result.mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.usedYears == (YEAR,)
+    assert p_result.inputs == ("優先株・種類株の有無", "劣後債の有無")
+    p_preferred, p_subordinated = p_result.series
+    assert p_preferred.unit == p_subordinated.unit == figures.FLAG
+    assert listValues(p_preferred) == ["あり"] * 4 + ["なし"]
+
+
+@pytest.mark.parametrize(
+    ("x_preferred", "x_subordinated"),
+    [("あり", "なし"), ("なし", "あり"), ("あり", None), (None, "あり")],
+)
+def test_004_AC_22_07_either_one_in_the_latest_year_fails(
+    tmp_path, x_preferred, x_subordinated
+):
+    p_result = judgeFlags(tmp_path, x_preferred, x_subordinated)
+
+    assert p_result.mark == "×"
+    assert p_result.status == item_result.HAS_VALUE
+
+
+@pytest.mark.parametrize(
+    ("x_preferred", "x_subordinated", "x_labels"),
+    [
+        ("なし", None, ["劣後債の有無"]),
+        (None, "なし", ["優先株・種類株の有無"]),
+        (None, None, ["優先株・種類株の有無", "劣後債の有無"]),
+    ],
+)
+def test_004_SPEC_07_unknown_flag_without_any_yes_is_missing(
+    tmp_path, x_preferred, x_subordinated, x_labels
+):
+    p_result = judgeFlags(tmp_path, x_preferred, x_subordinated)
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [gap.label for gap in p_result.gaps] == x_labels
+
+
+def test_004_SPEC_07_flag_that_needs_review_is_neither_pass_nor_fail(tmp_path):
+    p_review = item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある")
+
+    p_result = judgeFlags(tmp_path, p_review, "なし")
+
+    assert p_result.status == item_result.NEEDS_REVIEW
+    assert p_result.mark is None
+
+
+def test_004_SPEC_09_counting_years_do_not_stop_the_latest_year_rule(tmp_path):
+    p_result = judgeFlags(tmp_path, "なし", "なし", {"judge_years": "五"})
+
+    assert p_result.mark == "○"
+    assert p_result.series[0].points == ()
+    assert p_result.series[0].problem is not None
+
+
+def buildLosses(x_losses, x_values=VALUES):
+    """税引前利益 100 で、特別損失が YEARS の順に x_losses の会社。"""
+    p_changesByYear = {
+        year: {"extraordinary_loss": loss}
+        for year, loss in zip(YEARS, x_losses, strict=True)
+    }
+    return buildYears(p_changesByYear, x_values={**x_values, "income_before_tax": 100})
+
+
+@pytest.mark.parametrize(
+    ("x_losses", "x_mark"),
+    [([11, 11, 10, 10, 10], "○"), ([11, 11, 11, 10, 10], "×")],
+    ids=["twice", "three-times"],
+)
+def test_004_AC_22_13_years_with_large_extraordinary_loss(tmp_path, x_losses, x_mark):
+    p_result = judge(tmp_path, buildLosses(x_losses))["PL-8"]
+
+    assert p_result.mark == x_mark
+    assert p_result.status == item_result.HAS_VALUE
+
+
+def test_004_SPEC_10_year_without_profit_before_tax_is_over_the_share(tmp_path):
+    p_years = buildLosses([11, 0, 0, 0, 0])
+    p_years[2022]["income_before_tax"] = 0
+    p_years[2023]["income_before_tax"] = -100
+
+    p_result = judge(tmp_path, p_years)["PL-8"]
+
+    assert p_result.mark == "×"
+    assert p_result.reasons == ("2022年度は分母が0以下", "2023年度は分母が0以下")
+
+
+def test_004_SPEC_09_share_and_count_of_losses_come_from_the_rules(tmp_path):
+    p_changes = {"PL-8": "{view: [配分], loss_share: 0.20, max_count: 0}"}
+    p_exactDir = tmp_path / "exact"
+    p_overDir = tmp_path / "over"
+    p_exactDir.mkdir()
+    p_overDir.mkdir()
+
+    p_exact = judge(p_exactDir, buildLosses([20] * 5), p_changes)["PL-8"]
+    p_over = judge(p_overDir, buildLosses([21, 0, 0, 0, 0]), p_changes)["PL-8"]
+
+    assert p_exact.mark == "○"
+    assert p_over.mark == "×"
+
+
+def test_004_AC_22_14_owner_earnings_positive_in_all_years(tmp_path):
+    p_result = judge(tmp_path, buildYears())["CF-1"]
+
+    assert p_result.mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.usedYears == YEARS
+
+
+def test_004_AC_22_15_one_year_of_zero_owner_earnings_fails(tmp_path):
+    p_years = buildYears({2023: {"net_income": 0}})
+
+    p_result = judge(tmp_path, p_years)["CF-1"]
+
+    assert p_result.mark == "×"
+
+
+@pytest.mark.parametrize(
+    ("x_ruleId", "x_item", "x_label"),
+    [("PL-8", "extraordinary_loss", "特別損失"), ("CF-1", "net_income", "当期純利益")],
+)
+def test_004_SPEC_08_one_missing_year_of_the_recent_years_is_missing(
+    tmp_path, x_ruleId, x_item, x_label
+):
+    p_result = judge(tmp_path, buildYears({2022: {x_item: None}}))[x_ruleId]
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [(x_label, 2022)]
+
+
+@pytest.mark.parametrize("x_key", ["pass_years", "border_years"])
+def test_004_SPEC_08_passing_years_do_not_stop_rules_without_them(tmp_path, x_key):
+    p_results = judge(tmp_path, buildYears(), {x_key: "五"})
+
+    assert p_results["PL-8"].mark == "○"
+    assert p_results["CF-1"].mark == "○"
+
+
+def test_004_SPEC_08_no_recent_year_is_not_judged_as_passing(tmp_path):
+    p_changes = {"judge_years": 0, "pass_years": 0, "border_years": 0}
+
+    p_results = judge(tmp_path, buildYears(), p_changes)
+
+    for ruleId in ("PL-8", "CF-1"):
+        assert p_results[ruleId].status == item_result.MISSING
+        assert p_results[ruleId].mark is None
