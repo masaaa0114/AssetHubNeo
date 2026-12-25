@@ -1912,9 +1912,7 @@ def test_004_SPEC_22_line_and_years_come_from_the_rules(tmp_path):
         ({"BS-13": "{view: [配分]}"}, "BS-13"),
     ],
 )
-def test_004_SPEC_22_unreadable_rule_stops_the_judgement(
-    tmp_path, x_changes, x_ruleId
-):
+def test_004_SPEC_22_unreadable_rule_stops_the_judgement(tmp_path, x_changes, x_ruleId):
     p_result = judgeBuybacks(tmp_path, [5 * OKU] * 10, x_changes=x_changes)
 
     assert p_result.status == figures.UNREADABLE_RULE
