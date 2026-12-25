@@ -31,6 +31,7 @@ NUMBER_PATTERN = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 RATIO = "0以上の比率か倍率"
 COUNT = "0以上の整数"
 POSITIVE = "1以上の整数"
+SIGNED_RATIO = "マイナスもある比率"  # 長期国債利回りだけ（004-SPEC-18 の補足）
 
 # 番号ごとに必要な項目と値の種類（spec §3）。値そのものは持たない。
 COMMON_FIELDS = {
@@ -383,7 +384,7 @@ def readBondYield(x_node, x_unsupported):
         f"bond_yield.{key}" for key in p_nodes if key not in ("value", "date")
     ]
     p_value = takeChild(p_nodes, p_repeated, "value")
-    p_values = {} if isNull(p_value) else {"value": readNumber(p_value, RATIO)}
+    p_values = {} if isNull(p_value) else {"value": readNumber(p_value, SIGNED_RATIO)}
     if "date" not in p_nodes:
         return RuleValues(p_values)
     p_date = takeChild(p_nodes, p_repeated, "date")
@@ -436,9 +437,9 @@ def readNumber(x_node, x_kind):
     if not isPlainScalar(x_node) or not NUMBER_PATTERN.fullmatch(x_node.value):
         raise Unreadable("値の形が合わない")
     p_number = toNumber(x_node.value)
-    if x_kind != RATIO and not isinstance(p_number, int):
+    if x_kind in (COUNT, POSITIVE) and not isinstance(p_number, int):
         raise Unreadable("値の形が合わない")
-    if p_number < (1 if x_kind == POSITIVE else 0):
+    if x_kind != SIGNED_RATIO and p_number < (1 if x_kind == POSITIVE else 0):
         raise Unreadable("値の範囲が合わない")
     return p_number
 
