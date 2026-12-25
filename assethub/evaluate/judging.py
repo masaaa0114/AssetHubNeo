@@ -422,6 +422,23 @@ def judgeCompany(
     )
 
 
+def listProblemTexts(x_entries: tuple) -> tuple[str, ...]:
+    """読めないルールの文。重なりは除く。"""
+    return figures.joinUnique(
+        [figures.unreadableText(entry)]
+        for entry in x_entries
+        if isinstance(entry, rules.RuleProblem)
+    )
+
+
+def groupByYear(x_series: tuple[figures.Series, ...]) -> dict[int, tuple]:
+    """{年度: 推移の順の Figure}。推移はどれも同じ年度の並び。"""
+    return {
+        points[0][0]: tuple(figure for _, figure in points)
+        for points in zip(*(series.points for series in x_series), strict=True)
+    }
+
+
 def judgeLong(
     x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: LongRule
 ) -> Judgement:
@@ -441,21 +458,13 @@ def judgeLong(
         )
         for measure in (*x_rule.measures, *x_rule.shownMeasures)
     )
-    p_judged = p_series[: len(x_rule.measures)]
-    p_byYear = {
-        points[0][0]: tuple(figure for _, figure in points)
-        for points in zip(*(series.points for series in p_judged), strict=True)
-    }
+    p_byYear = groupByYear(p_series[: len(x_rule.measures)])
     p_used = {
         year: found
         for year, found in p_byYear.items()
         if all(figure.status == figures.HAS_VALUE for figure in found)
     }
-    p_problems = figures.joinUnique(
-        [figures.unreadableText(entry)]
-        for entry in (p_entry, *p_commonEntries.values())
-        if isinstance(entry, rules.RuleProblem)
-    )
+    p_problems = listProblemTexts((p_entry, *p_commonEntries.values()))
     p_judgement = Judgement(
         x_rule.rule_id,
         x_rule.label,
@@ -524,11 +533,7 @@ def judgeYearly(
         )
         for measure in x_rule.measures
     )
-    p_problems = figures.joinUnique(
-        [figures.unreadableText(entry)]
-        for entry in (p_entry, *p_yearEntries.values())
-        if isinstance(entry, rules.RuleProblem)
-    )
+    p_problems = listProblemTexts((p_entry, *p_yearEntries.values()))
     p_judgement = Judgement(
         x_rule.rule_id,
         x_rule.label,
