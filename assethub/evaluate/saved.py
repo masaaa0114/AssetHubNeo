@@ -1,11 +1,13 @@
 """1社分の保存データを読み、年度ごとの項目を Figure で返す（004-SPEC-02、06、07）。"""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
-from assethub.data import store
+from assethub.data import debt_schedule, items, store
+from assethub.data.extract import DASH, DEBT_SECTION, SCHEDULE_SECTIONS
 from assethub.data.items import ITEMS
 from assethub.evaluate import figures
 
@@ -15,6 +17,27 @@ NO_PRICES = "保存した株価がない"
 YEAR_NOT_SAVED = "この年度の保存がない"
 # 保存した符号を外して、大きさを使う項目。
 SPENDING_ITEMS = ("capex", "dividends_paid", "share_buybacks", "interest_expense")
+
+# 有利子負債（plan §1.5、spec §3「有利子負債の出し方」）。
+ITEM_MAP = items.load_item_map(Path(items.__file__).with_name("item_map.toml"))
+CURRENT_BORROWINGS = (
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+)
+LONG_TERM_ITEMS = ("long_term_borrowings", "bonds")
+# 借入の4科目と社債。
+BORROWINGS = (
+    "short_term_borrowings",
+    "commercial_papers",
+    "current_portion_of_long_term_borrowings",
+    *LONG_TERM_ITEMS,
+)
+LEASE = "lease_obligations"
+MERGED_LINE = "まとめた行"
+LEASE_LINE = "リース負債の行"
+LONG_TERM_LEASE = "1年超のリース"
+NO_LONG_TERM_LEASE = "長期のリース債務を確かめられない"
+NOT_SEPARATED = "まとめた行が流動と固定を分けていない"
 
 
 class CompanyFailure(Exception):
@@ -74,6 +97,175 @@ class SavedCompany:
 def buildNoValue(x_item, x_year, x_periodEnd, x_status, x_reason):
     p_gap = figures.Gap(ITEMS[x_item].label, x_year, x_periodEnd, x_status, x_reason)
     return figures.Figure(None, x_status, x_reason, gaps=(p_gap,))
+
+
+def totalDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
+    """有利子負債。sources は足した項目と行。"""
+    p_merged = listMergedLines(x_saved, x_year)
+    if not p_merged:
+        return addParts(
+            [itemPart(x_saved, x_year, item) for item in (*BORROWINGS, LEASE)]
+        )
+    p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_merged]
+    p_parts += uncoveredParts(x_saved, x_year, p_merged, BORROWINGS)
+    if not includesLease(p_merged):
+        p_parts += leaseParts(x_saved, x_year)
+    return addParts(p_parts)
+
+
+def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
+    """長期の有利子負債。流動と固定が1行にまとまった年度は「データ不足」。"""
+    p_merged = listMergedLines(x_saved, x_year)
+    if not p_merged:
+        p_parts = [itemPart(x_saved, x_year, item) for item in LONG_TERM_ITEMS]
+        return addParts(p_parts + [longTermLeasePart(x_saved, x_year)])
+    p_longLines = [
+        row for row in p_merged if "long_term_borrowings" in row.merged_items
+    ]
+    if any(set(row.merged_items) & set(CURRENT_BORROWINGS) for row in p_longLines):
+        p_periodEnd = x_saved.years[x_year].rows.period_end
+        p_gap = figures.Gap(
+            "長期の有利子負債", x_year, p_periodEnd, figures.MISSING, NOT_SEPARATED
+        )
+        return figures.Figure(None, figures.MISSING, NOT_SEPARATED, gaps=(p_gap,))
+    p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_longLines]
+    p_parts += uncoveredParts(x_saved, x_year, p_merged, LONG_TERM_ITEMS)
+    if not includesLease(p_longLines):
+        p_parts.append(longTermLeasePart(x_saved, x_year))
+    return addParts(p_parts)
+
+
+def addParts(x_parts: list[figures.Figure]) -> figures.Figure:
+    """足し合わせる値の合計。全部に値があるときだけ、sources をつなぐ。"""
+    p_total = figures.combine(lambda *x_values: sum(x_values, Decimal(0)), *x_parts)
+    if p_total.status != figures.HAS_VALUE:
+        return p_total
+    p_sources = tuple(source for part in x_parts for source in part.sources)
+    return replace(p_total, sources=p_sources)
+
+
+def listBalanceLines(x_saved: SavedCompany, x_year: int) -> list:
+    """明細と「－」を除いた行。同じ要素名の行は1つにする。"""
+    p_year = x_saved.years.get(x_year)
+    if p_year is None:
+        return []
+    p_lines = {
+        row.concept: row
+        for row in p_year.rows.rows
+        if row.section not in SCHEDULE_SECTIONS and row.written != DASH
+    }
+    return list(p_lines.values())
+
+
+def listMergedLines(x_saved: SavedCompany, x_year: int) -> list:
+    """借入の科目か社債を2つ以上含む行。"""
+    return [
+        row
+        for row in listBalanceLines(x_saved, x_year)
+        if len(set(row.merged_items) & set(BORROWINGS)) >= 2
+    ]
+
+
+def includesLease(x_lines: list) -> bool:
+    return any(LEASE in row.merged_items for row in x_lines)
+
+
+def uncoveredParts(x_saved, x_year, x_merged, x_items) -> list[figures.Figure]:
+    """どのまとめた行にも含まれない科目の値。「データ不足」の科目は足さない。"""
+    p_covered = {item for row in x_merged for item in row.merged_items}
+    p_parts = (
+        itemPart(x_saved, x_year, item) for item in x_items if item not in p_covered
+    )
+    return [part for part in p_parts if part.status != figures.MISSING]
+
+
+def itemPart(x_saved: SavedCompany, x_year: int, x_item: str) -> figures.Figure:
+    """45項目の1つの値と、その出どころ。"""
+    p_figure = x_saved.item(x_year, x_item)
+    if p_figure.status != figures.HAS_VALUE:
+        return p_figure
+    p_result = x_saved.years[x_year].items[x_item]
+    p_source = figures.RowSource(
+        ITEMS[x_item].label,
+        p_result.row_name,
+        p_figure.value,
+        p_result.doc_id,
+        *x_saved.origin(x_year, p_result.doc_id),
+    )
+    return replace(p_figure, sources=(p_source,))
+
+
+def linePart(x_saved, x_year, x_row, x_item) -> figures.Figure:
+    """書類の1行の値と、その出どころ。数値でない行は「要確認」。"""
+    # 値のない行は、明細表の「－」（0）か、数値として読めない行。
+    if x_row.value is None and x_row.written != DASH:
+        p_reason = f"数値として読めない：{x_row.written}"
+        p_periodEnd = x_saved.years[x_year].rows.period_end
+        p_gap = figures.Gap(
+            x_row.row_name, x_year, p_periodEnd, figures.NEEDS_REVIEW, p_reason
+        )
+        return figures.Figure(None, figures.NEEDS_REVIEW, p_reason, gaps=(p_gap,))
+    p_amount = Decimal(x_row.value or 0)
+    p_source = figures.RowSource(
+        x_item,
+        x_row.row_name,
+        p_amount,
+        x_row.doc_id,
+        x_row.source,
+        x_row.fetched_at,
+    )
+    return figures.Figure(p_amount, figures.HAS_VALUE, sources=(p_source,))
+
+
+def listLeaseLines(x_saved: SavedCompany, x_year: int, x_slots: slice) -> list:
+    """対応表のリース債務の要素名の行。x_slots は流動、固定の順の範囲。"""
+    p_year = x_saved.years.get(x_year)
+    if p_year is None:
+        return []
+    p_slots = ITEM_MAP.parts(LEASE, p_year.rows.standard)[x_slots]
+    p_concepts = {concept for slot in p_slots for concept in slot}
+    return [
+        row for row in listBalanceLines(x_saved, x_year) if row.concept in p_concepts
+    ]
+
+
+def leaseParts(x_saved: SavedCompany, x_year: int) -> list[figures.Figure]:
+    """流動と固定のリース負債の行。なければ保存したリース債務の値。"""
+    p_lines = listLeaseLines(x_saved, x_year, slice(None))
+    if not p_lines:
+        return [itemPart(x_saved, x_year, LEASE)]
+    return [linePart(x_saved, x_year, row, LEASE_LINE) for row in p_lines]
+
+
+def longTermLeasePart(x_saved: SavedCompany, x_year: int) -> figures.Figure:
+    """固定負債の行、明細表の1年超の行、リース債務が0の順で確かめる。"""
+    p_lines = listLeaseLines(x_saved, x_year, slice(1, None))
+    p_year = x_saved.years.get(x_year)
+    if not p_lines and p_year is not None:
+        p_lines = [row for row in p_year.rows.rows if isLongTermLeaseSchedule(row)]
+    if p_lines:
+        return addParts(
+            [linePart(x_saved, x_year, row, LONG_TERM_LEASE) for row in p_lines]
+        )
+    p_lease = itemPart(x_saved, x_year, LEASE)
+    if p_year is None or p_lease.value == 0:
+        return p_lease
+    p_gap = figures.Gap(
+        "長期のリース債務",
+        x_year,
+        p_year.rows.period_end,
+        figures.MISSING,
+        NO_LONG_TERM_LEASE,
+    )
+    return figures.Figure(None, figures.MISSING, NO_LONG_TERM_LEASE, gaps=(p_gap,))
+
+
+def isLongTermLeaseSchedule(x_row) -> bool:
+    """借入金等明細表の、1年超のリースの行か。"""
+    if x_row.section != DEBT_SECTION or x_row.row_name is None:
+        return False
+    p_line = debt_schedule.classify(x_row.row_name)
+    return p_line == debt_schedule.ScheduleLine(LEASE, "noncurrent")
 
 
 def fiscalYear(x_periodEnd: date) -> int:

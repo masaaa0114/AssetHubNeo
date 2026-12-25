@@ -4,7 +4,7 @@
 """
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from operator import truediv
 
@@ -53,7 +53,7 @@ class RowSource:
     amount: Decimal
     doc_id: str | None
     source: str
-    fetched_at: str
+    fetched_at: datetime
 
 
 @dataclass(frozen=True)
