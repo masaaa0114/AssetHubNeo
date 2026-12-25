@@ -168,6 +168,13 @@ def buildRules(x_contextDir, x_changes=None, x_documentVersion="1.0"):
     return rules.readRules(x_contextDir)
 
 
+def writeComparisonDocument(x_contextDir):
+    """版だけを書いた rules-comparison.md。buildRules より前に書く。"""
+    (x_contextDir / rules.COMPARISON_FILE).write_text(
+        "---\nversion: 1\n---\n", encoding="utf-8"
+    )
+
+
 def buildDocId(x_code, x_periodEnd):
     return f"S{x_code}{x_periodEnd:%y%m}"
 
