@@ -303,6 +303,11 @@ def uncoveredBondParts(
     )
     if includesBonds(p_sideLines) or not (includesBonds(x_merged) or p_isSavedMissing):
         return []
+    return bondLineParts(x_saved, x_year, x_isNoncurrent)
+
+
+def bondLineParts(x_saved, x_year, x_isNoncurrent) -> list[figures.Figure]:
+    """固定負債（x_isNoncurrent が False なら流動負債）の社債の行の値。"""
     return [
         linePart(x_saved, x_year, row, BOND_LINE)
         for row in listBondLines(x_saved, x_year, x_isNoncurrent)
@@ -319,9 +324,9 @@ def longTermBondParts(x_saved: SavedCompany, x_year: int) -> list[figures.Figure
     p_usesRows = (
         p_bonds.status in (figures.HAS_VALUE, figures.MISSING) and p_bonds.value != 0
     )
-    p_noncurrent = listBondLines(x_saved, x_year, x_isNoncurrent=True)
+    p_noncurrent = bondLineParts(x_saved, x_year, x_isNoncurrent=True)
     if p_usesRows and p_noncurrent:
-        return [linePart(x_saved, x_year, row, BOND_LINE) for row in p_noncurrent]
+        return p_noncurrent
     if p_bonds.status != figures.HAS_VALUE or p_bonds.value == 0:
         return [p_bonds]
     if isCurrentBondsOnly(x_saved, x_year, p_bonds.value):
