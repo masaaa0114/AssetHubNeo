@@ -171,11 +171,11 @@ def buildStrength(
     p_indicators = x_evaluation.indicators
     return [
         ["## 6. 財務の健全性と稼ぐ力"],
-        *buildProfitability(p_indicators),
+        *buildProfitability(x_run, p_indicators),
         *buildCashAndSafety(p_indicators),
         *buildCapitalUse(x_evaluation),
         *buildMultiples(x_evaluation),
-        *buildOwnerEarnings(x_evaluation),
+        *buildOwnerEarnings(x_run, x_evaluation),
         *buildJudgements(x_run, x_evaluation),
         buildTotal(x_evaluation),
     ]
@@ -193,7 +193,33 @@ def buildSeriesTable(*x_series: figures.Series) -> list[str]:
     return markdown.buildTable(p_header, p_rows)
 
 
-def buildProfitability(x_indicators: indicators.Indicators) -> list[list[str]]:
+def labelWithYears(
+    x_rules: rules.Rules,
+    x_ruleId: str,
+    x_key: str,
+    x_template: str,
+    x_fallback: str,
+) -> str:
+    """ルールの年数を入れた見出し。読めなければ、年数を書かない x_fallback。"""
+    p_entry = x_rules.get(x_ruleId)
+    if isinstance(p_entry, rules.RuleProblem):
+        return x_fallback
+    return x_template.format(p_entry.values[x_key])
+
+
+def buildProfitability(
+    x_run: run.EvaluateRun, x_indicators: indicators.Indicators
+) -> list[list[str]]:
+    p_averageLabel, p_lowestLabel = (
+        labelWithYears(
+            x_run.rules,
+            "common.long_years",
+            "long_years",
+            f"ROE の{{}}年{kind}",
+            f"ROE の長期{kind}",
+        )
+        for kind in ("平均", "最低")
+    )
     p_average = formatCell(x_indicators.averageReturnOnEquity, figures.PERCENT)
     p_lowest = formatCell(x_indicators.lowestReturnOnEquity, figures.PERCENT)
     return [
@@ -204,8 +230,8 @@ def buildProfitability(x_indicators: indicators.Indicators) -> list[list[str]]:
             x_indicators.returnsOnEquity,
         ),
         [
-            f"- ROE の10年平均：{p_average}",
-            f"- ROE の10年最低：{p_lowest}",
+            f"- {p_averageLabel}：{p_average}",
+            f"- {p_lowestLabel}：{p_lowest}",
             f"- ROIC：{ROIC}",
         ],
     ]
@@ -285,14 +311,19 @@ def buildMultiples(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
     ]
 
 
-def buildOwnerEarnings(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
+def buildOwnerEarnings(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[list[str]]:
+    p_averageLabel = labelWithYears(
+        x_run.rules, "B-501", "base_years", "直近{}年の平均", "直近の平均"
+    )
     p_latest = formatCell(x_evaluation.indicators.ownerEarnings, figures.YEN)
     p_average = formatCell(x_evaluation.valuation.baseEarnings, figures.YEN)
     return [
         ["### オーナー・アーニングス"],
         [
             f"- 直近の年の値：{p_latest}",
-            f"- 直近5年の平均：{p_average}",
+            f"- {p_averageLabel}：{p_average}",
             f"- {ESTIMATE_TEXT}",
         ],
     ]
@@ -318,7 +349,13 @@ def buildJudgements(
         "ID",
         "項目",
         "実績値（直近）",
-        "推移（直近5年）",
+        labelWithYears(
+            x_run.rules,
+            "common.judge_years",
+            "judge_years",
+            "推移（直近{}年）",
+            "推移（直近）",
+        ),
         "判定",
         "理由と印",
     )
@@ -427,16 +464,30 @@ def buildPricing(
         p_lines.append(f"- 価格に足りない項目と年度：{p_missing}")
     p_conservative = formatCell(p_valuation.conservative, figures.VALUE_PER_SHARE)
     p_standard = formatCell(p_valuation.standard, figures.VALUE_PER_SHARE)
+    p_growthLabel = labelWithYears(
+        x_run.rules,
+        "B-501",
+        "forecast_years",
+        "g1（最初の{}年の成長率）",
+        "g1（予測期間の成長率）",
+    )
+    p_terminalLabel = labelWithYears(
+        x_run.rules,
+        "B-501",
+        "forecast_years",
+        "g2（{}年より先の成長率）",
+        "g2（予測期間より先の成長率）",
+    )
     p_lines += [
         f"- 価格の区分：{describeZone(p_valuation)}",
         f"- 保守的な価値：{p_conservative}",
         f"- 標準の価値：{p_standard}",
         f"- 安全域：{formatCell(p_valuation.safetyMargin, figures.PERCENT)}",
         f"- 基準オーナー収益：{formatCell(p_valuation.baseEarnings, figures.YEN)}",
-        f"- g1（最初の10年の成長率）：{formatCell(p_valuation.growth, figures.PERCENT)}",
+        f"- {p_growthLabel}：{formatCell(p_valuation.growth, figures.PERCENT)}",
         describeRates("割引率", p_rates.conservativeDiscount, p_rates.standardDiscount),
         describeRates(
-            "g2（10年より先の成長率）",
+            p_terminalLabel,
             p_rates.conservativeTerminal,
             p_rates.standardTerminal,
         ),
