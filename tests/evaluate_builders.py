@@ -81,6 +81,11 @@ def buildCommonRules(x_contextDir, x_changes=None):
 
 # spec §3 の判定のルール。判定を作った番号だけを書く。
 RULE_LINES = {
+    "BS-1": "{view: [安全, 堀], min: 1.0}",
+    "BS-5": "{view: [堀, 安全], max: 1.0}",
+    "BS-9": "{view: [安全, 堀], max: 4}",
+    "BS-10": "{view: [安全, 堀], below: 0.80}",
+    "BS-14": "{view: [堀], roe_min: 0.15, debt_ratio_below: 0.80}",
     "PL-1": "{view: [堀], min: 0.40}",
     "PL-2": "{view: [堀], below: 0.30}",
     "PL-4": "{view: [堀], below: 0.10}",

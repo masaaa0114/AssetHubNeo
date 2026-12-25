@@ -15,10 +15,35 @@ CODE = "80010"
 YEAR = 2025
 YEARS = (2021, 2022, 2023, 2024, 2025)
 OPERATING_SECTION = "jppfs_cor:NetCashProvidedByUsedInOperatingActivities"
-RULE_IDS = ["PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "CF-3"]
+BS_IDS = ["BS-1", "BS-5", "BS-9", "BS-10", "BS-14"]
+RULE_IDS = [*BS_IDS, "PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "CF-3"]
+OKU = 100_000_000
+# 有利子負債の6項目がすべて 0。
+NO_DEBT = {
+    "short_term_borrowings": 0,
+    "commercial_papers": 0,
+    "current_portion_of_long_term_borrowings": 0,
+    "long_term_borrowings": 0,
+    "bonds": 0,
+    "lease_obligations": 0,
+}
 
 # どの項目も目安を満たす値。
 VALUES = {
+    "cash_and_deposits": 300,
+    "securities": 100,  # BS-1 は 400÷300
+    "short_term_borrowings": 50,
+    "commercial_papers": 0,
+    "current_portion_of_long_term_borrowings": 50,
+    "long_term_borrowings": 100,
+    "bonds": 100,  # BS-9 は 200÷250
+    "lease_obligations": 0,
+    "capex": -200,  # BS-5 は 200÷300
+    "property_plant_equipment": 700,
+    "total_liabilities": 500,
+    "net_assets": 900,
+    "treasury_shares": -100,  # BS-10 は 500÷1000
+    "equity": 1000,  # ROE は 0.25
     "net_sales": 1000,
     "gross_profit": 500,  # PL-1 は 0.5
     "sga_expenses": 100,  # PL-2 は 0.2
@@ -93,6 +118,11 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         (result.label, result.mark, result.status, result.view)
         for result in p_results.values()
     ] == [
+        ("現金と有利子負債", "○", item_result.HAS_VALUE, ("安全", "堀")),
+        ("有形固定資産と設備投資", "○", item_result.HAS_VALUE, ("堀", "安全")),
+        ("長期負債の返済年数", "○", item_result.HAS_VALUE, ("安全", "堀")),
+        ("調整後 負債資本比率", "○", item_result.HAS_VALUE, ("安全", "堀")),
+        ("ROE", "○", item_result.HAS_VALUE, ("堀",)),
         ("粗利率", "○", item_result.HAS_VALUE, ("堀",)),
         ("販管費率", "○", item_result.HAS_VALUE, ("堀",)),
         ("減価償却費", "○", item_result.HAS_VALUE, ("堀",)),
@@ -108,6 +138,11 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
     p_results = judge(tmp_path, p_years)
 
     assert [result.inputs for result in p_results.values()] == [
+        ("現金及び預金", "有価証券", "有利子負債"),
+        ("有形固定資産の取得による支出", "営業CF", "有形固定資産"),
+        ("長期の有利子負債", "当期純利益"),
+        ("負債合計", "純資産合計", "自己株式"),
+        ("当期純利益", "自己資本", "負債合計", "純資産合計", "自己株式"),
         ("売上総利益", "売上高"),
         ("販売費及び一般管理費", "売上総利益"),
         ("減価償却費", "売上総利益"),
@@ -115,7 +150,8 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
         ("当期純利益", "売上高"),
         ("営業CF", "当期純利益"),
     ]
-    p_units = [figures.PERCENT] * 5 + [figures.TIMES]
+    p_units = [figures.TIMES, figures.TIMES, figures.YEARS]
+    p_units += [figures.PERCENT] * 7 + [figures.TIMES]
     assert [result.series[0].unit for result in p_results.values()] == p_units
     for result in p_results.values():
         assert result.usedYears == YEARS
@@ -376,3 +412,259 @@ def test_004_SPEC_09_undecided_rule_shows_only_numbers(tmp_path):
     assert p_result.gaps == ()
     assert len(p_result.series[0].points) == 5
     assert p_results["PL-6"].mark == "○"
+
+
+def judgeSplit(x_dataDir, x_first, x_second, x_changes=None):
+    """2つの会社の値を、別のフォルダに保存して判定する。"""
+    p_results = []
+    for name, values in (("first", x_first), ("second", x_second)):
+        p_dir = x_dataDir / name
+        p_dir.mkdir()
+        p_results.append(judge(p_dir, values, x_changes))
+    return p_results
+
+
+def listValues(x_series):
+    return [figure.value for _, figure in x_series.points]
+
+
+def test_004_AC_03_02_roe_threshold_comes_from_the_rules(tmp_path):
+    p_years = buildYears(x_values={**VALUES, "net_income": 150})
+    p_exactDir = tmp_path / "exact"
+    p_raisedDir = tmp_path / "raised"
+    p_exactDir.mkdir()
+    p_raisedDir.mkdir()
+    p_changes = {"BS-14": "{view: [堀], roe_min: 0.16, debt_ratio_below: 0.80}"}
+
+    p_exact = judge(p_exactDir, p_years)
+    p_raised = judge(p_raisedDir, p_years, p_changes)
+
+    p_roe, p_debtRatio = p_exact["BS-14"].series
+    assert listValues(p_roe) == [Decimal("0.15")] * 5
+    assert listValues(p_debtRatio) == [Decimal("0.5")] * 5
+    assert p_exact["BS-14"].mark == "○"
+    assert p_raised["BS-14"].mark == "×"
+
+
+def test_004_AC_22_01_capex_up_to_operating_cash_flow_is_met(tmp_path):
+    p_equal = buildYears(x_values={**VALUES, "capex": -300})
+    p_over = buildYears(x_values={**VALUES, "capex": -301})
+
+    p_equalResults, p_overResults = judgeSplit(tmp_path, p_equal, p_over)
+
+    assert p_equalResults["BS-5"].mark == "○"
+    assert p_overResults["BS-5"].mark == "×"
+
+
+@pytest.mark.parametrize("x_operatingCf", [0, -100])
+def test_004_SPEC_10_operating_cash_flow_not_positive_is_not_met(
+    tmp_path, x_operatingCf
+):
+    p_values = {**VALUES, "capex": 0, "operating_cf": x_operatingCf}
+
+    p_result = judge(tmp_path, buildYears(x_values=p_values))["BS-5"]
+
+    assert p_result.mark == "×"
+    assert p_result.reasons == tuple(f"{year}年度は分母が0以下" for year in YEARS)
+
+
+def test_004_SPEC_09_tangible_assets_are_shown_but_not_judged(tmp_path):
+    p_years = buildYears({2023: {"property_plant_equipment": None}})
+
+    p_result = judge(tmp_path, p_years)["BS-5"]
+
+    p_ratio, p_assets = p_result.series
+    assert (p_assets.label, p_assets.unit) == ("有形固定資産", figures.YEN)
+    assert listValues(p_assets) == [700, 700, None, 700, 700]
+    assert len(p_ratio.points) == 5
+    assert p_result.mark == "○"
+    assert p_result.gaps == ()
+
+
+def buildDebtYears(x_longTermLease, x_currentLease=0):
+    """長期借入金 200億円、社債 100億円、当期純利益 100億円の5年。"""
+    return buildYears(
+        x_values={
+            **VALUES,
+            "long_term_borrowings": 200 * OKU,
+            "bonds": 100 * OKU,
+            "lease_obligations": x_longTermLease + x_currentLease,
+            "net_income": 100 * OKU,
+        }
+    )
+
+
+def buildLeaseRows(x_buildRows):
+    """{年度: 行}。x_buildRows は書類 ID から行の並びを作る。"""
+    return {
+        year: x_buildRows(builders.buildDocId(CODE, date(year + 1, 3, 31)))
+        for year in YEARS
+    }
+
+
+def buildLeaseLineRows(x_amount):
+    return buildLeaseRows(
+        lambda x_docId: [
+            builders.buildLine("jppfs_cor:LeaseObligationsNCL", x_amount, x_docId)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("x_lease", "x_mark"),
+    [(100 * OKU, "○"), (101 * OKU, "×")],
+    ids=["004-AC-34-01", "004-AC-34-02"],
+)
+def test_004_AC_34_01_and_004_AC_34_02_four_years_include_the_lease(
+    tmp_path, x_lease, x_mark
+):
+    p_rows = buildLeaseLineRows(x_lease)
+
+    p_results = judge(tmp_path, buildDebtYears(x_lease), x_rowsByYear=p_rows)
+
+    assert p_results["BS-9"].mark == x_mark
+
+
+def test_004_AC_34_03_long_term_lease_comes_from_the_schedule(tmp_path):
+    p_rows = buildLeaseRows(
+        lambda x_docId: [
+            builders.buildLine("jppfs_cor:LeaseObligationsCL", 900 * OKU, x_docId),
+            builders.buildScheduleLine(
+                1, "1年以内に返済予定のリース債務", 900 * OKU, x_docId
+            ),
+            builders.buildScheduleLine(
+                2, "リース債務(1年以内に返済予定のものを除く。)", 100 * OKU, x_docId
+            ),
+        ]
+    )
+    p_years = buildDebtYears(100 * OKU, 900 * OKU)
+
+    p_result = judge(tmp_path, p_years, x_rowsByYear=p_rows)["BS-9"]
+
+    assert listValues(p_result.series[0]) == [Decimal(4)] * 5
+    assert p_result.mark == "○"
+
+
+def test_004_SPEC_26_unconfirmed_long_term_lease_is_missing(tmp_path):
+    p_years = buildYears(x_values={**VALUES, "lease_obligations": 50})
+
+    p_result = judge(tmp_path, p_years)["BS-9"]
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert {gap.label for gap in p_result.gaps} == {"長期のリース債務"}
+
+
+def test_004_SPEC_26_merged_line_without_separation_is_missing(tmp_path):
+    p_merged = (
+        "short_term_borrowings",
+        "current_portion_of_long_term_borrowings",
+        "long_term_borrowings",
+        "bonds",
+    )
+    p_rows = buildLeaseRows(
+        lambda x_docId: [
+            builders.buildLine(
+                "BondsAndBorrowings", 300, x_docId, merged_items=p_merged
+            )
+        ]
+    )
+
+    p_results = judge(tmp_path, buildYears(), x_rowsByYear=p_rows)
+
+    assert p_results["BS-9"].status == item_result.MISSING
+    assert p_results["BS-9"].mark is None
+    assert p_results["BS-1"].mark == "○"
+
+
+def test_004_SPEC_10_loss_makes_the_repayment_years_not_met(tmp_path):
+    p_years = buildYears(x_values={**VALUES, "net_income": -10})
+
+    p_result = judge(tmp_path, p_years)["BS-9"]
+
+    assert p_result.mark == "×"
+    assert p_result.reasons == tuple(f"{year}年度は分母が0以下" for year in YEARS)
+
+
+@pytest.mark.parametrize(("x_liabilities", "x_mark"), [(800, "×"), (799, "○")])
+def test_004_SPEC_09_boundary_of_adjusted_debt_ratio(tmp_path, x_liabilities, x_mark):
+    p_years = buildYears(x_values={**VALUES, "total_liabilities": x_liabilities})
+
+    p_results = judge(tmp_path, p_years)
+
+    assert p_results["BS-10"].mark == x_mark
+
+
+def test_004_AC_22_09_roe_and_debt_ratio_met_in_four_years(tmp_path):
+    p_years = buildYears({2023: {"equity": 2000}})
+
+    p_result = judge(tmp_path, p_years)["BS-14"]
+
+    assert [(series.label, series.unit) for series in p_result.series] == [
+        ("ROE", figures.PERCENT),
+        ("調整後 負債資本比率", figures.PERCENT),
+    ]
+    assert p_result.mark == "○"
+
+
+def test_004_SPEC_09_both_values_must_be_met_in_the_same_year(tmp_path):
+    p_lowRoe = {"equity": 2000}
+    p_highDebt = {"total_liabilities": 900}
+    p_years = buildYears(
+        {2021: p_lowRoe, 2022: p_lowRoe, 2023: p_highDebt, 2024: p_highDebt}
+    )
+
+    p_results = judge(tmp_path, p_years)
+
+    assert p_results["BS-14"].mark == "×"
+
+
+def test_004_AC_22_10_debt_ratio_of_exactly_point_eight_fails(tmp_path):
+    p_values = {**VALUES, "net_income": 200, "total_liabilities": 800}
+
+    p_result = judge(tmp_path, buildYears(x_values=p_values))["BS-14"]
+
+    assert listValues(p_result.series[0]) == [Decimal("0.2")] * 5
+    assert listValues(p_result.series[1]) == [Decimal("0.8")] * 5
+    assert p_result.mark == "×"
+
+
+def test_004_SPEC_09_missing_second_value_stops_the_judgement(tmp_path):
+    p_years = buildYears({2022: {"treasury_shares": None}})
+
+    p_result = judge(tmp_path, p_years)["BS-14"]
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("自己株式", 2022)]
+
+
+def test_004_AC_27_04_no_debt_is_met_with_reason(tmp_path):
+    p_values = {**VALUES, **NO_DEBT, "cash_and_deposits": 0, "securities": 0}
+
+    p_result = judge(tmp_path, buildYears(x_values=p_values))["BS-1"]
+
+    assert p_result.mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.reasons == ("借金がない",)
+    assert not any("分母が0以下" in text for text in listReasonsAndNotes(p_result))
+
+
+def test_004_AC_27_05_missing_debt_is_not_treated_as_no_debt(tmp_path):
+    p_values = {**VALUES, **NO_DEBT, "long_term_borrowings": None}
+
+    p_result = judge(tmp_path, buildYears(x_values=p_values))["BS-1"]
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert {gap.label for gap in p_result.gaps} == {"長期借入金"}
+    assert "借金がない" not in listReasonsAndNotes(p_result)
+
+
+@pytest.mark.parametrize(("x_cash", "x_mark"), [(200, "○"), (199, "×")])
+def test_004_SPEC_09_boundary_of_cash_to_debt(tmp_path, x_cash, x_mark):
+    p_years = buildYears(x_values={**VALUES, "cash_and_deposits": x_cash})
+
+    p_results = judge(tmp_path, p_years)
+
+    assert p_results["BS-1"].mark == x_mark
