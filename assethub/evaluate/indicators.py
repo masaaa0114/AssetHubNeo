@@ -87,16 +87,11 @@ def buildIndicators(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Indica
     p_latest = x_saved.latestYear
     p_judgeYears = x_rules.get("common.judge_years")
 
-    def buildSeries(x_label, x_unit, x_function):
-        if isinstance(p_judgeYears, rules.RuleProblem):
-            p_problem = figures.unreadableText(p_judgeYears)
-            return figures.Series(x_label, x_unit, (), p_problem)
-        p_years = listRecentYears(x_saved, p_judgeYears.values["judge_years"])
-        p_points = tuple((year, x_function(x_saved, year)) for year in p_years)
-        return figures.Series(x_label, x_unit, p_points)
+    def buildRecentSeries(x_label, x_unit, x_function):
+        return buildSeries(x_saved, p_judgeYears, x_label, x_unit, x_function)
 
     def buildItemSeries(x_label, x_item):
-        return buildSeries(
+        return buildRecentSeries(
             x_label,
             figures.YEN,
             lambda x_company, x_year: x_company.item(x_year, x_item),
@@ -105,11 +100,15 @@ def buildIndicators(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Indica
     p_average, p_lowest = summarizeReturnOnEquity(x_saved, x_rules)
     p_debt = saved.totalDebt(x_saved, p_latest)
     return Indicators(
-        grossMargins=buildSeries("粗利率", figures.PERCENT, grossMargin),
-        operatingMargins=buildSeries("営業利益率", figures.PERCENT, operatingMargin),
-        returnsOnEquity=buildSeries("ROE", figures.PERCENT, returnOnEquity),
-        freeCashFlows=buildSeries("FCF", figures.YEN, freeCashFlow),
-        cashConversions=buildSeries("営業CF÷当期純利益", figures.TIMES, cashConversion),
+        grossMargins=buildRecentSeries("粗利率", figures.PERCENT, grossMargin),
+        operatingMargins=buildRecentSeries(
+            "営業利益率", figures.PERCENT, operatingMargin
+        ),
+        returnsOnEquity=buildRecentSeries("ROE", figures.PERCENT, returnOnEquity),
+        freeCashFlows=buildRecentSeries("FCF", figures.YEN, freeCashFlow),
+        cashConversions=buildRecentSeries(
+            "営業CF÷当期純利益", figures.TIMES, cashConversion
+        ),
         capex=buildItemSeries("設備投資", "capex"),
         shareBuybacks=buildItemSeries("自己株式の取得", "share_buybacks"),
         dividendsPaid=buildItemSeries("配当", "dividends_paid"),
@@ -128,6 +127,22 @@ def buildIndicators(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Indica
         latestOperatingMargin=operatingMargin(x_saved, p_latest),
         latestReturnOnEquity=returnOnEquity(x_saved, p_latest),
     )
+
+
+def buildSeries(
+    x_saved: saved.SavedCompany,
+    x_judgeYears: rules.RuleValues | rules.RuleProblem,
+    x_label: str,
+    x_unit: str,
+    x_function,
+) -> figures.Series:
+    """直近の年数分の推移。x_judgeYears は common.judge_years のルール。"""
+    if isinstance(x_judgeYears, rules.RuleProblem):
+        p_problem = figures.unreadableText(x_judgeYears)
+        return figures.Series(x_label, x_unit, (), p_problem)
+    p_years = listRecentYears(x_saved, x_judgeYears.values["judge_years"])
+    p_points = tuple((year, x_function(x_saved, year)) for year in p_years)
+    return figures.Series(x_label, x_unit, p_points)
 
 
 def listRecentYears(x_saved: saved.SavedCompany, x_count: int) -> range:

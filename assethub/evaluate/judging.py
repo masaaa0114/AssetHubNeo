@@ -129,7 +129,13 @@ def judgeYearly(
 ) -> Judgement:
     p_entry = x_rules.get(x_rule.rule_id)
     p_yearEntries = {key: x_rules.get(f"common.{key}") for key in YEAR_KEYS}
-    p_series = buildSeries(x_saved, x_rule, p_yearEntries["judge_years"])
+    p_series = indicators.buildSeries(
+        x_saved,
+        p_yearEntries["judge_years"],
+        x_rule.label,
+        x_rule.unit,
+        x_rule.calculate,
+    )
     p_problems = figures.joinUnique(
         [figures.unreadableText(entry)]
         for entry in (p_entry, *p_yearEntries.values())
@@ -152,18 +158,6 @@ def judgeYearly(
     p_passYears = p_yearEntries["pass_years"].values["pass_years"]
     p_borderYears = p_yearEntries["border_years"].values["border_years"]
     return countYears(p_judgement, p_entry, p_passYears, p_borderYears)
-
-
-def buildSeries(
-    x_saved: saved.SavedCompany, x_rule: YearlyRule, x_judgeYears
-) -> figures.Series:
-    """直近の年数分の値。x_judgeYears は common.judge_years のルール。"""
-    if isinstance(x_judgeYears, rules.RuleProblem):
-        p_problem = figures.unreadableText(x_judgeYears)
-        return figures.Series(x_rule.label, x_rule.unit, (), p_problem)
-    p_years = indicators.listRecentYears(x_saved, x_judgeYears.values["judge_years"])
-    p_points = tuple((year, x_rule.calculate(x_saved, year)) for year in p_years)
-    return figures.Series(x_rule.label, x_rule.unit, p_points)
 
 
 def countYears(
@@ -192,8 +186,7 @@ def countYears(
             return replace(p_judgement, status=status)
     ((p_key, p_limit),) = x_entry.values.items()
     p_metCount = sum(
-        figure.status == figures.HAS_VALUE
-        and COMPARATORS[p_key](figure.value, p_limit)
+        figure.status == figures.HAS_VALUE and COMPARATORS[p_key](figure.value, p_limit)
         for figure in p_figures
     )
     if p_metCount >= x_passYears:
