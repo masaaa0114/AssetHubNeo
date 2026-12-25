@@ -355,11 +355,7 @@ def judgeYearly(
                 reasons=("同じ業種の指定がない",),
                 view=p_entry.view,
             )
-        # 値のある会社がない年度は、自社にも値がないので目安を使わない。
-        p_thresholds = [
-            {"max": x_peerMedians[year].median} if year in x_peerMedians else {}
-            for year in p_judgement.usedYears
-        ]
+        p_thresholds = listPeerThresholds(p_judgement.usedYears, x_peerMedians)
         p_lacking = listYearsWithoutPeers(x_saved, p_judgement, x_peerMedians)
     return countYears(
         p_judgement,
@@ -370,6 +366,19 @@ def judgeYearly(
         p_passYears,
         p_borderYears,
     )
+
+
+def listPeerThresholds(
+    x_years: tuple[int, ...], x_peerMedians: dict[int, PeerMedian]
+) -> list[dict]:
+    """年度ごとの目安（中央値以下）。
+
+    値のある会社がない年度は、自社にも値がないので、目安を使わない。
+    """
+    return [
+        {"max": x_peerMedians[year].median} if year in x_peerMedians else {}
+        for year in x_years
+    ]
 
 
 def listYearsWithoutPeers(
@@ -430,16 +439,17 @@ def countYears(
     x_thresholds は年度ごとの目安。x_lacking は、比べる相手が足りない年度。
     """
     p_years = listCheckedYears(x_rule, x_judgement.series)
-    p_figures = [figure for year in p_years for _, figure in year]
-    p_figures += x_lacking
+    p_ownFigures = [figure for year in p_years for _, figure in year]
+    p_figures = [*p_ownFigures, *x_lacking]
     p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
+    # 分母が0以下の年度は、満たさない年に数える（004-SPEC-10）。
+    p_uncomputable = [
+        figure for figure in p_ownFigures if figure.status == figures.UNCOMPUTABLE
+    ]
     p_judgement = replace(
         x_judgement,
-        # 分母が0以下の年度は、満たさない年に数える（004-SPEC-10）。
         reasons=figures.joinUnique(
-            [figure.reason]
-            for figure in p_figures
-            if figure.status == figures.UNCOMPUTABLE or figure in x_lacking
+            [figure.reason] for figure in (*p_uncomputable, *x_lacking)
         ),
         notes=p_notes,
         gaps=p_gaps,
