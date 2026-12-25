@@ -147,6 +147,24 @@ def connect(x_path: Path) -> sqlite3.Connection:
     return p_conn
 
 
+def connectReadOnly(x_path: Path) -> sqlite3.Connection:
+    """保存データを読み取り専用で開く。何も作らない。
+
+    ファイルがない、SQLite でない、表の版が違うときは sqlite3.Error。
+    """
+    p_uri = f"{x_path.resolve().as_uri()}?mode=ro"
+    p_conn = sqlite3.connect(p_uri, uri=True, isolation_level=None)
+    try:
+        # SQLite でないファイルは、最初に読むこの行で失敗する。
+        p_version = p_conn.execute("PRAGMA user_version").fetchone()[0]
+        if p_version != SCHEMA_VERSION:
+            raise sqlite3.DatabaseError(f"保存データの表の版が違う: {p_version}")
+    except BaseException:
+        p_conn.close()
+        raise
+    return p_conn
+
+
 def createTables(x_conn: sqlite3.Connection) -> None:
     with transaction(x_conn):
         for statement in SCHEMA:
