@@ -711,6 +711,21 @@ def test_004_SPEC_17_value_not_positive_is_uncomputable(tmp_path, x_debt):
     assertNoZone(p_result, figures.UNCOMPUTABLE)
 
 
+@pytest.mark.parametrize(
+    "x_debt",
+    [
+        # 保守的の価値だけが0以下で、標準の価値は正。
+        1200 * OKU,
+        # 2つの価値とも0以下。
+        5000 * OKU,
+    ],
+)
+def test_004_AC_27_02_no_safety_margin_of_a_value_not_positive(tmp_path, x_debt):
+    p_result = valueSaved(tmp_path, {2025: {"short_term_borrowings": x_debt}})
+
+    assertState(p_result.safetyMargin, figures.UNCOMPUTABLE, "1株の価値が0以下")
+
+
 # 年度末の株価。YEARS の順に 100円〜1000円。
 YEAR_END_CLOSES = tuple(str(100 * step) for step in range(1, 11))
 
@@ -764,14 +779,6 @@ def test_004_SPEC_15_safety_margin_is_negative_above_the_value(tmp_path):
     p_result = valueSaved(tmp_path, x_prices=priceAt("2000"))
 
     assert getValue(p_result.safetyMargin) < 0
-
-
-def test_004_SPEC_15_safety_margin_of_a_value_not_positive_is_uncomputable(tmp_path):
-    p_byYear = {2025: {"short_term_borrowings": 5000 * OKU}}
-
-    p_result = valueSaved(tmp_path, p_byYear)
-
-    assertState(p_result.safetyMargin, figures.UNCOMPUTABLE, "分母が0以下")
 
 
 def test_004_SPEC_12_market_cap_uses_shares_after_a_split(tmp_path):
