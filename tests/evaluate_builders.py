@@ -1,0 +1,86 @@
+"""004: 架空の会社の一覧、財務、株価を、store の関数で一時フォルダに保存する。"""
+
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+from assethub import db
+from assethub.clock import JST
+from assethub.data import documents, extract, item_result, store
+from assethub.data.items import ITEMS
+from assethub.integrations import edinet
+from assethub.integrations.jquants import CompanyRow, PriceRow
+
+NOW = datetime(2026, 12, 25, 10, 0, 0, tzinfo=JST)
+
+
+def openSavedDb(x_dataDir):
+    """書き込みできる接続。with を抜けると閉じる。"""
+    return closing(db.connect(x_dataDir / "assethub.db"))
+
+
+def saveCompany(x_conn, x_code, x_name="架空商事", x_sector="卸売業"):
+    store.save_companies(x_conn, [CompanyRow(x_code, x_name, x_sector)], NOW)
+
+
+def buildPrice(x_date, x_close="1000", x_factor="1"):
+    """1日分の株価。終値と調整係数は、None なら値なし。"""
+    p_close = None if x_close is None else Decimal(x_close)
+    p_factor = None if x_factor is None else Decimal(x_factor)
+    return PriceRow(x_date, p_close, p_close, p_factor)
+
+
+def savePrices(x_conn, x_code, x_prices):
+    store.save_prices(x_conn, x_code, x_prices, NOW)
+
+
+def buildLine(x_concept, x_value, x_docId, x_fetchedAt=NOW, **x_overrides):
+    """書類の1行。ほかの欄は、欄の名前で上書きする。"""
+    p_fields = {
+        "section": extract.NO_SECTION,
+        "concept": x_concept,
+        "is_total": False,
+        "row_name": x_concept,
+        "value": x_value,
+        "written": None,
+        "sign": 1,
+        "unit": 1_000_000,
+        "doc_id": x_docId,
+        "source": "EDINET",
+        "fetched_at": x_fetchedAt,
+    }
+    p_fields.update(x_overrides)
+    return extract.Row(**p_fields)
+
+
+def buildDocId(x_code, x_periodEnd):
+    return f"S{x_code}{x_periodEnd:%y%m}"
+
+
+def saveYear(x_conn, x_code, x_periodEnd: date, x_values=None, x_rows=()):
+    """1年度分を保存する。
+
+    x_values は {項目名: 値 か ItemResult}。書かない項目は「書類に記載がない」。
+    """
+    p_docId = buildDocId(x_code, x_periodEnd)
+    p_items = dict.fromkeys(ITEMS, item_result.notWritten())
+    for name, value in (x_values or {}).items():
+        if not isinstance(value, item_result.ItemResult):
+            value = item_result.ItemResult(value, item_result.HAS_VALUE, doc_id=p_docId)
+        p_items[name] = value
+    p_periodStart = x_periodEnd - timedelta(days=364)
+    p_submittedDay = x_periodEnd + timedelta(days=86)
+    p_report = edinet.DocumentRow(
+        p_docId,
+        period_start=p_periodStart,
+        period_end=x_periodEnd,
+        submitted_at=datetime.combine(p_submittedDay, NOW.timetz()),
+        has_xbrl=True,
+    )
+    # 値の取得元は書類の行から引くので、有価証券報告書の行を必ず1つ入れる。
+    p_rows = [buildLine("Assets", 1, p_docId), *x_rows]
+    p_year = extract.YearRows(p_periodStart, x_periodEnd, "日本基準", True, p_rows)
+    p_plan = documents.YearPlan(
+        x_periodEnd, documents.CURRENT_VALUE, p_report, [], False
+    )
+    store.save_year(x_conn, x_code, p_plan, p_year, p_items, NOW)

@@ -1,12 +1,20 @@
 """004: 保存データから取る値と、その値の状態を引き継ぐ計算。"""
 
-from datetime import date
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal, getcontext
 
-from assethub.data import item_result
-from assethub.evaluate import figures, rules
+import pytest
+
+from assethub import db
+from assethub.clock import JST
+from assethub.data import item_result, store
+from assethub.evaluate import figures, rules, saved
+from tests import evaluate_builders as builders
 
 PERIOD_END = date(2026, 3, 31)
+CODE = "99990"
 
 
 def makeValue(x_value, x_notes=()):
@@ -243,3 +251,258 @@ def test_004_SPEC_08_series_holds_points_by_year():
     assert p_series.points == (p_point,)
     assert p_series.problem is None
     assert p_unreadable.problem == "読み取れない"
+
+
+# ここから保存データの読み取り（004-T-04）。
+
+
+def saveListedCompany(x_dataDir, x_years, x_prices=None):
+    """架空の会社を1社保存する。x_years は {決算期末日: 項目の値}。"""
+    p_prices = x_prices
+    if p_prices is None:
+        p_prices = [builders.buildPrice(date(2026, 12, 24))]
+    with builders.openSavedDb(x_dataDir) as p_conn:
+        builders.saveCompany(p_conn, CODE)
+        builders.savePrices(p_conn, CODE, p_prices)
+        for periodEnd, values in x_years.items():
+            builders.saveYear(p_conn, CODE, periodEnd, values)
+
+
+def loadSaved(x_dataDir, x_code=CODE):
+    with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
+        return saved.loadCompany(p_conn, store.load_companies(p_conn), x_code)
+
+
+def makeSavedResult(x_status, x_reason, x_value=None):
+    p_docId = None if x_value is None else builders.buildDocId(CODE, PERIOD_END)
+    return item_result.ItemResult(x_value, x_status, x_reason, doc_id=p_docId)
+
+
+def test_004_SPEC_01_read_only_connection_reads_but_cannot_write(tmp_path):
+    # URI で意味を持つ文字と日本語を含むフォルダでも開ける。
+    p_dataDir = tmp_path / "データ #1 %20"
+    saveListedCompany(p_dataDir, {})
+    p_path = p_dataDir / "assethub.db"
+    p_before = p_path.read_bytes()
+
+    with closing(db.connectReadOnly(p_path)) as p_conn:
+        p_codes = list(store.load_companies(p_conn))
+        with pytest.raises(sqlite3.OperationalError):
+            p_conn.execute("DELETE FROM company")
+
+    assert p_codes == [CODE]
+    assert p_path.read_bytes() == p_before
+
+
+def test_004_SPEC_02_read_only_connection_does_not_create_a_missing_file(dataDir):
+    with pytest.raises(sqlite3.Error):
+        db.connectReadOnly(dataDir / "assethub.db")
+
+    assert not dataDir.exists()
+
+
+@pytest.mark.parametrize("x_content", [b"", b"not a database. " * 100])
+def test_004_SPEC_02_read_only_connection_rejects_other_files(tmp_path, x_content):
+    p_path = tmp_path / "assethub.db"
+    p_path.write_bytes(x_content)
+
+    with pytest.raises(sqlite3.Error):
+        db.connectReadOnly(p_path)
+
+    assert p_path.read_bytes() == x_content
+    assert list(tmp_path.iterdir()) == [p_path]
+
+
+def test_004_SPEC_02_read_only_connection_rejects_another_table_version(dataDir):
+    with builders.openSavedDb(dataDir) as p_conn:
+        p_conn.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
+
+    with pytest.raises(sqlite3.Error):
+        db.connectReadOnly(dataDir / "assethub.db")
+
+
+def test_004_SPEC_01_load_company_reads_the_saved_company(dataDir):
+    p_prices = [
+        builders.buildPrice(date(2026, 12, 24), None),
+        builders.buildPrice(date(2026, 12, 23), "1234.5"),
+        builders.buildPrice(date(2026, 12, 22), "1200"),
+    ]
+    p_years = {date(2025, 3, 31): {}, date(2026, 3, 31): {}}
+    saveListedCompany(dataDir, p_years, p_prices)
+
+    p_company = loadSaved(dataDir)
+
+    assert p_company.company.name == "架空商事"
+    assert p_company.company.sector33 == "卸売業"
+    assert sorted(p_company.years) == [2024, 2025]
+    assert p_company.years[2025].rows.period_end == date(2026, 3, 31)
+    assert p_company.latestYear == 2025
+    assert p_company.latestPeriodEnd == date(2026, 3, 31)
+    assert [price.trade_date.day for price in p_company.prices] == [22, 23, 24]
+    assert p_company.latestPrice.trade_date == date(2026, 12, 23)
+    assert p_company.latestPrice.close == Decimal("1234.5")
+
+
+@pytest.mark.parametrize(
+    ("x_periodEnd", "x_year"),
+    [
+        (date(2026, 3, 31), 2025),
+        (date(2026, 4, 30), 2026),
+        (date(2025, 12, 31), 2025),
+        (date(2026, 1, 31), 2025),
+    ],
+)
+def test_004_SPEC_06_year_is_the_year_three_months_before_the_period_end(
+    dataDir, x_periodEnd, x_year
+):
+    saveListedCompany(dataDir, {x_periodEnd: {}})
+
+    assert list(loadSaved(dataDir).years) == [x_year]
+
+
+def test_004_SPEC_06_same_year_uses_the_later_period_end(dataDir):
+    p_years = {
+        date(2025, 12, 31): {"net_sales": 100},
+        date(2026, 3, 31): {"net_sales": 200},
+    }
+    saveListedCompany(dataDir, p_years)
+
+    p_company = loadSaved(dataDir)
+
+    assert list(p_company.years) == [2025]
+    assert p_company.latestPeriodEnd == date(2026, 3, 31)
+    assert p_company.item(2025, "net_sales").value == Decimal(200)
+
+
+@pytest.mark.parametrize(
+    ("x_hasYear", "x_closes", "x_reasons"),
+    [
+        (False, ["1000"], ("保存した財務がない",)),
+        (True, [], ("保存した株価がない",)),
+        (True, [None], ("保存した株価がない",)),
+        (False, [], ("保存した財務がない", "保存した株価がない")),
+    ],
+)
+def test_004_SPEC_02_company_without_saved_data_fails_with_reasons(
+    dataDir, x_hasYear, x_closes, x_reasons
+):
+    p_prices = [builders.buildPrice(date(2026, 12, 24), close) for close in x_closes]
+    saveListedCompany(dataDir, {PERIOD_END: {}} if x_hasYear else {}, p_prices)
+
+    with pytest.raises(saved.CompanyFailure) as p_failure:
+        loadSaved(dataDir)
+
+    assert p_failure.value.reasons == x_reasons
+
+
+def test_004_SPEC_02_company_not_in_the_list_fails(dataDir):
+    saveListedCompany(dataDir, {PERIOD_END: {}})
+
+    with pytest.raises(saved.CompanyFailure) as p_failure:
+        loadSaved(dataDir, "11110")
+
+    assert p_failure.value.reasons == ("一覧にない",)
+
+
+def test_004_SPEC_06_item_returns_numbers_as_decimal_and_flags_as_text(dataDir):
+    p_values = {
+        "net_sales": 1_000_000,
+        "goodwill": 0,
+        "eps": Decimal("12.34"),
+        "shares_issued": 500,
+        "has_preferred_shares": "あり",
+        "has_subordinated_bonds": "なし",
+    }
+    saveListedCompany(dataDir, {PERIOD_END: p_values})
+    p_company = loadSaved(dataDir)
+
+    for name, value in p_values.items():
+        p_figure = p_company.item(2025, name)
+
+        assert p_figure.status == figures.HAS_VALUE
+        assert p_figure.value == value
+        assert type(p_figure.value) is (str if isinstance(value, str) else Decimal)
+        assert p_figure.gaps == ()
+
+
+@pytest.mark.parametrize(
+    "x_item", ["capex", "dividends_paid", "share_buybacks", "interest_expense"]
+)
+@pytest.mark.parametrize("x_saved", [-300, 300])
+def test_004_SPEC_06_spending_items_are_absolute_values(dataDir, x_item, x_saved):
+    saveListedCompany(dataDir, {PERIOD_END: {x_item: x_saved}})
+
+    assert loadSaved(dataDir).item(2025, x_item).value == Decimal(300)
+
+
+def test_004_SPEC_06_investing_cash_flow_keeps_its_sign(dataDir):
+    saveListedCompany(dataDir, {PERIOD_END: {"investing_cf": -300}})
+
+    assert loadSaved(dataDir).item(2025, "investing_cf").value == Decimal(-300)
+
+
+@pytest.mark.parametrize(
+    ("x_status", "x_reason", "x_savedValue"),
+    [
+        (item_result.MISSING, "書類に記載がない", None),
+        (item_result.NEEDS_REVIEW, "確認の理由", None),
+        (item_result.NEEDS_REVIEW, "確認の理由", 100),
+    ],
+)
+def test_004_SPEC_07_item_without_value_keeps_status_reason_and_gap(
+    dataDir, x_status, x_reason, x_savedValue
+):
+    p_result = makeSavedResult(x_status, x_reason, x_savedValue)
+    saveListedCompany(dataDir, {PERIOD_END: {"rd_expenses": p_result}})
+
+    p_figure = loadSaved(dataDir).item(2025, "rd_expenses")
+
+    assert p_figure.value is None
+    assert (p_figure.status, p_figure.reason) == (x_status, x_reason)
+    assert p_figure.gaps == (
+        figures.Gap("研究開発費", 2025, PERIOD_END, x_status, x_reason),
+    )
+
+
+def test_004_SPEC_06_item_of_a_year_that_is_not_saved_is_missing(dataDir):
+    saveListedCompany(dataDir, {PERIOD_END: {"net_sales": 100}})
+
+    p_figure = loadSaved(dataDir).item(2024, "net_sales")
+
+    assert p_figure.value is None
+    assert p_figure.status == figures.MISSING
+    assert p_figure.reason == "この年度の保存がない"
+    assert p_figure.gaps == (
+        figures.Gap("売上高", 2024, None, figures.MISSING, "この年度の保存がない"),
+    )
+
+
+def test_004_AC_07_02_sales_that_need_review_make_the_calculation_need_review(dataDir):
+    p_sales = makeSavedResult(item_result.NEEDS_REVIEW, "確認の理由", 1000)
+    p_values = {"net_sales": p_sales, "gross_profit": 400}
+    saveListedCompany(dataDir, {PERIOD_END: p_values})
+    p_company = loadSaved(dataDir)
+
+    p_margin = figures.ratio(
+        p_company.item(2025, "gross_profit"), p_company.item(2025, "net_sales"), 2025
+    )
+
+    assert p_margin.value is None
+    assert p_margin.status == "要確認"
+    assert p_margin.reason == "確認の理由"
+    assert [(gap.label, gap.year) for gap in p_margin.gaps] == [("売上高", 2025)]
+
+
+def test_004_SPEC_06_origin_is_taken_from_the_row_of_the_document(dataDir):
+    p_correctedAt = datetime(2026, 9, 1, 12, 0, tzinfo=JST)
+    p_row = builders.buildLine("Correction", 1, "S100CORR", p_correctedAt)
+    with builders.openSavedDb(dataDir) as p_conn:
+        builders.saveCompany(p_conn, CODE)
+        builders.savePrices(p_conn, CODE, [builders.buildPrice(date(2026, 12, 24))])
+        builders.saveYear(p_conn, CODE, PERIOD_END, {}, [p_row])
+    p_company = loadSaved(dataDir)
+
+    assert p_company.origin(2025, "S100CORR") == ("EDINET", p_correctedAt)
+    # 行のない書類は、年度の取得元と取得日時。
+    assert p_company.origin(2025, "S100NONE") == ("EDINET", builders.NOW)
+    assert p_company.origin(2025, None) == ("EDINET", builders.NOW)
