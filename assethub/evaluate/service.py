@@ -1,9 +1,11 @@
-"""評価の実行の流れ（plan §1.2）。004-SPEC-01、02、27、29、33、37。
+"""評価の実行の流れ（plan §1.2）。004-SPEC-01、02、27、29、33、37、38。
 
 保存データは読むだけで、通信はしない。鍵を持たないので、`.env` も読まない。
 """
 
 import sqlite3
+import sys
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -27,6 +29,7 @@ from assethub.logs import DayLog
 
 NOT_OPENED = "保存データを開けない"
 UNEXPECTED = "予想外のエラー"
+INTERRUPTED = "中断しました"
 
 
 @dataclass(frozen=True)
@@ -36,44 +39,106 @@ class Deps:
     clock: Clock
 
 
+class SafeLog:
+    """書けないときは標準エラーに出して、評価を続ける日ごとのログ（004-SPEC-38）。"""
+
+    def __init__(self, x_dayLog: DayLog) -> None:
+        self.dayLog = x_dayLog
+
+    def info(self, x_place: str, x_message: str) -> None:
+        self.call(self.dayLog.info, x_place, x_message)
+
+    def warning(self, x_place: str, x_message: str) -> None:
+        self.call(self.dayLog.warning, x_place, x_message)
+
+    def error(self, x_place: str, x_message: str) -> None:
+        self.call(self.dayLog.error, x_place, x_message)
+
+    def deleteOld(self) -> None:
+        self.call(self.dayLog.deleteOld)
+
+    def call(self, x_function: Callable[..., None], *x_args: str) -> None:
+        try:
+            x_function(*x_args)
+        except OSError as p_err:
+            print(f"ログを書けない: {describeError(p_err)}", file=sys.stderr)
+
+
 def runEvaluate(x_deps: Deps, x_codes: list[str]) -> run.EvaluateRun:
     """指定の順に評価して、結果のフォルダを書く。同じコードは最初の1回だけ扱う。
 
-    保存データを開けないときは、全社を失敗にして、何も書かない（004-SPEC-02）。
+    実行の始め、終わり、会社の失敗はログに残す（004-SPEC-38）。
     """
     p_codes = tuple(dict.fromkeys(x_codes))
+    # 鍵を持たないので、伏せる値はない。
+    p_log = SafeLog(DayLog(x_deps.dataDir / "logs", x_deps.clock, ()))
+    p_log.deleteOld()
+    p_log.info("評価の開始", f"指定: {'、'.join(p_codes)}")
+    try:
+        p_run = evaluateAndWrite(x_deps, p_codes, p_log)
+    except KeyboardInterrupt:
+        p_log.warning("評価の終了", INTERRUPTED)
+        raise
+    logResult(p_log, p_run)
+    return p_run
+
+
+def evaluateAndWrite(
+    x_deps: Deps, x_codes: tuple[str, ...], x_log: SafeLog
+) -> run.EvaluateRun:
+    """読んで、計算して、書く。
+
+    保存データを開けないときは、全社を失敗にして、何も書かない（004-SPEC-02）。
+    結果を書けないときは、理由を writeError に入れて返す（004-SPEC-29）。
+    """
     p_startedAt = x_deps.clock.now()
     p_evaluateDir = x_deps.dataDir / "evaluate"
-    removeLeftovers(x_deps, p_evaluateDir)
+    removeLeftovers(p_evaluateDir, x_log)
     p_empty = run.EvaluateRun(
         startedAt=p_startedAt,
-        codes=p_codes,
+        codes=x_codes,
         evaluations=(),
         comparisons=(),
         failures=(),
         rules=rules.readRules(x_deps.contextDir),
     )
     try:
-        p_companies, p_failures = loadCompanies(x_deps.dataDir / "assethub.db", p_codes)
+        p_companies, p_failures = loadCompanies(x_deps.dataDir / "assethub.db", x_codes)
     except sqlite3.Error:
         p_failures = tuple(
-            run.FailedCompany(code, None, None, (NOT_OPENED,)) for code in p_codes
+            run.FailedCompany(code, None, None, (NOT_OPENED,)) for code in x_codes
         )
         return replace(p_empty, failures=p_failures)
     p_run, p_files = calculateRun(replace(p_empty, failures=p_failures), p_companies)
-    p_folder = output.writeRun(p_evaluateDir, p_startedAt, p_files)
+    try:
+        p_folder = output.writeRun(p_evaluateDir, p_startedAt, p_files)
+    except OSError as p_err:
+        return replace(p_run, writeError=describeError(p_err))
     return replace(p_run, folder=p_folder)
 
 
-def removeLeftovers(x_deps: Deps, x_evaluateDir: Path) -> None:
+def logResult(x_log: SafeLog, x_run: run.EvaluateRun) -> None:
+    """会社の失敗、書けない理由、実行の終わり。"""
+    for failure in x_run.failures:
+        x_log.error(failure.code, "、".join(failure.reasons))
+    if x_run.writeError is not None:
+        x_log.error("結果の書き込み", x_run.writeError)
+    p_message = f"成功{len(x_run.evaluations)}件、失敗{len(x_run.failures)}件"
+    if x_run.folder is not None:
+        p_message += f"、結果のフォルダ: {x_run.folder}"
+    x_log.info("評価の終了", p_message)
+
+
+def removeLeftovers(x_evaluateDir: Path, x_log: SafeLog) -> None:
     """前の実行が残した一時フォルダを消す。消せなくても評価は続ける。"""
     try:
         output.removeLeftovers(x_evaluateDir)
     except OSError as p_err:
-        p_dayLog = DayLog(x_deps.dataDir / "logs", x_deps.clock, ())
-        p_dayLog.warning(
-            "一時フォルダの削除", f"削除できません: {type(p_err).__name__}: {p_err}"
-        )
+        x_log.warning("一時フォルダの削除", f"削除できません: {describeError(p_err)}")
+
+
+def describeError(x_error: Exception) -> str:
+    return f"{type(x_error).__name__}: {x_error}"
 
 
 def loadCompanies(
