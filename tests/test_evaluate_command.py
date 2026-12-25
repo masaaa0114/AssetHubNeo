@@ -14,6 +14,8 @@ from assethub.evaluate import (
     comparison,
     figures,
     markdown,
+    overview_report,
+    rules,
     run,
     valuation,
 )
@@ -765,6 +767,344 @@ def test_004_SPEC_29_run_holds_the_results_and_the_failed_companies():
 
     assert p_run.failures == (p_failure,)
     assert (p_run.folder, p_run.writeError) == (None, None)
+
+
+SUMMARY_HEADER = [
+    "証券コード",
+    "社名",
+    "業種",
+    "状態と失敗の理由",
+    "直近の決算期",
+    "B-310",
+    "BS の合格数/全体",
+    "PL・CF の合格数/全体",
+    "データ不足の項目数",
+    "株価",
+    "株価の日付",
+    "適正価格",
+    "打診買い価格",
+    "本命価格",
+    "価格の区分",
+]
+TWO_COMPANIES = {
+    "80010": ("架空商事", "卸売業"),
+    "50160": ("架空石油", "石油・石炭製品"),
+}
+ALL_UNREADABLE = "ルールを読み取れない（context/rules-params.yaml、全部）"
+UNRANKED_TITLE = "## どの業種の比較にも入らない会社"
+
+
+def buildOverviewRun(x_dataDir, x_companies=TWO_COMPANIES, x_ruleChanges=None):
+    saveReportCompanies(x_dataDir, x_companies)
+    p_rules = builders.buildReportRules(x_dataDir, x_ruleChanges)
+    return builders.buildRun(x_dataDir, p_rules, tuple(x_companies))
+
+
+def test_004_AC_02_03_no_failed_company_is_shown_as_zero(tmp_path):
+    p_run = buildOverviewRun(tmp_path)
+
+    p_lines = overview_report.buildSummary(p_run).splitlines()
+
+    for line in (
+        f"- 実行日時：{formatTime(builders.NOW)}",
+        "- 指定した証券コード：80010、50160",
+        "- 成功2件",
+        "- 失敗0件",
+    ):
+        assert line in p_lines
+
+
+def test_004_SPEC_02_failed_companies_are_listed_in_the_specified_order(tmp_path):
+    p_failures = (
+        run.FailedCompany("99990", None, None, ("一覧にない",)),
+        run.FailedCompany(
+            "80030",
+            "架空倉庫",
+            "卸売業",
+            ("保存した財務がない", "保存した株価がない"),
+        ),
+    )
+    p_run = replace(
+        buildOverviewRun(tmp_path),
+        codes=("99990", "80010", "80030", "50160"),
+        failures=p_failures,
+    )
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    assert "- 成功2件" in p_summary.splitlines()
+    assert "- 失敗2件" in p_summary.splitlines()
+    p_codes = [
+        line.split(" | ")[0].removeprefix("| ")
+        for line in p_summary.splitlines()
+        if line.startswith(("| 9", "| 8", "| 5"))
+    ]
+    assert p_codes == ["99990", "80010", "80030", "50160"]
+    assert getRow(p_summary, "99990") == [
+        "99990",
+        "-",
+        "-",
+        "失敗：一覧にない",
+        *["-"] * 11,
+    ]
+    assert getRow(p_summary, "80030")[:4] == [
+        "80030",
+        "架空倉庫",
+        "卸売業",
+        "失敗：保存した財務がない、保存した株価がない",
+    ]
+
+
+def test_004_SPEC_29_summary_shows_the_results_of_each_company(tmp_path):
+    p_run = buildOverviewRun(tmp_path)
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    p_total = p_run.evaluations[0].total
+    assert getRow(p_summary, "証券コード") == SUMMARY_HEADER
+    assert getRow(p_summary, "80010") == [
+        "80010",
+        "架空商事",
+        "卸売業",
+        "成功",
+        "2026-03-31",
+        p_total.status,
+        f"{p_total.bsPassed}/{p_total.bsJudged}",
+        f"{p_total.plcfPassed}/{p_total.plcfJudged}",
+        str(p_total.missingCount),
+        "1,000円",
+        "2026-12-24",
+        "1,558円",
+        "1,168円",
+        "737円",
+        "買い",
+    ]
+    assert (
+        "- ルールの版：buffett-analysis.md 1.0、rules-comparison.md 1、"
+        "rules-params.yaml 1"
+    ) in p_summary.splitlines()
+
+
+def test_004_SPEC_29_summary_shows_an_excluded_company_as_excluded(tmp_path):
+    p_run = buildOverviewRun(tmp_path, {"83060": ("架空銀行", "銀行業")})
+
+    p_row = getRow(overview_report.buildSummary(p_run), "83060")
+
+    assert p_row[5:8] == ["対象外"] * 3
+    assert p_row[11:] == ["対象外", "対象外", "対象外", "出せない（対象外）"]
+
+
+def test_004_AC_04_03_without_the_params_file_the_saved_figures_remain(tmp_path):
+    saveReportCompanies(tmp_path, TWO_COMPANIES)
+    builders.buildReportRules(tmp_path)
+    (tmp_path / rules.PARAMS_FILE).unlink()
+    p_run = builders.buildRun(tmp_path, rules.readRules(tmp_path), tuple(TWO_COMPANIES))
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    assert f"- {ALL_UNREADABLE}" in getSection(p_summary, "## ルールの読み取り")
+    p_row = getRow(p_summary, "80010")
+    assert p_row[4] == "2026-03-31"
+    assert p_row[5] == ALL_UNREADABLE
+    assert p_row[9:11] == ["1,000円", "2026-12-24"]
+    assert p_row[11:14] == [ALL_UNREADABLE] * 3
+    assert p_row[14] == f"出せない（{ALL_UNREADABLE}）"
+    p_appendix = getSection(p_summary, "## 付記 rules-params.yaml の全文")
+    assert p_appendix.splitlines()[-1] == "なし"
+
+
+def test_004_AC_04_04_readable_rules_show_no_unreadable_text(tmp_path):
+    p_run = buildOverviewRun(tmp_path)
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    assert "読み取れない" not in p_summary
+    assert "読み取れない" not in overview_report.buildComparison(p_run)
+    assert getSection(p_summary, "## ルールの読み取り").splitlines()[-1] == "なし"
+    assert getSection(p_summary, "## 未対応のルール").splitlines()[-1] == "なし"
+
+
+def test_004_AC_05_02_an_unsupported_rule_is_listed_and_the_run_finishes(tmp_path):
+    saveReportCompanies(tmp_path, TWO_COMPANIES)
+    builders.buildReportRules(tmp_path)
+    p_path = tmp_path / rules.PARAMS_FILE
+    p_text = p_path.read_text(encoding="utf-8")
+    p_path.write_text(
+        p_text.replace("rules:\n", "rules:\n  PL-99: {view: [堀]}\n"), encoding="utf-8"
+    )
+    p_run = builders.buildRun(tmp_path, rules.readRules(tmp_path), tuple(TWO_COMPANIES))
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    assert "- PL-99 は未対応" in getSection(p_summary, "## 未対応のルール")
+    assert getRow(p_summary, "80010")[3] == "成功"
+    assert getRow(p_summary, "80010")[14] == "買い"
+
+
+def test_004_SPEC_04_summary_shows_why_the_total_is_not_judged(tmp_path):
+    p_run = buildOverviewRun(tmp_path, x_ruleChanges={"B-310": "{}"})
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    p_text = "ルールを読み取れない（context/rules-params.yaml、B-310）"
+    assert getRow(p_summary, "80010")[5] == p_text
+    assert f"- {p_text}" in getSection(p_summary, "## ルールの読み取り")
+
+
+@pytest.mark.parametrize(
+    ("x_bondYield", "x_isNoted"),
+    [("{value: , date: }", True), ("{value: 0.02, date: 2026-12-25}", False)],
+)
+def test_004_SPEC_18_summary_notes_the_missing_bond_yield(
+    tmp_path, x_bondYield, x_isNoted
+):
+    p_run = buildOverviewRun(tmp_path, x_ruleChanges={"bond_yield": x_bondYield})
+
+    p_section = getSection(overview_report.buildSummary(p_run), "## 長期国債利回り")
+
+    assert ("利回りが未入力で、引き上げの条件を確かめていない" in p_section) == (
+        x_isNoted
+    )
+
+
+def test_004_SPEC_36_the_params_file_is_copied_into_the_appendix(tmp_path):
+    p_run = buildOverviewRun(tmp_path)
+
+    p_summary = overview_report.buildSummary(p_run)
+
+    p_text = (tmp_path / rules.PARAMS_FILE).read_text(encoding="utf-8")
+    assert p_summary.endswith(f"```yaml\n{p_text}```\n")
+
+
+def test_004_SPEC_30_comparison_without_peers_shows_none(tmp_path):
+    p_run = buildOverviewRun(tmp_path)
+
+    p_comparison = overview_report.buildComparison(p_run)
+
+    assert NO_PEERS in p_comparison.splitlines()
+    assert listRows(getSection(p_comparison, UNRANKED_TITLE), "80010") == [
+        ["80010", "架空商事", "同じ業種の指定がない"]
+    ]
+
+
+def buildSectorRun(x_dataDir):
+    """非鉄金属の2社を比較し、ほかに対象外、1社だけの業種、失敗がある実行。
+
+    58020 は直近の年の粗利率が高く IFRS。58010 は株価が新しく、
+    2021年度の売上総利益がない。
+    """
+    p_companies = {
+        "58010": ("架空金属1", "非鉄金属"),
+        "58020": ("架空金属2", "非鉄金属"),
+        "50160": ("架空石油", "石油・石炭製品"),
+        "83060": ("架空銀行", "銀行業"),
+    }
+    saveReportCompanies(x_dataDir, p_companies)
+    with builders.openSavedDb(x_dataDir) as p_conn:
+        p_missing = {**REPORT_VALUES, "gross_profit": item_result.notWritten()}
+        builders.saveYear(p_conn, "58010", date(2022, 3, 31), p_missing)
+        p_values = {**REPORT_VALUES, "gross_profit": 500 * OKU}
+        builders.saveYear(p_conn, "58020", LATEST_END, p_values, x_standard="IFRS")
+        builders.savePrices(p_conn, "58010", [builders.buildPrice(date(2026, 12, 25))])
+    p_rules = builders.buildReportRules(x_dataDir)
+    p_run = builders.buildRun(x_dataDir, p_rules, tuple(p_companies))
+    p_comparison = comparison.compareSector(
+        p_run.evaluations[:2], {"58030": "保存した財務がない"}, p_rules
+    )
+    p_failures = (
+        run.FailedCompany("58030", "架空金属3", "非鉄金属", ("保存した財務がない",)),
+        run.FailedCompany("99990", None, None, ("一覧にない",)),
+    )
+    return replace(
+        p_run,
+        codes=(*p_companies, "58030", "99990"),
+        comparisons=(p_comparison,),
+        failures=p_failures,
+    )
+
+
+def test_004_SPEC_30_comparison_shows_values_ranks_and_the_median(tmp_path):
+    p_run = buildSectorRun(tmp_path)
+
+    p_text = overview_report.buildComparison(p_run)
+
+    assert "## 非鉄金属" in p_text.splitlines()
+    assert NO_PEERS not in p_text
+    p_margin = getSection(p_text, "### 粗利率")
+    assert "- 中央値：41.0％" in p_margin.splitlines()
+    assert listRows(p_margin, "58010") == [
+        [
+            "58010",
+            "架空金属1",
+            "40.0％（3年の値）",
+            "2位",
+            "-1.0ポイント",
+            "そのまま比べられない",
+        ]
+    ]
+    assert listRows(p_margin, "58020") == [
+        [
+            "58020",
+            "架空金属2",
+            "42.0％",
+            "1位",
+            "+1.0ポイント",
+            "そのまま比べられない",
+        ]
+    ]
+    for column in p_run.comparisons[0].columns:
+        assert f"### {column.label}" in p_text.splitlines()
+
+
+def test_004_SPEC_33_comparison_lists_the_companies_in_and_out(tmp_path):
+    p_run = buildSectorRun(tmp_path)
+
+    p_text = overview_report.buildComparison(p_run)
+
+    p_included = getSection(p_text, "### 比較に入れた会社")
+    assert listRows(p_included, "58010") == [["58010", "架空金属1", "会計基準が違う"]]
+    assert listRows(p_included, "58020") == [
+        ["58020", "架空金属2", "会計基準が違う、株価の日付が古い（2026-12-24）"]
+    ]
+    p_dropped = getSection(p_text, "### 外した会社")
+    assert listRows(p_dropped, "58030") == [
+        ["58030", "架空金属3", "保存した財務がない"]
+    ]
+    p_others = getSection(p_text, UNRANKED_TITLE)
+    assert listRows(p_others, "50160") == [
+        ["50160", "架空石油", "同じ業種の指定がない"]
+    ]
+    assert listRows(p_others, "83060") == [["83060", "架空銀行", "対象外"]]
+    assert listRows(p_others, "99990") == [["99990", "-", "一覧にない"]]
+    # 業種の「外した会社」に出した会社は、繰り返さない。
+    assert listRows(p_others, "58030") == []
+    assert listRows(p_others, "58010") == []
+
+
+def test_004_SPEC_30_column_without_peers_shows_why_each_company_has_no_value(
+    tmp_path,
+):
+    p_companies = {
+        "58010": ("架空金属1", "非鉄金属"),
+        "58020": ("架空金属2", "非鉄金属"),
+    }
+    saveReportCompanies(tmp_path, p_companies)
+    builders.writeComparisonDocument(tmp_path)
+    p_rules = builders.buildRules(tmp_path, x_documentVersion=None)
+    p_run = builders.buildRun(tmp_path, p_rules, tuple(p_companies))
+    p_comparison = comparison.compareSector(p_run.evaluations, {}, p_rules)
+    p_run = replace(p_run, comparisons=(p_comparison,))
+
+    p_text = overview_report.buildComparison(p_run)
+
+    p_discount = getSection(p_text, "### 割安度")
+    assert "- 順位を出さない理由：比べる相手がない" in p_discount.splitlines()
+    assert "中央値：" not in p_discount
+    p_row = listRows(p_discount, "58010")[0]
+    assert "版を読み取れない（context/buffett-analysis.md）" in p_row[2]
+    assert p_row[3:5] == ["-", "-"]
+    assert getSection(p_text, "### 外した会社").splitlines()[-1] == "なし"
+    assert getSection(p_text, UNRANKED_TITLE).splitlines()[-1] == "なし"
 
 
 def listHeadingsWithYears(x_report):
