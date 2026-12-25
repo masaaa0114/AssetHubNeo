@@ -10,6 +10,7 @@ import pytest
 from assethub import db
 from assethub.clock import JST
 from assethub.data import item_result, store
+from assethub.data.items import ITEMS
 from assethub.evaluate import figures, rules, saved
 from tests import evaluate_builders as builders
 
@@ -506,3 +507,358 @@ def test_004_SPEC_06_origin_is_taken_from_the_row_of_the_document(dataDir):
     # 行のない書類は、年度の取得元と取得日時。
     assert p_company.origin(2025, "S100NONE") == ("EDINET", builders.NOW)
     assert p_company.origin(2025, None) == ("EDINET", builders.NOW)
+
+
+# ここから有利子負債（004-T-05）。
+
+DOC_ID = builders.buildDocId(CODE, PERIOD_END)
+OKU = 100_000_000
+# 9433 と 7202 の形の、まとめた行に含まれる項目。
+CURRENT_MERGED = (
+    "bonds",
+    "short_term_borrowings",
+    "current_portion_of_long_term_borrowings",
+)
+NONCURRENT_MERGED = ("bonds", "long_term_borrowings")
+CURRENT_CONCEPT = "jpigp_cor:BondsAndBorrowingsCLIFRS"
+NONCURRENT_CONCEPT = "jpigp_cor:BondsAndBorrowingsNCLIFRS"
+CURRENT_LEASE = "jpigp_cor:LeaseLiabilitiesCLIFRS"
+NONCURRENT_LEASE = "jpigp_cor:LeaseLiabilitiesNCLIFRS"
+# まとめた行がない年度の、足す6項目。
+DEBT_VALUES = {
+    "short_term_borrowings": 1,
+    "commercial_papers": 2,
+    "current_portion_of_long_term_borrowings": 4,
+    "long_term_borrowings": 8,
+    "bonds": 16,
+    "lease_obligations": 32,
+}
+
+
+def makeItem(x_value, x_rowName=None):
+    return item_result.ItemResult(
+        x_value, item_result.HAS_VALUE, row_name=x_rowName, doc_id=DOC_ID
+    )
+
+
+def makeReview():
+    return item_result.ItemResult(None, item_result.NEEDS_REVIEW, "確認の理由")
+
+
+def makeRow(x_concept, x_amount, x_rowName, x_merged=(), **x_overrides):
+    return builders.buildLine(
+        x_concept,
+        x_amount,
+        DOC_ID,
+        row_name=x_rowName,
+        merged_items=x_merged,
+        **x_overrides,
+    )
+
+
+def makeMergedRows(x_current=200 * OKU, x_noncurrent=300 * OKU):
+    return [
+        makeRow(CURRENT_CONCEPT, x_current, "流動の社債及び借入金", CURRENT_MERGED),
+        makeRow(
+            NONCURRENT_CONCEPT,
+            x_noncurrent,
+            "固定の社債及び借入金",
+            NONCURRENT_MERGED,
+        ),
+    ]
+
+
+def makeLeaseRows(x_current=10 * OKU, x_noncurrent=20 * OKU):
+    return [
+        makeRow(CURRENT_LEASE, x_current, "流動のリース負債"),
+        makeRow(NONCURRENT_LEASE, x_noncurrent, "固定のリース負債"),
+    ]
+
+
+def loadYear(x_dataDir, x_values, x_rows=(), x_standard="日本基準"):
+    with builders.openSavedDb(x_dataDir) as p_conn:
+        builders.saveCompany(p_conn, CODE)
+        builders.savePrices(p_conn, CODE, [builders.buildPrice(date(2026, 12, 24))])
+        builders.saveYear(p_conn, CODE, PERIOD_END, x_values, x_rows, x_standard)
+    return loadSaved(x_dataDir)
+
+
+def listSources(x_figure):
+    return [
+        (source.item, source.row_name, source.amount, source.doc_id)
+        for source in x_figure.sources
+    ]
+
+
+def test_004_AC_25_01_merged_lines_and_lease_rows_make_the_total(dataDir):
+    p_rows = makeMergedRows() + makeLeaseRows()
+    p_company = loadYear(dataDir, {}, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, 530 * OKU)
+    assert listSources(p_total) == [
+        ("まとめた行", "流動の社債及び借入金", 200 * OKU, DOC_ID),
+        ("まとめた行", "固定の社債及び借入金", 300 * OKU, DOC_ID),
+        ("リース負債の行", "流動のリース負債", 10 * OKU, DOC_ID),
+        ("リース負債の行", "固定のリース負債", 20 * OKU, DOC_ID),
+    ]
+    assert p_total.gaps == ()
+    assert {source.source for source in p_total.sources} == {"EDINET"}
+    assert {source.fetched_at for source in p_total.sources} == {builders.NOW}
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, 320 * OKU)
+    assert listSources(p_long) == [
+        ("まとめた行", "固定の社債及び借入金", 300 * OKU, DOC_ID),
+        ("1年超のリース", "固定のリース負債", 20 * OKU, DOC_ID),
+    ]
+
+
+def test_004_SPEC_11_without_merged_lines_the_six_items_are_added(dataDir):
+    p_values = {
+        name: makeItem(value, f"{name}の行") for name, value in DEBT_VALUES.items()
+    }
+    p_lease = makeRow("jppfs_cor:LeaseObligationsNCL", 20, "固定のリース債務")
+    p_company = loadYear(dataDir, p_values, [p_lease])
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(63)
+    assert listSources(p_total) == [
+        (ITEMS[name].label, f"{name}の行", value, DOC_ID)
+        for name, value in DEBT_VALUES.items()
+    ]
+    assert p_long.value == Decimal(8 + 16 + 20)
+    assert listSources(p_long) == [
+        (ITEMS["long_term_borrowings"].label, "long_term_borrowingsの行", 8, DOC_ID),
+        (ITEMS["bonds"].label, "bondsの行", 16, DOC_ID),
+        ("1年超のリース", "固定のリース債務", 20, DOC_ID),
+    ]
+
+
+@pytest.mark.parametrize("x_name", list(DEBT_VALUES))
+@pytest.mark.parametrize(
+    ("x_result", "x_status"),
+    [(item_result.notWritten(), "データ不足"), (makeReview(), "要確認")],
+)
+def test_004_SPEC_11_without_merged_lines_every_item_needs_a_value(
+    dataDir, x_name, x_result, x_status
+):
+    p_company = loadYear(dataDir, DEBT_VALUES | {x_name: x_result})
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.value, p_total.status) == (None, x_status)
+    assert [gap.label for gap in p_total.gaps] == [ITEMS[x_name].label]
+    assert p_total.sources == ()
+
+
+def test_004_SPEC_11_merged_year_adds_only_items_outside_the_merged_lines(dataDir):
+    # まとめた行に含まれる項目の値は足さない。含まれないコマーシャル・ペーパーは足す。
+    p_values = {
+        "short_term_borrowings": 1_000,
+        "long_term_borrowings": makeReview(),
+        "commercial_papers": makeItem(7, "CPの行"),
+    }
+    p_rows = makeMergedRows(200, 300) + makeLeaseRows(10, 20)
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(537)
+    assert (ITEMS["commercial_papers"].label, "CPの行", 7, DOC_ID) in listSources(
+        p_total
+    )
+
+
+def test_004_SPEC_11_item_outside_merged_lines_that_needs_review_blocks(dataDir):
+    p_values = {"commercial_papers": makeReview()}
+    p_rows = makeMergedRows() + makeLeaseRows()
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.reason) == ("要確認", "確認の理由")
+
+
+def test_004_SPEC_26_only_a_current_merged_line_adds_the_long_term_items(dataDir):
+    # 5016 の形。まとめた行は流動だけ。
+    p_values = {"long_term_borrowings": 300}
+    p_rows = [makeMergedRows(200)[0], *makeLeaseRows(10, 20)]
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(530)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(320)
+
+
+def test_004_SPEC_11_merged_year_without_lease_rows_uses_the_saved_lease(dataDir):
+    p_values = {"lease_obligations": makeItem(30, "注記のリース")}
+    p_company = loadYear(dataDir, p_values, makeMergedRows(200, 300), "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(530)
+    assert listSources(p_total)[-1] == (
+        ITEMS["lease_obligations"].label,
+        "注記のリース",
+        30,
+        DOC_ID,
+    )
+
+
+def test_004_SPEC_11_merged_year_without_any_lease_is_missing(dataDir):
+    p_company = loadYear(dataDir, {}, makeMergedRows(), "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.value, p_total.status) == (None, "データ不足")
+    assert [gap.label for gap in p_total.gaps] == ["リース債務"]
+
+
+def test_004_SPEC_11_merged_lines_with_lease_do_not_add_lease_again(dataDir):
+    p_rows = [
+        makeRow(CURRENT_CONCEPT, 200, "流動", (*CURRENT_MERGED, "lease_obligations")),
+        makeRow(
+            NONCURRENT_CONCEPT,
+            300,
+            "固定",
+            (*NONCURRENT_MERGED, "lease_obligations"),
+        ),
+        *makeLeaseRows(10, 20),
+    ]
+    p_company = loadYear(dataDir, {"lease_obligations": 30}, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(500)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(300)
+
+
+def test_004_SPEC_26_one_merged_line_for_both_terms_has_no_long_term(dataDir):
+    p_all = (*CURRENT_MERGED, "long_term_borrowings")
+    p_rows = [makeRow("CombinedDebt", 500, "社債及び借入金", p_all)]
+    p_rows += makeLeaseRows(10, 20)
+    p_company = loadYear(dataDir, {}, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(530)
+    assert (p_long.value, p_long.status) == (None, "データ不足")
+    assert [(gap.label, gap.year) for gap in p_long.gaps] == [
+        ("長期の有利子負債", 2025)
+    ]
+    assert p_long.sources == ()
+
+
+def test_004_AC_34_03_long_term_lease_is_taken_from_the_schedule_rows(dataDir):
+    p_values = DEBT_VALUES | {"lease_obligations": 990}
+    p_rows = [
+        makeRow("jppfs_cor:LeaseObligationsCL", 900, "流動のリース債務"),
+        builders.buildScheduleLine(1, "1年以内に返済予定のリース債務", 900, DOC_ID),
+        builders.buildScheduleLine(
+            2, "リース債務(1年以内に返済予定のものを除く。)", 60, DOC_ID
+        ),
+        builders.buildScheduleLine(
+            3, "リース負債（1年以内に返済予定のものを除く）", 30, DOC_ID
+        ),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows)
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert p_long.value == Decimal(8 + 16 + 90)
+    assert listSources(p_long)[2:] == [
+        ("1年超のリース", "リース債務(1年以内に返済予定のものを除く。)", 60, DOC_ID),
+        ("1年超のリース", "リース負債（1年以内に返済予定のものを除く）", 30, DOC_ID),
+    ]
+
+
+def test_004_SPEC_26_balance_sheet_row_comes_before_the_schedule(dataDir):
+    p_rows = [
+        makeRow("jppfs_cor:LeaseObligationsNCL", 20, "固定のリース債務"),
+        builders.buildScheduleLine(
+            1, "リース債務(1年以内に返済予定のものを除く。)", 60, DOC_ID
+        ),
+    ]
+    p_company = loadYear(dataDir, DEBT_VALUES, p_rows)
+
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(8 + 16 + 20)
+
+
+def test_004_SPEC_26_zero_lease_makes_the_long_term_lease_zero(dataDir):
+    p_company = loadYear(dataDir, DEBT_VALUES | {"lease_obligations": 0})
+
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(24)
+
+
+@pytest.mark.parametrize("x_lease", [32, item_result.notWritten(), makeReview()])
+def test_004_SPEC_26_unconfirmed_long_term_lease_is_missing(dataDir, x_lease):
+    p_company = loadYear(dataDir, DEBT_VALUES | {"lease_obligations": x_lease})
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.value, p_long.status) == (None, "データ不足")
+    assert [gap.label for gap in p_long.gaps] == ["長期のリース債務"]
+
+
+@pytest.mark.parametrize("x_name", ["long_term_borrowings", "bonds"])
+def test_004_SPEC_26_long_term_items_need_a_value(dataDir, x_name):
+    p_values = DEBT_VALUES | {x_name: makeReview(), "lease_obligations": 0}
+    p_company = loadYear(dataDir, p_values)
+
+    assert saved.longTermDebt(p_company, 2025).status == "要確認"
+
+
+def test_004_SPEC_11_merged_line_that_is_not_a_number_needs_review(dataDir):
+    p_rows = makeMergedRows() + makeLeaseRows()
+    p_rows[1] = makeRow(
+        NONCURRENT_CONCEPT,
+        None,
+        "固定の社債及び借入金",
+        NONCURRENT_MERGED,
+        written="※1",
+    )
+    p_company = loadYear(dataDir, {}, p_rows, "IFRS")
+
+    for figure in (
+        saved.totalDebt(p_company, 2025),
+        saved.longTermDebt(p_company, 2025),
+    ):
+        assert (figure.value, figure.status) == (None, "要確認")
+        assert figure.reason == "数値として読めない：※1"
+        assert [gap.label for gap in figure.gaps] == ["固定の社債及び借入金"]
+
+
+def test_004_SPEC_11_a_line_in_two_sections_is_added_once(dataDir):
+    p_rows = makeMergedRows(200, 300) + makeLeaseRows(10, 20)
+    p_rows += [
+        makeRow(
+            CURRENT_CONCEPT,
+            200,
+            "流動の社債及び借入金",
+            CURRENT_MERGED,
+            section="jpigp_cor:LiabilitiesIFRS",
+        )
+    ]
+    p_company = loadYear(dataDir, {}, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(530)
+
+
+def test_004_SPEC_11_merged_line_of_inventories_is_not_a_debt_line(dataDir):
+    p_inventories = ("finished_goods", "work_in_process", "raw_materials")
+    p_row = makeRow("jppfs_cor:Inventories", 500, "棚卸資産", p_inventories)
+    p_company = loadYear(dataDir, DEBT_VALUES, [p_row])
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(63)
+
+
+@pytest.mark.parametrize("x_function", ["totalDebt", "longTermDebt"])
+def test_004_SPEC_11_debt_of_a_year_that_is_not_saved_is_missing(dataDir, x_function):
+    p_company = loadYear(dataDir, DEBT_VALUES)
+
+    p_debt = getattr(saved, x_function)(p_company, 2024)
+
+    assert (p_debt.value, p_debt.status) == (None, "データ不足")
+    assert p_debt.reason == "この年度の保存がない"
+    assert {gap.year for gap in p_debt.gaps} == {2024}

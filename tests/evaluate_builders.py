@@ -57,7 +57,26 @@ def buildDocId(x_code, x_periodEnd):
     return f"S{x_code}{x_periodEnd:%y%m}"
 
 
-def saveYear(x_conn, x_code, x_periodEnd: date, x_values=None, x_rows=()):
+def buildScheduleLine(x_number, x_rowName, x_value, x_docId, **x_overrides):
+    """借入金等明細表の x_number 行目。"""
+    return buildLine(
+        f"1-{x_number}",
+        x_value,
+        x_docId,
+        section=extract.DEBT_SECTION,
+        row_name=x_rowName,
+        **x_overrides,
+    )
+
+
+def saveYear(
+    x_conn,
+    x_code,
+    x_periodEnd: date,
+    x_values=None,
+    x_rows=(),
+    x_standard="日本基準",
+):
     """1年度分を保存する。
 
     x_values は {項目名: 値 か ItemResult}。書かない項目は「書類に記載がない」。
@@ -79,7 +98,7 @@ def saveYear(x_conn, x_code, x_periodEnd: date, x_values=None, x_rows=()):
     )
     # 値の取得元は書類の行から引くので、有価証券報告書の行を必ず1つ入れる。
     p_rows = [buildLine("Assets", 1, p_docId), *x_rows]
-    p_year = extract.YearRows(p_periodStart, x_periodEnd, "日本基準", True, p_rows)
+    p_year = extract.YearRows(p_periodStart, x_periodEnd, x_standard, True, p_rows)
     p_plan = documents.YearPlan(
         x_periodEnd, documents.CURRENT_VALUE, p_report, [], False
     )
