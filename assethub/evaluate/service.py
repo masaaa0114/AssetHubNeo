@@ -78,7 +78,20 @@ def loadCompanies(
 def evaluateCompanies(
     x_companies: tuple[saved.SavedCompany, ...], x_rules: rules.Rules
 ) -> tuple[evaluation.Evaluation, ...]:
-    """BS-2 の中央値の相手は、同じ業種で対象外でない会社。"""
+    """指定の順に、1社分の結果を計算する。"""
+    p_medians = calculatePeerMedians(x_companies, x_rules)
+    return tuple(
+        evaluation.evaluateCompany(
+            company, x_rules, p_medians.get(company.company.sector33)
+        )
+        for company in x_companies
+    )
+
+
+def calculatePeerMedians(
+    x_companies: tuple[saved.SavedCompany, ...], x_rules: rules.Rules
+) -> dict[str, dict[int, judging.PeerMedian] | None]:
+    """{業種: BS-2 の年度ごとの中央値}。相手は、同じ業種で対象外でない会社。"""
     p_peers = {}
     for company in x_companies:
         p_stop = judging.findStop(company, x_rules)
@@ -86,16 +99,10 @@ def evaluateCompanies(
         if company.company.sector33 and not p_isExcluded:
             p_peers.setdefault(company.company.sector33, []).append(company)
     with figures.exactContext():
-        p_medians = {
+        return {
             sector: judging.peerMedians(tuple(companies), x_rules)
             for sector, companies in p_peers.items()
         }
-    return tuple(
-        evaluation.evaluateCompany(
-            company, x_rules, p_medians.get(company.company.sector33)
-        )
-        for company in x_companies
-    )
 
 
 def compareSectors(
