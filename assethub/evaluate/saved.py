@@ -145,7 +145,7 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
         p_parts = [itemPart(x_saved, x_year, item) for item in LONG_TERM_ITEMS]
         return addParts(p_parts + [longTermLeasePart(x_saved, x_year)])
     p_longLines = listLongLines(p_merged)
-    if any(set(row.merged_items) & set(CURRENT_BORROWINGS) for row in p_longLines):
+    if listCurrentLines(p_longLines):
         return buildNoValue(
             "長期の有利子負債",
             x_year,
@@ -247,6 +247,11 @@ def listMergedLines(x_saved: SavedCompany, x_year: int) -> list:
     ]
 
 
+def listCurrentLines(x_merged: list) -> list:
+    """流動負債の分を含むまとめた行。"""
+    return [row for row in x_merged if set(row.merged_items) & set(CURRENT_BORROWINGS)]
+
+
 def listLongLines(x_merged: list) -> list:
     """固定負債の分を含むまとめた行。"""
     return [row for row in x_merged if "long_term_borrowings" in row.merged_items]
@@ -258,11 +263,8 @@ def includesLease(x_lines: list) -> bool:
 
 def uncoveredLeaseParts(x_saved, x_year, x_merged) -> list[figures.Figure]:
     """まとめた行がリース債務を含まない区分（流動・固定）のリース負債の行。"""
-    p_currentLines = [
-        row for row in x_merged if set(row.merged_items) & set(CURRENT_BORROWINGS)
-    ]
     p_sides = (
-        (p_currentLines, slice(0, 1)),
+        (listCurrentLines(x_merged), slice(0, 1)),
         (listLongLines(x_merged), slice(1, None)),
     )
     return [
