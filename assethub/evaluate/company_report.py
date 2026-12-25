@@ -52,7 +52,7 @@ NOTHING = "なし"
 def buildCompanyReport(
     x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
 ) -> str:
-    """見出し、項目5・6・8、付記A・B。ブロックの間は1行空ける。"""
+    """見出し、項目5・6・8、付記A・B。"""
     p_blocks = [
         *buildHeading(x_run, x_evaluation),
         *buildCompetitors(x_run, x_evaluation),
@@ -61,7 +61,7 @@ def buildCompanyReport(
         *buildImpacts(x_run, x_evaluation),
         *buildSources(x_run, x_evaluation),
     ]
-    return "\n\n".join("\n".join(block) for block in p_blocks) + "\n"
+    return markdown.joinBlocks(p_blocks)
 
 
 def formatCell(
@@ -104,10 +104,7 @@ def buildHeading(
             f"- 価格の区分：{p_zone}",
         ],
     ]
-    p_problems = [
-        *(f"- {ruleId} は未対応" for ruleId in x_run.rules.unsupported),
-        *(f"- {describeProblem(problem)}" for problem in x_run.rules.problems),
-    ]
+    p_problems = [*listUnsupported(x_run.rules), *listProblems(x_run.rules)]
     return [*p_blocks, p_problems] if p_problems else p_blocks
 
 
@@ -127,6 +124,16 @@ def describeProblem(x_problem: rules.RuleProblem) -> str:
     if x_problem.reason == rules.VERSION_UNREADABLE:
         return f"{rules.VERSION_UNREADABLE}（context/{x_problem.file}）"
     return figures.unreadableText(x_problem)
+
+
+def listUnsupported(x_rules: rules.Rules) -> list[str]:
+    """未対応のルールの行（004-SPEC-05）。"""
+    return [f"- {ruleId} は未対応" for ruleId in x_rules.unsupported]
+
+
+def listProblems(x_rules: rules.Rules) -> list[str]:
+    """ルールの読み取りの問題の行（004-SPEC-04）。"""
+    return [f"- {describeProblem(problem)}" for problem in x_rules.problems]
 
 
 def buildCompetitors(

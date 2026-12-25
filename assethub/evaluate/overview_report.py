@@ -35,11 +35,6 @@ NOTHING = company_report.NOTHING
 NO_SAME_SECTOR = "同じ業種の指定がない"
 
 
-def joinBlocks(x_blocks: list[list[str]]) -> str:
-    """ブロックの間は1行空ける。"""
-    return "\n\n".join("\n".join(block) for block in x_blocks) + "\n"
-
-
 def buildSummary(x_run: run.EvaluateRun) -> str:
     """全体の一覧（plan §1.7 の番号1〜17）。"""
     p_rules = x_run.rules
@@ -48,10 +43,6 @@ def buildSummary(x_run: run.EvaluateRun) -> str:
         for each in x_run.evaluations
     }
     p_rows |= {each.code: buildFailureRow(each) for each in x_run.failures}
-    p_problems = [
-        f"- {company_report.describeProblem(problem)}" for problem in p_rules.problems
-    ]
-    p_unsupported = [f"- {ruleId} は未対応" for ruleId in p_rules.unsupported]
     p_note = NOTHING
     if p_rules.isBondYieldMissing:
         p_note = f"- {company_report.BOND_YIELD_NOTE}"
@@ -59,7 +50,7 @@ def buildSummary(x_run: run.EvaluateRun) -> str:
     if p_rules.text is not None:
         p_body = p_rules.text.rstrip("\n")
         p_text = f"```yaml\n{p_body}\n```"
-    return joinBlocks(
+    return markdown.joinBlocks(
         [
             ["# 全体の一覧"],
             [
@@ -72,9 +63,9 @@ def buildSummary(x_run: run.EvaluateRun) -> str:
             markdown.buildTable(SUMMARY_HEADER, [p_rows[code] for code in x_run.codes]),
             [f"- ルールの版：{company_report.describeVersions(p_rules)}"],
             ["## ルールの読み取り"],
-            p_problems or [NOTHING],
+            company_report.listProblems(p_rules) or [NOTHING],
             ["## 未対応のルール"],
-            p_unsupported or [NOTHING],
+            company_report.listUnsupported(p_rules) or [NOTHING],
             ["## 長期国債利回り"],
             [p_note],
             ["## 付記 rules-params.yaml の全文"],
@@ -151,7 +142,7 @@ def buildComparison(x_run: run.EvaluateRun) -> str:
     for sector in x_run.comparisons:
         p_blocks += buildSector(sector, p_names)
     p_blocks += buildUncompared(x_run, p_names)
-    return joinBlocks(p_blocks)
+    return markdown.joinBlocks(p_blocks)
 
 
 def buildSector(

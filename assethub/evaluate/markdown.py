@@ -56,6 +56,11 @@ def roundForUnit(x_value: Decimal, x_unit: str) -> Decimal:
     return p_rounded if p_rounded else p_rounded.copy_abs()
 
 
+def joinBlocks(x_blocks: list[list[str]]) -> str:
+    """行のまとまりをつないだ文書。まとまりの間は1行空ける。"""
+    return "\n\n".join("\n".join(block) for block in x_blocks) + "\n"
+
+
 def buildTable(x_header, x_rows) -> list[str]:
     """見出し、区切り、行。None の欄は「-」。"""
     p_lines = [x_header, ["---"] * len(x_header), *x_rows]
