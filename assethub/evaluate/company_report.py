@@ -3,7 +3,8 @@
 受け取った値を文字にするだけで、計算しない。
 """
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
 from assethub.data.item_result import HAS_VALUE
 from assethub.data.items import ITEMS
@@ -393,9 +394,9 @@ def buildTotal(x_evaluation: evaluation.Evaluation) -> list[str]:
     ]
 
 
-def formatPrice(x_close) -> str:
-    """保存した終値。"""
-    return markdown.formatFigure(figures.Figure(x_close, HAS_VALUE), figures.PRICE)
+def formatSaved(x_value: Decimal, x_unit: str) -> str:
+    """状態を持たない保存値（終値、行の金額）の文字。"""
+    return markdown.formatFigure(figures.Figure(x_value, HAS_VALUE), x_unit)
 
 
 def formatTime(x_time: datetime) -> str:
@@ -411,7 +412,7 @@ def buildPricing(
     p_rates = p_valuation.rates
     p_prices = (p_valuation.fair, p_valuation.tentative, p_valuation.main)
     p_lines = [
-        f"- 現在株価：{formatPrice(p_latest.close)}（{p_latest.trade_date}）",
+        f"- 現在株価：{formatSaved(p_latest.close, figures.PRICE)}（{p_latest.trade_date}）",
         f"- 時価総額：{formatCell(p_valuation.marketCap, figures.YEN)}",
     ]
     p_lines += [
@@ -491,7 +492,7 @@ def buildImpacts(
     return [[IMPACT_TITLE], markdown.buildTable(p_header, p_rows)]
 
 
-def describeYear(x_year: int, x_periodEnd) -> str:
+def describeYear(x_year: int, x_periodEnd: date | None) -> str:
     p_periodEnd = "" if x_periodEnd is None else f"（{x_periodEnd}）"
     return f"{x_year}年度{p_periodEnd}"
 
@@ -602,9 +603,7 @@ def buildDerived(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
                     *p_total,
                     each.item,
                     each.row_name,
-                    markdown.formatFigure(
-                        figures.Figure(each.amount, HAS_VALUE), series.unit
-                    ),
+                    formatSaved(each.amount, series.unit),
                     each.doc_id or NO_DOC_ID,
                     each.source,
                     formatTime(each.fetched_at),
@@ -630,7 +629,7 @@ def buildPriceSources(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
     p_latest = x_evaluation.saved.latestPrice
     p_latestRow = (
         p_latest.trade_date.isoformat(),
-        formatPrice(p_latest.close),
+        formatSaved(p_latest.close, figures.PRICE),
         p_latest.source,
         formatTime(p_latest.fetched_at),
     )
