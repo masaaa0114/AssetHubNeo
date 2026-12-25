@@ -517,6 +517,33 @@ def test_004_AC_16_01_a_judgement_is_traced_to_the_saved_figures(tmp_path):
     assert listRows(p_reasons, "PL-1") == [["PL-1", "、".join(p_judgement.inputs), "-"]]
 
 
+def test_004_AC_16_01_the_years_that_passed_the_buyback_rule_are_traced(tmp_path):
+    # 直近5年は取得額がなく、古い2年度だけが目安を満たす。
+    p_changes = {
+        year: {"share_buybacks": item_result.notWritten()} for year in RECENT_YEARS
+    }
+    # 自己株式数がない年度は、発行済株式数の時価総額で割る。
+    p_changes[2017] = {
+        "share_buybacks": -6 * OKU,
+        "treasury_share_count": item_result.notWritten(),
+    }
+    p_changes[2018] = {
+        "share_buybacks": -5 * OKU,
+        "treasury_share_count": 10_000_000,
+    }
+
+    _, p_report = buildReport(tmp_path, x_changes=p_changes)
+
+    p_reason = (
+        "2017年度：取得600百万円、時価総額100,000百万円（発行済株式数で計算）"
+        " ／ 2018年度：取得500百万円、時価総額90,000百万円"
+    )
+    p_row = getRow(getChapter(p_report, 6), "BS-13")
+    assert p_row[4:] == ["○", p_reason]
+    p_reasons = getSection(p_report, "### 判定ごとの理由")
+    assert listRows(p_reasons, "BS-13")[0][2] == p_reason
+
+
 def test_004_AC_16_02_a_missing_judgement_shows_the_item_and_the_year(tmp_path):
     _, p_report = buildReport(tmp_path)
 
