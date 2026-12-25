@@ -1,11 +1,11 @@
-"""価格の式、割引率、区分（004-SPEC-13、15〜20）。
+"""価格の式、割引率、区分、バリュエーションの数字（004-SPEC-12、13、15〜20）。
 
 計算は figures.exactContext の中で呼ぶ。
 """
 
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
-from operator import mul
+from operator import mul, sub
 
 from assethub.evaluate import figures, indicators, judging, rules, saved, shares
 
@@ -39,6 +39,22 @@ class Rates:
 
 
 @dataclass(frozen=True)
+class Multiple:
+    """倍率や利回り。difference は過去の水準との差で、OE利回りにはない。"""
+
+    current: figures.Figure
+    difference: figures.Figure | None
+
+
+@dataclass(frozen=True)
+class Multiples:
+    per: Multiple
+    pbr: Multiple
+    fcfYield: Multiple
+    oeYield: Multiple
+
+
+@dataclass(frozen=True)
 class Valuation:
     baseEarnings: figures.Figure
     # 適正価格（標準の価値）に使った g1。
@@ -57,6 +73,13 @@ class Valuation:
     zone: str | None
     zoneReason: str | None
     zoneRule: str | None
+    # 最新の終値×価格に使った外の株数。
+    marketCap: figures.Figure
+    # (標準の価値−現在株価)÷標準の価値。
+    safetyMargin: figures.Figure
+    multiples: Multiples
+    # OE利回り−長期国債利回り。
+    oeYieldSpread: figures.Figure
 
 
 def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation:
@@ -147,6 +170,13 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
     p_zone, p_zoneReason, p_zoneRule = decideZone(
         x_saved.latestPrice.close, p_fair, p_tentative, p_main
     )
+    p_close = x_saved.latestPrice.close
+    p_marketCap = figures.combine(lambda x_shares: p_close * x_shares, p_shares)
+    p_multiples = buildMultiples(x_saved, x_rules, p_marketCap, p_baseEarnings)
+    p_oeYield = p_multiples.oeYield.current
+    p_oeYieldSpread = findStopped(p_oeYield, p_rates.bondYield) or figures.combine(
+        sub, p_oeYield, p_rates.bondYield
+    )
     return Valuation(
         baseEarnings=p_baseEarnings,
         growth=capGrowth("standard"),
@@ -160,7 +190,93 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
         zone=p_zone,
         zoneReason=p_zoneReason,
         zoneRule=p_zoneRule,
+        marketCap=p_marketCap,
+        safetyMargin=calculateSafetyMargin(p_standard, p_close),
+        multiples=p_multiples,
+        oeYieldSpread=p_oeYieldSpread,
     )
+
+
+def findStopped(*x_figures) -> figures.Figure | None:
+    """「対象外」か「ルールを読み取れない」の最初の Figure。なければ None。
+
+    figures.combine はこの2つを引き継がないので、計算の前に分ける。
+    """
+    p_stopStatuses = (figures.EXCLUDED, figures.UNREADABLE_RULE)
+    return next(
+        (figure for figure in x_figures if figure.status in p_stopStatuses), None
+    )
+
+
+def calculateSafetyMargin(x_standard, x_close) -> figures.Figure:
+    """今の株価が標準の価値より何割安いか。高ければマイナス。"""
+    return findStopped(x_standard) or figures.ratio(
+        figures.combine(lambda x_value: x_value - x_close, x_standard), x_standard
+    )
+
+
+def buildMultiples(
+    x_saved: saved.SavedCompany,
+    x_rules: rules.Rules,
+    x_marketCap: figures.Figure,
+    x_baseEarnings: figures.Figure,
+) -> Multiples:
+    """PER、PBR、FCF利回り、OE利回り。分母が0以下は計算できない。"""
+    p_latest = x_saved.latestYear
+
+    def calculatePer(x_year, x_cap):
+        return figures.ratio(x_cap, x_saved.item(x_year, "net_income"))
+
+    def calculatePbr(x_year, x_cap):
+        return figures.ratio(x_cap, x_saved.item(x_year, "equity"))
+
+    def calculateFcfYield(x_year, x_cap):
+        return figures.ratio(indicators.freeCashFlow(x_saved, x_year), x_cap)
+
+    p_yearRules = [
+        x_rules.get(f"common.{key}") for key in ("long_years", "min_long_years")
+    ]
+    p_historyStop = findUnreadable(p_yearRules)
+    p_yearEnds = []
+    if p_historyStop is None:
+        p_longYears = p_yearRules[0].values["long_years"]
+        p_minYears = p_yearRules[1].values["min_long_years"]
+        p_yearEnds = shares.listYearEnds(
+            x_saved, indicators.listRecentYears(x_saved, p_longYears)
+        )
+
+    def buildMultiple(x_calculate):
+        p_current = x_calculate(p_latest, x_marketCap)
+        if p_historyStop is not None:
+            return Multiple(p_current, p_historyStop)
+        p_history = [x_calculate(end.year, end.marketCap) for end in p_yearEnds]
+        p_median = medianOfYears(p_history, p_longYears, p_minYears)
+        return Multiple(p_current, figures.combine(sub, p_current, p_median))
+
+    return Multiples(
+        per=buildMultiple(calculatePer),
+        pbr=buildMultiple(calculatePbr),
+        fcfYield=buildMultiple(calculateFcfYield),
+        oeYield=Multiple(
+            findStopped(x_baseEarnings) or figures.ratio(x_baseEarnings, x_marketCap),
+            None,
+        ),
+    )
+
+
+def medianOfYears(x_figures, x_longYears, x_minYears) -> figures.Figure:
+    """値のある年度の中央値。年数の扱いは 004-SPEC-08 の10年で見るものと同じ。"""
+    p_used = [
+        figure.value for figure in x_figures if figure.status == figures.HAS_VALUE
+    ]
+    # 下限が0でも、値のある年度がなければ中央値は出せない。
+    if len(p_used) < max(x_minYears, 1):
+        p_gaps, _ = figures.joinGapsAndNotes(x_figures)
+        return figures.Figure(
+            None, figures.MISSING, f"値のある年度が{x_minYears}未満", p_gaps
+        )
+    p_notes = (f"{len(p_used)}年で計算",) if len(p_used) < x_longYears else ()
+    return figures.Figure(figures.median(p_used), figures.HAS_VALUE, notes=p_notes)
 
 
 def findUnreadable(x_entries, x_reasons=()) -> figures.Figure | None:
