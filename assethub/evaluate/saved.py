@@ -41,9 +41,7 @@ class SavedCompany:
         """45項目の1つ。値がなければ、状態と理由と足りない項目を持つ。"""
         p_year = self.years.get(x_year)
         if p_year is None:
-            return buildNoValue(
-                x_item, x_year, None, figures.MISSING, YEAR_NOT_SAVED
-            )
+            return buildNoValue(x_item, x_year, None, figures.MISSING, YEAR_NOT_SAVED)
         p_result = p_year.items[x_item]
         if p_result.status != figures.HAS_VALUE:
             return buildNoValue(
