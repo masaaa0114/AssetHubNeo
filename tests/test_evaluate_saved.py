@@ -1279,6 +1279,112 @@ def test_004_AC_34_01_noncurrent_bond_row_not_a_number_needs_review(dataDir):
     assert (p_long.value, p_long.status) == (None, "要確認")
 
 
+# ここから保存の社債がデータ不足の年度の固定負債の社債の行
+# （004-F-12、amendments の 004-SPEC-11）。
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept", "x_leaseConcepts"),
+    [
+        ("IFRS", "jpigp_cor:BondsPayableNCLIFRS", (CURRENT_LEASE, NONCURRENT_LEASE)),
+        ("日本基準", "jppfs_cor:BondsPayable", JAPANESE_LEASES),
+        ("日本基準", "jppfs_cor:ConvertibleBonds", JAPANESE_LEASES),
+    ],
+)
+def test_004_AC_25_01_noncurrent_bond_row_is_added_when_saved_bonds_are_missing(
+    dataDir, x_standard, x_concept, x_leaseConcepts
+):
+    # まとめた行はあるが、どれも社債を含まない年度。
+    p_values = {"long_term_borrowings": 300, "bonds": item_result.notWritten()}
+    p_rows = [
+        makeRow(CURRENT_CONCEPT, 200, "流動の借入金", CURRENT_MERGED[1:]),
+        makeRow(x_concept, 40, "固定の社債"),
+        makeRow(x_leaseConcepts[0], 10, "流動のリース負債"),
+        makeRow(x_leaseConcepts[1], 20, "固定のリース負債"),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, x_standard)
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, Decimal(570))
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, Decimal(360))
+    for figure in (p_total, p_long):
+        assert [
+            (item, amount)
+            for item, rowName, amount, _ in listSources(figure)
+            if rowName == "固定の社債"
+        ] == [("社債の行", 40)]
+
+
+def test_004_AC_25_01_missing_bonds_inside_a_merged_line_are_not_added_twice(dataDir):
+    # 固定のまとめた行が社債を含む年度。社債の行は足さない。
+    p_values = {"bonds": item_result.notWritten()}
+    p_rows = makeMergedRows(200, 300) + makeLeaseRows(10, 20)
+    p_rows += [makeRow("jpigp_cor:BondsPayableNCLIFRS", 40, "固定の社債")]
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(530)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(320)
+
+
+def test_004_AC_25_01_missing_bonds_without_merged_lines_keep_the_total_missing(
+    dataDir,
+):
+    # 流動の社債が確かめられないので、全体は出さない。長期の分には固定の行を足す。
+    p_values = DEBT_VALUES | {
+        "bonds": item_result.notWritten(),
+        "lease_obligations": 0,
+    }
+    p_company = loadYear(dataDir, p_values, [makeBondRow()])
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_total.value, p_total.status) == (None, "データ不足")
+    assert [gap.label for gap in p_total.gaps] == [ITEMS["bonds"].label]
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, Decimal(8 + 16))
+    assert ("社債の行", "固定の社債", 16, DOC_ID) in listSources(p_long)
+
+
+def test_004_AC_25_01_missing_bonds_without_a_noncurrent_row_stay_missing(dataDir):
+    p_values = DEBT_VALUES | {
+        "bonds": item_result.notWritten(),
+        "lease_obligations": 0,
+    }
+    p_rows = [makeRow("jppfs_cor:CurrentPortionOfBonds", 16, "流動の社債")]
+    p_company = loadYear(dataDir, p_values, p_rows)
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.value, p_long.status) == (None, "データ不足")
+    assert [gap.label for gap in p_long.gaps] == [ITEMS["bonds"].label]
+
+
+@pytest.mark.parametrize(
+    "x_mergedRows",
+    [[], [makeRow(CURRENT_CONCEPT, 200, "流動の借入金", CURRENT_MERGED[1:])]],
+    ids=["まとめた行なし", "まとめた行あり"],
+)
+def test_004_AC_25_01_missing_bonds_with_a_row_not_a_number_need_review(
+    dataDir, x_mergedRows
+):
+    p_values = {
+        "long_term_borrowings": 300,
+        "bonds": item_result.notWritten(),
+        "lease_obligations": 0,
+    }
+    p_row = makeRow("jpigp_cor:BondsPayableNCLIFRS", None, "固定の社債", written="※1")
+    p_company = loadYear(dataDir, p_values, [*x_mergedRows, p_row], "IFRS")
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.value, p_long.status) == (None, "要確認")
+    if x_mergedRows:
+        p_total = saved.totalDebt(p_company, 2025)
+        assert (p_total.value, p_total.status) == (None, "要確認")
+
+
 # ここから棚卸資産と支払利息（004-T-06）。
 
 INVENTORY_ITEMS = ("finished_goods", "work_in_process", "raw_materials")
