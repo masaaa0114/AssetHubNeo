@@ -18,10 +18,13 @@ OPERATING_SECTION = "jppfs_cor:NetCashProvidedByUsedInOperatingActivities"
 PEER_CODE = "80020"
 OTHER_CODE = "80030"
 NOT_JUDGED_REASON = "同じ業種の指定がない"
-BS_IDS = ["BS-1", "BS-2", "BS-3", "BS-5", "BS-6"]
+BS_IDS = ["BS-1", "BS-2", "BS-3", "BS-4", "BS-5", "BS-6", "BS-7", "BS-8"]
 BS_IDS += ["BS-9", "BS-10", "BS-11", "BS-12", "BS-13", "BS-14"]
-PL_IDS = ["PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "PL-7", "PL-8"]
-RULE_IDS = [*BS_IDS, *PL_IDS, "CF-1", "CF-2", "CF-3", "CF-4"]
+PL_IDS = ["PL-1", "PL-2", "PL-3", "PL-4", "PL-5", "PL-6", "PL-7", "PL-8"]
+RULE_IDS = [*BS_IDS, *PL_IDS, "CF-1", "CF-2", "CF-3", "CF-4", "CF-5", "CF-6"]
+# 数字だけを出す項目。CF-6 は使う年度が長いので別に確かめる。
+SHOWN_IDS = ("BS-4", "BS-7", "BS-8", "PL-3", "CF-5")
+NUMBER_IDS = (*SHOWN_IDS, "CF-6")
 # 10年で見る項目。CF-4 は年度末ごとの株価が要るので、別に確かめる。
 LONG_IDS = ("BS-3", "BS-6", "BS-12", "PL-7", "CF-2")
 LONG_YEARS = tuple(range(2016, 2026))
@@ -73,6 +76,10 @@ VALUES = {
     "has_subordinated_bonds": "なし",
     "extraordinary_loss": 5,  # PL-8 は 0.02
     "income_before_tax": 250,
+    "current_assets": 600,  # BS-4 は 600÷200
+    "current_liabilities": 200,
+    "intangible_assets": 50,  # BS-7
+    "rd_expenses": 25,  # PL-3 は 25÷500。BS-8 は 100÷200
 }
 
 
@@ -143,8 +150,11 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("現金と有利子負債", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("売掛金の比率", None, figures.NOT_JUDGED, ("堀",)),
         ("棚卸資産の推移", "○", item_result.HAS_VALUE, ("堀",)),
+        ("流動比率（参考）", None, figures.NOT_JUDGED, ("安全",)),
         ("有形固定資産と設備投資", "○", item_result.HAS_VALUE, ("堀", "安全")),
         ("のれんの推移", "○", item_result.HAS_VALUE, ("配分",)),
+        ("無形資産", None, figures.NOT_JUDGED, ("堀",)),
+        ("短期と長期の負債", None, figures.NOT_JUDGED, ("安全",)),
         ("長期負債の返済年数", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("調整後 負債資本比率", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("優先株・種類株", "○", item_result.HAS_VALUE, ("安全", "配分")),
@@ -154,6 +164,7 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("ROE", "○", item_result.HAS_VALUE, ("堀",)),
         ("粗利率", "○", item_result.HAS_VALUE, ("堀",)),
         ("販管費率", "○", item_result.HAS_VALUE, ("堀",)),
+        ("研究開発費", None, figures.NOT_JUDGED, ("堀",)),
         ("減価償却費", "○", item_result.HAS_VALUE, ("堀",)),
         ("支払利息", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("純利益率", "○", item_result.HAS_VALUE, ("堀",)),
@@ -166,6 +177,9 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("利益の現金化", "○", item_result.HAS_VALUE, ("安全",)),
         # 株数を書いていないので、時価総額を出せる年度末がない。
         ("1ドル・テスト", None, item_result.MISSING, ("配分",)),
+        # 配当と自己株式の取得の額を書いていない。
+        ("株主還元の内容", None, item_result.MISSING, ("配分",)),
+        ("留保利益の再投資効率", None, item_result.MISSING, ("配分",)),
     ]
 
 
@@ -177,7 +191,7 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
     p_results = {
         key: value
         for key, value in p_judgements.items()
-        if key not in (*LONG_IDS, "BS-11", "BS-13", "CF-4")
+        if key not in (*LONG_IDS, *NUMBER_IDS, "BS-11", "BS-13", "CF-4")
     }
 
     assert [result.inputs for result in p_results.values()] == [
@@ -1939,3 +1953,245 @@ def test_004_SPEC_22_no_year_is_not_judged(tmp_path):
 
     assert p_result.status == item_result.MISSING
     assert p_result.mark is None
+
+
+# 数字だけの項目が全部そろう値。
+NUMBER_VALUES = {**VALUES, "share_buybacks": -20, "dividends_paid": -50}
+# 当期純利益が毎年10ずつ増える。増えた額は90、内部留保は2017〜2025年度で900。
+GROWING_PROFITS = {
+    year: {"net_income": 100 + 10 * index} for index, year in enumerate(LONG_YEARS)
+}
+
+
+def judgeNumbers(x_dataDir, x_changesByYear=None, x_years=LONG_YEARS, x_changes=None):
+    """NUMBER_VALUES で、年度末の終値が毎年 1,000円の会社の判定。"""
+    p_years = buildYears(x_changesByYear, x_years, NUMBER_VALUES)
+    p_prices = [builders.buildPrice(date(year + 1, 3, 31)) for year in x_years]
+    return judge(x_dataDir, p_years, x_changes, x_prices=p_prices)
+
+
+def test_004_AC_23_01_numbers_only_items_show_values_without_marks(tmp_path):
+    p_results = judgeNumbers(tmp_path, GROWING_PROFITS)
+
+    for ruleId in NUMBER_IDS:
+        assert p_results[ruleId].mark is None
+        assert p_results[ruleId].status == figures.NOT_JUDGED
+        assert p_results[ruleId].gaps == ()
+        assert p_results[ruleId].reasons == ()
+    p_shown = [p_results[ruleId] for ruleId in SHOWN_IDS]
+    assert [
+        [
+            (series.label, series.unit, series.points[-1][1].value)
+            for series in result.series
+        ]
+        for result in p_shown
+    ] == [
+        [("流動比率（参考）", figures.TIMES, 3)],
+        [("無形固定資産", figures.YEN, 50)],
+        [("短期と長期の負債", figures.TIMES, Decimal("0.5"))],
+        [("研究開発費", figures.PERCENT, Decimal("0.05"))],
+        [
+            ("配当", figures.YEN, 50),
+            ("自己株式の取得", figures.YEN, 20),
+            ("年度末の株価", figures.PRICE, 1000),
+        ],
+    ]
+    for result in p_shown:
+        assert result.usedYears == YEARS
+        assert tuple(year for year, _ in result.series[0].points) == YEARS
+        assert result.result is None
+    assert [result.inputs for result in p_shown] == [
+        ("流動資産合計", "流動負債合計"),
+        ("無形固定資産",),
+        (
+            "短期借入金",
+            "1年内返済予定の長期借入金",
+            "長期借入金",
+            "社債（1年内償還予定を含む）",
+        ),
+        ("研究開発費", "売上総利益"),
+        ("配当金の支払額", "自己株式の取得による支出", "年度末の株価"),
+    ]
+
+
+def test_004_AC_23_01_profit_growth_against_retained_earnings(tmp_path):
+    p_result = judgeNumbers(tmp_path, GROWING_PROFITS)["CF-6"]
+
+    assert p_result.result.value == Decimal("0.1")
+    assert p_result.resultLabel == "増加した利益÷内部留保の合計"
+    assert p_result.resultUnit == figures.TIMES
+    assert p_result.usedYears == LONG_YEARS
+    assert p_result.notes == ()
+    assert p_result.inputs == ("当期純利益", "配当金の支払額")
+    p_profits, p_retained = p_result.series
+    assert (p_profits.label, p_profits.unit) == ("当期純利益", figures.YEN)
+    assert (p_retained.label, p_retained.unit) == ("内部留保", figures.YEN)
+    assert listValues(p_profits)[-1] == 190
+    assert listValues(p_retained)[-1] == 140
+
+
+def test_004_AC_23_02_very_bad_values_get_no_mark(tmp_path):
+    p_bad = {
+        "current_assets": 1,
+        "current_liabilities": 100_000,
+        "intangible_assets": 1_000_000,
+        "rd_expenses": 100_000,
+        "short_term_borrowings": 100_000,
+        "share_buybacks": 0,
+        "dividends_paid": 0,
+    }
+    # 利益は毎年減る。
+    p_changesByYear = {
+        year: {**p_bad, "net_income": 1000 - 100 * index}
+        for index, year in enumerate(LONG_YEARS)
+    }
+
+    p_results = judgeNumbers(tmp_path, p_changesByYear)
+
+    for ruleId in NUMBER_IDS:
+        assert p_results[ruleId].mark is None
+        assert p_results[ruleId].status == figures.NOT_JUDGED
+    assert p_results["CF-6"].result.value < 0
+
+
+def test_004_AC_07_01_missing_research_cost_is_shown_with_the_item_name(tmp_path):
+    p_results = judgeNumbers(tmp_path, {YEAR: {"rd_expenses": None}})
+
+    p_result = p_results["PL-3"]
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("研究開発費", YEAR)]
+    assert p_results["BS-4"].status == figures.NOT_JUDGED
+
+
+def test_004_SPEC_24_missing_year_of_the_series_is_missing(tmp_path):
+    p_result = judgeNumbers(tmp_path, {2022: {"intangible_assets": None}})["BS-7"]
+
+    assert p_result.status == item_result.MISSING
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("無形固定資産", 2022)]
+    assert listValues(p_result.series[0]) == [50, None, 50, 50, 50]
+
+
+def test_004_SPEC_24_value_that_needs_review_is_shown_as_such(tmp_path):
+    p_changesByYear = {YEAR: {"current_assets": BUYBACK_REVIEW}}
+
+    p_result = judgeNumbers(tmp_path, p_changesByYear)["BS-4"]
+
+    assert p_result.status == item_result.NEEDS_REVIEW
+    assert [gap.label for gap in p_result.gaps] == ["流動資産合計"]
+
+
+def test_004_SPEC_24_year_without_positive_denominator_is_shown_as_a_reason(
+    tmp_path,
+):
+    p_changesByYear = {YEAR: {"long_term_borrowings": 0, "bonds": 0}}
+
+    p_result = judgeNumbers(tmp_path, p_changesByYear)["BS-8"]
+
+    assert p_result.status == figures.NOT_JUDGED
+    assert p_result.reasons == ("2025年度は分母が0以下",)
+    assert p_result.series[0].points[-1][1].status == figures.UNCOMPUTABLE
+
+
+def test_004_SPEC_24_year_end_price_is_on_the_latest_split_basis(tmp_path):
+    p_prices = [
+        builders.buildPrice(date(2025, 3, 31), "1000"),
+        builders.buildPrice(date(2025, 6, 2), "500", "0.5"),
+        builders.buildPrice(date(2026, 3, 31), "600"),
+    ]
+    p_years = buildYears(x_values=NUMBER_VALUES)
+
+    p_result = judge(tmp_path, p_years, x_prices=p_prices)["CF-5"]
+
+    assert listValues(p_result.series[2])[-2:] == [500, 600]
+
+
+@pytest.mark.parametrize(
+    ("x_changes", "x_ruleId", "x_stopped"),
+    [
+        ({"judge_years": "五"}, "common.judge_years", SHOWN_IDS),
+        ({"long_years": "十"}, "common.long_years", ("CF-6",)),
+        ({"min_long_years": "五"}, "common.min_long_years", ("CF-6",)),
+        ({"BS-7": "{view: 堀}"}, "BS-7", ("BS-7",)),
+    ],
+)
+def test_004_SPEC_24_unreadable_rule_stops_the_numbers(
+    tmp_path, x_changes, x_ruleId, x_stopped
+):
+    p_results = judgeNumbers(tmp_path, x_changes=x_changes)
+
+    for ruleId in NUMBER_IDS:
+        p_result = p_results[ruleId]
+        assert (p_result.status == figures.UNREADABLE_RULE) == (ruleId in x_stopped)
+        if ruleId in x_stopped:
+            assert p_result.reasons == (
+                f"ルールを読み取れない（context/rules-params.yaml、{x_ruleId}）",
+            )
+
+
+@pytest.mark.parametrize(
+    ("x_count", "x_status", "x_notes"),
+    [(5, figures.NOT_JUDGED, ("5年で計算",)), (4, item_result.MISSING, ())],
+    ids=["five-years", "four-years"],
+)
+def test_004_SPEC_25_at_least_five_years_are_needed(
+    tmp_path, x_count, x_status, x_notes
+):
+    p_years = LONG_YEARS[-x_count:]
+
+    p_result = judgeNumbers(tmp_path, x_years=p_years)["CF-6"]
+
+    assert p_result.status == x_status
+    assert p_result.usedYears == p_years
+    assert p_result.notes == x_notes
+    p_reasons = () if x_count == 5 else ("値のある年度が5未満",)
+    assert p_result.reasons == p_reasons
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_value", "x_status", "x_label"),
+    [
+        ("net_income", None, item_result.MISSING, "当期純利益"),
+        ("dividends_paid", None, item_result.MISSING, "配当金の支払額"),
+        ("dividends_paid", BUYBACK_REVIEW, item_result.NEEDS_REVIEW, "配当金の支払額"),
+    ],
+    ids=["net-income", "dividends", "needs-review"],
+)
+def test_004_SPEC_25_values_between_the_two_ends_are_needed(
+    tmp_path, x_item, x_value, x_status, x_label
+):
+    p_result = judgeNumbers(tmp_path, {2019: {x_item: x_value}})["CF-6"]
+
+    assert p_result.status == x_status
+    assert p_result.result is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [(x_label, 2019)]
+
+
+def test_004_SPEC_25_dividends_of_the_oldest_year_are_not_needed(tmp_path):
+    p_changesByYear = {2016: {"dividends_paid": None}}
+
+    p_result = judgeNumbers(tmp_path, p_changesByYear)["CF-6"]
+
+    assert p_result.status == figures.NOT_JUDGED
+    assert p_result.gaps == ()
+
+
+@pytest.mark.parametrize("x_dividends", [250, 300], ids=["zero", "negative"])
+def test_004_SPEC_25_retained_earnings_total_not_positive_cannot_be_computed(
+    tmp_path, x_dividends
+):
+    p_changesByYear = {year: {"dividends_paid": -x_dividends} for year in LONG_YEARS}
+
+    p_result = judgeNumbers(tmp_path, p_changesByYear)["CF-6"]
+
+    assert p_result.status == figures.UNCOMPUTABLE
+    assert p_result.mark is None
+    assert p_result.reasons == ("分母が0以下",)
+
+
+def test_004_SPEC_25_one_year_has_no_growth_of_profit(tmp_path):
+    p_results = judgeNumbers(tmp_path, x_years=(YEAR,), x_changes={"min_long_years": 1})
+
+    p_result = p_results["CF-6"]
+    assert p_result.status == item_result.MISSING
+    assert p_result.reasons == ("年度が2つ未満",)

@@ -84,8 +84,11 @@ RULE_LINES = {
     "BS-1": "{view: [安全, 堀], min: 1.0}",
     "BS-2": "{view: [堀]}",
     "BS-3": "{view: [堀], max_gap: 0.05}",
+    "BS-4": "{view: [安全]}",
     "BS-5": "{view: [堀, 安全], max: 1.0}",
     "BS-6": "{view: [配分], max_times: 1.5, min_asset_share: 0.05}",
+    "BS-7": "{view: [堀]}",
+    "BS-8": "{view: [安全]}",
     "BS-9": "{view: [安全, 堀], max: 4}",
     "BS-10": "{view: [安全, 堀], below: 0.80}",
     "BS-11": "{view: [安全, 配分]}",
@@ -94,6 +97,7 @@ RULE_LINES = {
     "BS-14": "{view: [堀], roe_min: 0.15, debt_ratio_below: 0.80}",
     "PL-1": "{view: [堀], min: 0.40}",
     "PL-2": "{view: [堀], below: 0.30}",
+    "PL-3": "{view: [堀]}",
     "PL-4": "{view: [堀], below: 0.10}",
     "PL-5": "{view: [安全, 堀], below: 0.15}",
     "PL-6": "{view: [堀], above: 0.20}",
@@ -103,6 +107,8 @@ RULE_LINES = {
     "CF-2": "{view: [堀], below: 0.50}",
     "CF-3": "{view: [安全], min: 0.9}",
     "CF-4": "{view: [配分], min: 1.0}",
+    "CF-5": "{view: [配分]}",
+    "CF-6": "{view: [配分]}",
 }
 
 
