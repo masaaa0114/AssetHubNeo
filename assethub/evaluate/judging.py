@@ -1,14 +1,14 @@
 """28項目の判定（004-SPEC-07〜10、21、23、26〜28）。
 
-今あるのは、直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、PL-7、CF-2、
-CF-4、直近の年を見る BS-11。
+今あるのは、直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、BS-13、PL-7、
+CF-2、CF-4、直近の年を見る BS-11。
 計算は figures.exactContext の中で呼ぶ。
 """
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from operator import add, ge, gt, le, lt, sub
+from operator import add, ge, gt, le, lt, mul, sub
 
 from assethub.data.items import ITEMS
 from assethub.evaluate import figures, indicators, rules, saved, shares
@@ -150,6 +150,16 @@ class FlagRule:
 
 
 @dataclass(frozen=True)
+class BuybackRule:
+    """長い年数のうち1年でも目安を満たせば○の項目（BS-13、004-SPEC-22）。"""
+
+    rule_id: str
+    label: str
+    inputs: tuple[str, ...]
+    measures: tuple[Measure, ...]
+
+
+@dataclass(frozen=True)
 class PeerMedian:
     """同じ業種の、ある年度の売上債権÷売上高の中央値。"""
 
@@ -270,6 +280,50 @@ def retainedProfit(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
         x_saved.item(x_year, "net_income"),
         x_saved.item(x_year, "dividends_paid"),
     )
+
+
+def buybackRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """自己株式の取得の額÷年度末の時価総額。"""
+    return figures.ratio(
+        x_saved.item(x_year, "share_buybacks"),
+        shares.yearEndMarketCap(x_saved, x_year),
+        x_year,
+    )
+
+
+def issuedMarketCap(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """年度末の株価×発行済株式数。"""
+    p_yearEnd = shares.listYearEnds(x_saved, (x_year,))[0]
+    # 株価の行がない年度は、株数をそろえる基準の日がない。
+    if p_yearEnd.trade_date is None:
+        return p_yearEnd.price
+    return figures.combine(
+        mul,
+        p_yearEnd.price,
+        shares.sharesIssued(x_saved, x_year, p_yearEnd.trade_date),
+    )
+
+
+def checkBuybackYear(
+    x_saved: saved.SavedCompany, x_year: int, x_ruleValues: dict
+) -> tuple[bool, figures.Figure | None]:
+    """(目安を満たすか, 分からない年度ならその状態と足りない項目)。"""
+    p_amount = x_saved.item(x_year, "share_buybacks")
+    p_marketCap = shares.yearEndMarketCap(x_saved, x_year)
+    p_hasMarketCap = p_marketCap.status == figures.HAS_VALUE
+    # 自己株式数がない年度の時価総額は、発行済株式数で出す。実際より大きいので、
+    # 満たすことは分かるが、満たさないことは分からない。
+    p_base = p_marketCap if p_hasMarketCap else issuedMarketCap(x_saved, x_year)
+    if isMet(figures.ratio(p_amount, p_base, x_year), "min", x_ruleValues):
+        return True, None
+    # 取得がない年度は、時価総額が出せなくても分かる。
+    if p_amount.value == 0 or buybackRatio(x_saved, x_year).status == figures.HAS_VALUE:
+        return False, None
+    # 「要確認」は、取得の額だけが「要確認」の年度。
+    p_isReview = p_amount.status == figures.NEEDS_REVIEW and p_hasMarketCap
+    p_gaps, _ = figures.joinGapsAndNotes((p_amount, p_marketCap))
+    p_status = figures.NEEDS_REVIEW if p_isReview else figures.MISSING
+    return False, figures.Figure(None, p_status, gaps=p_gaps)
 
 
 def judgeGoodwillSurge(
@@ -583,10 +637,21 @@ FLAG_RULES = (
         ),
     ),
 )
+BUYBACK_RULES = (
+    BuybackRule(
+        "BS-13",
+        "自己株式",
+        (*listLabels("share_buybacks"), "年度末の時価総額"),
+        (
+            Measure("自己株式の取得÷年度末の時価総額", figures.PERCENT, buybackRatio),
+            Measure("自己株式の取得", figures.YEN, readItem("share_buybacks")),
+        ),
+    ),
+)
 # 番号順（rules の一覧の順）。
 ALL_RULES = tuple(
     sorted(
-        (*YEARLY_RULES, *LONG_RULES, *FLAG_RULES),
+        (*YEARLY_RULES, *LONG_RULES, *FLAG_RULES, *BUYBACK_RULES),
         key=lambda x_rule: list(rules.RULE_FIELDS).index(x_rule.rule_id),
     )
 )
@@ -604,6 +669,8 @@ def judgeCompany(
             return judgeLong(x_saved, x_rules, x_rule)
         if isinstance(x_rule, FlagRule):
             return judgeLatest(x_saved, x_rules, x_rule)
+        if isinstance(x_rule, BuybackRule):
+            return judgeBuybacks(x_saved, x_rules, x_rule)
         return judgeYearly(x_saved, x_rules, x_rule, x_peerMedians)
 
     return tuple(judgeRule(rule) for rule in ALL_RULES)
@@ -828,6 +895,66 @@ def judgeLatest(
         p_gaps, _ = figures.joinGapsAndNotes(p_latest)
         return replace(p_judgement, status=p_status, gaps=p_gaps)
     return replace(p_hasValue, mark=PASSED)
+
+
+def judgeBuybacks(
+    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: BuybackRule
+) -> Judgement:
+    """満たす年があれば○。なければ、分からない年がないときだけ×。
+
+    取れる年数で判定する min_long_years は使わないが、読めなければ止める
+    （spec §3「読めないときに止まる範囲」）。
+    """
+    p_entry = x_rules.get(x_rule.rule_id)
+    p_commonEntries = {key: x_rules.get(f"common.{key}") for key in LONG_KEYS}
+    p_problems = listProblemTexts((p_entry, *p_commonEntries.values()))
+    p_judgement = Judgement(
+        x_rule.rule_id,
+        x_rule.label,
+        mark=None,
+        status=figures.UNREADABLE_RULE,
+        inputs=x_rule.inputs,
+        series=tuple(
+            indicators.buildSeries(
+                x_saved,
+                p_commonEntries["long_years"],
+                measure.label,
+                measure.unit,
+                measure.calculate,
+                "long_years",
+            )
+            for measure in x_rule.measures
+        ),
+        reasons=p_problems,
+    )
+    if p_problems:
+        return p_judgement
+    if p_entry == rules.UNDECIDED:
+        return replace(p_judgement, status=figures.UNDECIDED)
+    p_longYears = p_commonEntries["long_years"].values["long_years"]
+    p_checks = {
+        year: checkBuybackYear(x_saved, year, p_entry.values)
+        for year in indicators.listRecentYears(x_saved, p_longYears)
+    }
+    p_unknown = [figure for _, figure in p_checks.values() if figure is not None]
+    p_judgement = replace(
+        p_judgement,
+        usedYears=tuple(
+            year for year, (_, figure) in p_checks.items() if figure is None
+        ),
+        view=p_entry.view,
+    )
+    p_hasValue = replace(p_judgement, status=figures.HAS_VALUE)
+    if any(isPassed for isPassed, _ in p_checks.values()):
+        return replace(p_hasValue, mark=PASSED)
+    p_status = findLackingStatus(p_unknown)
+    if p_status is not None:
+        p_gaps, _ = figures.joinGapsAndNotes(p_unknown)
+        return replace(p_judgement, status=p_status, gaps=p_gaps)
+    # 年数が0のルールでは、×と決めない。
+    if not p_checks:
+        return replace(p_judgement, status=figures.MISSING, reasons=("年度がない",))
+    return replace(p_hasValue, mark=FAILED)
 
 
 def listPeerThresholds(

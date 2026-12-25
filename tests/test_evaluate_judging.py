@@ -149,6 +149,8 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("調整後 負債資本比率", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("優先株・種類株", "○", item_result.HAS_VALUE, ("安全", "配分")),
         ("利益剰余金の推移", "○", item_result.HAS_VALUE, ("堀", "配分")),
+        # 自己株式の取得の額を書いていない。
+        ("自己株式", None, item_result.MISSING, ("配分",)),
         ("ROE", "○", item_result.HAS_VALUE, ("堀",)),
         ("粗利率", "○", item_result.HAS_VALUE, ("堀",)),
         ("販管費率", "○", item_result.HAS_VALUE, ("堀",)),
@@ -175,7 +177,7 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
     p_results = {
         key: value
         for key, value in p_judgements.items()
-        if key not in (*LONG_IDS, "BS-11", "CF-4")
+        if key not in (*LONG_IDS, "BS-11", "BS-13", "CF-4")
     }
 
     assert [result.inputs for result in p_results.values()] == [
@@ -331,7 +333,7 @@ def test_004_SPEC_07_years_that_are_not_saved_are_missing(tmp_path):
     # BS-11 は直近の年だけを見る。
     assert p_results.pop("BS-11").mark == "○"
     # 10年で見る項目は、値のある年度の数で決まる。
-    for ruleId in (*LONG_IDS, "CF-4"):
+    for ruleId in (*LONG_IDS, "BS-13", "CF-4"):
         assert p_results.pop(ruleId).status == item_result.MISSING
     for result in p_results.values():
         assert result.status == item_result.MISSING
