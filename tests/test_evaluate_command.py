@@ -1,5 +1,6 @@
 """004: 表示の丸め、表、実行の結果の形、会社ごとの文書（004-SPEC-19、29）。"""
 
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -7,7 +8,15 @@ import pytest
 
 from assethub.clock import JST
 from assethub.data import item_result
-from assethub.evaluate import company_report, figures, markdown, run, valuation
+from assethub.data.items import ITEMS
+from assethub.evaluate import (
+    company_report,
+    comparison,
+    figures,
+    markdown,
+    run,
+    valuation,
+)
 from tests import evaluate_builders as builders
 
 OKU = 100_000_000
@@ -323,6 +332,318 @@ def test_004_SPEC_29_years_left_out_of_the_return_on_equity_are_written(tmp_path
         "- ROE の10年平均：10.0％（9年で計算、2016年度は分母が0以下で除いた）"
         in getChapter(p_report, 6).splitlines()
     )
+
+
+APPENDIX_A = "## 付記A データ不足の項目と、判定できなくなる項目"
+APPENDIX_B = "## 付記B 使った数字と出どころ"
+# 45項目の全部に値がある年。
+FULL_VALUES = {
+    **dict.fromkeys(ITEMS, OKU),
+    "eps": Decimal(100),
+    "has_preferred_shares": "なし",
+    "has_subordinated_bonds": "なし",
+    **REPORT_VALUES,
+}
+LATEST_END = date(2026, 3, 31)
+
+
+def formatTime(x_time):
+    return x_time.isoformat(timespec="seconds")
+
+
+def getSection(x_report, x_title):
+    """見出しの行から、同じ深さか浅い次の見出しの前まで。"""
+    p_lines = x_report.splitlines()
+    p_start = p_lines.index(x_title)
+    p_depth = len(x_title.split(" ")[0])
+    p_end = next(
+        (
+            number
+            for number in range(p_start + 1, len(p_lines))
+            if p_lines[number].startswith("#")
+            and len(p_lines[number].split(" ")[0]) <= p_depth
+        ),
+        len(p_lines),
+    )
+    return "\n".join(p_lines[p_start:p_end])
+
+
+def listRows(x_text, x_first):
+    """最初の欄が x_first の、表の行の欄の一覧。"""
+    return [
+        line.removeprefix("| ").removesuffix(" |").split(" | ")
+        for line in x_text.splitlines()
+        if line.startswith(f"| {x_first} |")
+    ]
+
+
+def buildEditedReport(x_dataDir, x_values=None, x_rows=(), x_prices=()):
+    """直近の年と株価を差し替えた1社の (EvaluateRun, 文書)。"""
+    saveReportCompanies(x_dataDir, {"80010": ("架空商事", "卸売業")})
+    with builders.openSavedDb(x_dataDir) as p_conn:
+        p_values = {**REPORT_VALUES, **(x_values or {})}
+        builders.saveYear(p_conn, "80010", LATEST_END, p_values, x_rows)
+        builders.savePrices(p_conn, "80010", list(x_prices))
+    p_rules = builders.buildReportRules(x_dataDir)
+    p_run = builders.buildRun(x_dataDir, p_rules, ("80010",))
+    return p_run, company_report.buildCompanyReport(p_run, p_run.evaluations[0])
+
+
+def test_004_SPEC_15_item_8_shows_the_prices_and_the_premises(tmp_path):
+    _, p_report = buildReport(tmp_path)
+
+    p_lines = getChapter(p_report, 8).splitlines()
+    assert p_lines[0] == "## 8. 買い時の値段"
+    for line in (
+        "- 現在株価：1,000円（2026-12-24）",
+        "- 時価総額：100,000百万円",
+        "- 適正価格：1,558円",
+        "- 打診買い価格：1,168円",
+        "- 本命価格：737円",
+        "- 価格の区分：買い",
+        "- 保守的な価値：1,100円",
+        "- 標準の価値：1,558円",
+        "- 安全域：35.8％",
+        "- 基準オーナー収益：10,000百万円",
+        "- g1（最初の10年の成長率）：0.0％",
+        "- 割引率：保守的 10.0％、標準 8.0％",
+        "- g2（10年より先の成長率）：保守的 0.0％、標準 2.0％",
+        "- 長期国債利回り：データ不足（利回りが未入力）",
+        "- 利回りが未入力で、引き上げの条件を確かめていない",
+        "- これは計算の前提で、バフェット本人の基準ではない",
+        "- 維持のための設備投資は減価償却費と同じとみなす（オーナー収益＝当期純利益）",
+        "- 決算の合図：005 で扱う",
+    ):
+        assert line in p_lines
+
+
+@pytest.mark.parametrize(
+    ("x_bondYield", "x_date"),
+    [
+        ("{value: 0.02, date: 2026-12-25}", "2026-12-25"),
+        ("{value: 0.02, date: }", "未入力"),
+    ],
+)
+def test_004_SPEC_18_item_8_shows_the_bond_yield_and_its_date(
+    tmp_path, x_bondYield, x_date
+):
+    _, p_report = buildReport(tmp_path, x_ruleChanges={"bond_yield": x_bondYield})
+
+    p_chapter = getChapter(p_report, 8)
+    assert "- 長期国債利回り：2.0％" in p_chapter.splitlines()
+    assert f"- 長期国債利回りの日付：{x_date}" in p_chapter.splitlines()
+    assert "引き上げの条件を確かめていない" not in p_chapter
+
+
+def test_004_SPEC_15_prices_without_value_show_the_missing_item(tmp_path):
+    p_changes = {2025: {"net_income": item_result.notWritten()}}
+
+    _, p_report = buildReport(tmp_path, x_changes=p_changes)
+
+    p_chapter = getChapter(p_report, 8)
+    p_text = f"データ不足（{item_result.NOT_WRITTEN}）"
+    for label in ("適正価格", "打診買い価格", "本命価格"):
+        assert f"- {label}：{p_text}" in p_chapter.splitlines()
+    assert "- 価格の区分：出せない（データ不足）" in p_chapter.splitlines()
+    assert (
+        f"当期純利益 2025年度（2026-03-31）データ不足：{item_result.NOT_WRITTEN}"
+        in p_chapter
+    )
+
+
+def test_004_AC_16_01_a_judgement_is_traced_to_the_saved_figures(tmp_path):
+    p_run, p_report = buildReport(tmp_path)
+
+    p_evaluation = p_run.evaluations[0]
+    p_year = p_evaluation.saved.years[2025]
+    p_docId = builders.buildDocId("80010", LATEST_END)
+    p_origin = [p_year.source, formatTime(p_year.fetched_at)]
+    p_rules = getSection(p_report, "### ルールの番号と版").splitlines()
+    assert (
+        "- 版：buffett-analysis.md 1.0、rules-comparison.md 1、rules-params.yaml 1"
+    ) in p_rules
+    p_ids = "、".join(each.rule_id for each in p_evaluation.judgements)
+    for line in (
+        f"- 財務の判定：{p_ids}",
+        "- 価格：B-501",
+        "- 価格の区分：B-504",
+        "- 合格ライン：B-310",
+        "- 比較：C-102",
+    ):
+        assert line in p_rules
+    p_years = getSection(p_report, "### 年度ごとの出どころ")
+    assert listRows(p_years, "2025年度") == [
+        ["2025年度", "2026-03-31", "日本基準", p_docId, *p_origin]
+    ]
+    p_items = getSection(p_report, "#### 2025年度の項目")
+    assert listRows(p_items, "売上総利益") == [
+        ["売上総利益", "40,000百万円", "-", p_docId, *p_origin]
+    ]
+    assert len(p_items.splitlines()) >= len(ITEMS) + 2
+    p_price = p_evaluation.saved.latestPrice
+    assert listRows(getSection(p_report, "### 最新の株価"), "2026-12-24") == [
+        ["2026-12-24", "1,000円", p_price.source, formatTime(p_price.fetched_at)]
+    ]
+    p_yearEnds = getSection(p_report, "### 年度末の株価")
+    assert listRows(p_yearEnds, "2025年度") == [
+        [
+            "2025年度",
+            "2026-03-31",
+            "1,000円",
+            p_price.source,
+            formatTime(p_price.fetched_at),
+            "100,000,000株",
+            "100,000百万円",
+        ]
+    ]
+    p_reasons = getSection(p_report, "### 判定ごとの理由")
+    p_judgement = next(
+        each for each in p_evaluation.judgements if each.rule_id == "PL-1"
+    )
+    assert listRows(p_reasons, "PL-1") == [["PL-1", "、".join(p_judgement.inputs), "-"]]
+
+
+def test_004_AC_16_02_a_missing_judgement_shows_the_item_and_the_year(tmp_path):
+    _, p_report = buildReport(tmp_path)
+
+    p_reasons = getSection(p_report, "### 判定ごとの理由")
+    assert (
+        f"研究開発費 2025年度（2026-03-31）データ不足：{item_result.NOT_WRITTEN}"
+        in listRows(p_reasons, "PL-3")[0][2]
+    )
+    p_items = getSection(p_report, "#### 2025年度の項目")
+    assert listRows(p_items, "研究開発費")[0][1:4] == [
+        f"データ不足（{item_result.NOT_WRITTEN}）",
+        "-",
+        "書類 ID なし",
+    ]
+
+
+def test_004_SPEC_34_value_of_a_correction_report_has_its_own_origin(tmp_path):
+    p_fixedAt = datetime(2026, 12, 20, 9, 0, 0, tzinfo=JST)
+    p_item = item_result.ItemResult(
+        1000 * OKU, item_result.HAS_VALUE, row_name="訂正後の売上高", doc_id="SFIX"
+    )
+    p_row = builders.buildLine("NetSales", 1000 * OKU, "SFIX", p_fixedAt)
+
+    _, p_report = buildEditedReport(tmp_path, {"net_sales": p_item}, [p_row])
+
+    p_items = getSection(p_report, "#### 2025年度の項目")
+    assert listRows(p_items, "売上高")[0][2:] == [
+        "訂正後の売上高",
+        "SFIX",
+        "EDINET",
+        formatTime(p_fixedAt),
+    ]
+
+
+def test_004_SPEC_34_added_items_are_listed_with_their_amounts(tmp_path):
+    _, p_report = buildReport(tmp_path)
+
+    p_derived = getSection(p_report, "### 行から取った値")
+    p_rows = [row for row in listRows(p_derived, "有利子負債") if row[1] == "2025年度"]
+    p_docId = builders.buildDocId("80010", LATEST_END)
+    assert p_rows[0][2:7] == [
+        "10,000百万円",
+        "短期借入金",
+        "-",
+        "10,000百万円",
+        p_docId,
+    ]
+    assert len(p_rows) == 6
+
+
+def test_004_SPEC_34_merged_line_is_listed_with_its_name_and_amount(tmp_path):
+    p_docId = builders.buildDocId("80010", LATEST_END)
+    p_row = builders.buildLine(
+        "BondsAndBorrowings",
+        200 * OKU,
+        p_docId,
+        row_name="社債及び借入金",
+        merged_items=("short_term_borrowings", "bonds"),
+    )
+
+    _, p_report = buildEditedReport(tmp_path, x_rows=[p_row])
+
+    p_derived = getSection(p_report, "### 行から取った値")
+    p_rows = [row for row in listRows(p_derived, "有利子負債") if row[1] == "2025年度"]
+    assert [
+        "まとめた行",
+        "社債及び借入金",
+        "20,000百万円",
+        p_docId,
+    ] in [row[3:7] for row in p_rows]
+
+
+def test_004_SPEC_34_split_and_the_shares_after_it_are_shown(tmp_path):
+    p_split = builders.buildPrice(date(2026, 3, 30), x_factor="0.1666666667")
+
+    _, p_report = buildEditedReport(tmp_path, x_prices=[p_split])
+
+    p_splits = getSection(p_report, "### 分割と株数")
+    assert listRows(p_splits, "2026-03-30") == [["2026-03-30", "6"]]
+    assert "- 価格に使った外の株数：600,000,000株" in p_splits.splitlines()
+    p_yearEnds = getSection(p_report, "### 年度末の株価")
+    assert listRows(p_yearEnds, "2025年度")[0][5] == "600,000,000株"
+
+
+def test_004_SPEC_34_company_without_split_shows_none(tmp_path):
+    _, p_report = buildReport(tmp_path)
+
+    p_splits = getSection(p_report, "### 分割と株数")
+    assert "- 分割・併合：なし" in p_splits.splitlines()
+
+
+def test_004_AC_32_01_missing_item_is_paired_with_the_judgement(tmp_path):
+    _, p_report = buildReport(tmp_path)
+
+    p_appendix = getSection(p_report, APPENDIX_A)
+    p_row = next(
+        row for row in listRows(p_appendix, "研究開発費") if "2025年度" in row[1]
+    )
+    assert p_row[1:3] == ["2025年度（2026-03-31）", item_result.NOT_WRITTEN]
+    assert "PL-3" in p_row[3].split("、")
+
+
+def test_004_AC_32_02_company_without_missing_data_shows_none(tmp_path):
+    p_changes = dict.fromkeys(YEARS, FULL_VALUES)
+
+    _, p_report = buildReport(tmp_path, x_changes=p_changes)
+
+    assert getSection(p_report, APPENDIX_A).splitlines() == [APPENDIX_A, "", "なし"]
+    assert p_report.index(APPENDIX_A) < p_report.index(APPENDIX_B)
+
+
+@pytest.mark.parametrize(
+    ("x_sector", "x_isCompared"), [("卸売業", True), ("銀行業", False)]
+)
+def test_004_SPEC_35_columns_of_the_own_sector_are_listed(
+    tmp_path, x_sector, x_isCompared
+):
+    p_companies = {
+        "80010": ("架空商事", x_sector),
+        "80020": ("架空物産", x_sector),
+        "50160": ("架空石油", "石油・石炭製品"),
+    }
+    saveReportCompanies(
+        tmp_path, p_companies, {2025: {"investing_cf": item_result.notWritten()}}
+    )
+    p_rules = builders.buildReportRules(tmp_path)
+    p_run = builders.buildRun(tmp_path, p_rules, tuple(p_companies))
+    p_peers = p_run.evaluations[:2]
+    if x_isCompared:
+        p_comparison = comparison.compareSector(p_peers, {}, p_rules)
+        p_run = replace(p_run, comparisons=(p_comparison,))
+
+    p_reports = [
+        company_report.buildCompanyReport(p_run, each) for each in p_run.evaluations
+    ]
+
+    # 対象外の会社は判定も価格もないので、投資CF の影響そのものがない。
+    p_first = getSection(p_reports[0], APPENDIX_A)
+    assert ("比較：現金を生む力" in p_first) == x_isCompared
+    # 同じ業種の指定がない会社には、比較の列を出さない。
+    assert "比較：" not in getSection(p_reports[2], APPENDIX_A)
 
 
 def buildFigure(x_value):
