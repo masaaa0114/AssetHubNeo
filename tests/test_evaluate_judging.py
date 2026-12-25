@@ -15,7 +15,10 @@ CODE = "80010"
 YEAR = 2025
 YEARS = (2021, 2022, 2023, 2024, 2025)
 OPERATING_SECTION = "jppfs_cor:NetCashProvidedByUsedInOperatingActivities"
-BS_IDS = ["BS-1", "BS-5", "BS-9", "BS-10", "BS-14"]
+PEER_CODE = "80020"
+OTHER_CODE = "80030"
+NOT_JUDGED_REASON = "同じ業種の指定がない"
+BS_IDS = ["BS-1", "BS-2", "BS-5", "BS-9", "BS-10", "BS-14"]
 RULE_IDS = [*BS_IDS, "PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "CF-3"]
 OKU = 100_000_000
 # 有利子負債の6項目がすべて 0。
@@ -45,6 +48,7 @@ VALUES = {
     "treasury_shares": -100,  # BS-10 は 500÷1000
     "equity": 1000,  # ROE は 0.25
     "net_sales": 1000,
+    "trade_receivables": 100,  # BS-2 の比率は 0.1
     "gross_profit": 500,  # PL-1 は 0.5
     "sga_expenses": 100,  # PL-2 は 0.2
     "depreciation": 20,  # PL-4 は 0.04
@@ -119,6 +123,7 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         for result in p_results.values()
     ] == [
         ("現金と有利子負債", "○", item_result.HAS_VALUE, ("安全", "堀")),
+        ("売掛金の比率", None, figures.NOT_JUDGED, ("堀",)),
         ("有形固定資産と設備投資", "○", item_result.HAS_VALUE, ("堀", "安全")),
         ("長期負債の返済年数", "○", item_result.HAS_VALUE, ("安全", "堀")),
         ("調整後 負債資本比率", "○", item_result.HAS_VALUE, ("安全", "堀")),
@@ -139,6 +144,7 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
 
     assert [result.inputs for result in p_results.values()] == [
         ("現金及び預金", "有価証券", "有利子負債"),
+        ("売上債権", "売上高"),
         ("有形固定資産の取得による支出", "営業CF", "有形固定資産"),
         ("長期の有利子負債", "当期純利益"),
         ("負債合計", "純資産合計", "自己株式"),
@@ -150,7 +156,7 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
         ("当期純利益", "売上高"),
         ("営業CF", "当期純利益"),
     ]
-    p_units = [figures.TIMES, figures.TIMES, figures.YEARS]
+    p_units = [figures.TIMES, figures.PERCENT, figures.TIMES, figures.YEARS]
     p_units += [figures.PERCENT] * 7 + [figures.TIMES]
     assert [result.series[0].unit for result in p_results.values()] == p_units
     for result in p_results.values():
@@ -282,6 +288,8 @@ def test_004_AC_24_01_one_missing_year_is_not_judged_as_passing(tmp_path):
 def test_004_SPEC_07_years_that_are_not_saved_are_missing(tmp_path):
     p_results = judge(tmp_path, buildYears(x_years=(2023, 2024, 2025)))
 
+    # BS-2 は、同じ業種の指定がなければ年度が欠けても「判定なし」。
+    assert p_results.pop("BS-2").status == figures.NOT_JUDGED
     for result in p_results.values():
         assert result.status == item_result.MISSING
         assert result.mark is None
@@ -668,3 +676,198 @@ def test_004_SPEC_09_boundary_of_cash_to_debt(tmp_path, x_cash, x_mark):
     p_results = judge(tmp_path, p_years)
 
     assert p_results["BS-1"].mark == x_mark
+
+
+def loadSector(x_dataDir, x_valuesByCode, x_changes=None):
+    """同じ業種の会社を1つの保存データに入れる。({証券コード: 会社}, ルール)。"""
+    with builders.openSavedDb(x_dataDir) as p_conn:
+        for code, valuesByYear in x_valuesByCode.items():
+            builders.saveCompany(p_conn, code)
+            for year, values in valuesByYear.items():
+                builders.saveYear(p_conn, code, date(year + 1, 3, 31), values)
+            p_price = builders.buildPrice(date(2026, 3, 31))
+            builders.savePrices(p_conn, code, [p_price])
+    p_rules = builders.buildRules(x_dataDir, x_changes)
+    with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
+        p_listed = store.load_companies(p_conn)
+        p_companies = {
+            code: saved.loadCompany(p_conn, p_listed, code) for code in x_valuesByCode
+        }
+    return p_companies, p_rules
+
+
+def judgeReceivables(x_dataDir, x_own, *x_peers, x_changes=None):
+    """x_own と x_peers を同じ業種の会社として、x_own の BS-2 を判定する。"""
+    p_valuesByCode = dict(zip((CODE, PEER_CODE, OTHER_CODE), (x_own, *x_peers)))
+    p_companies, p_rules = loadSector(x_dataDir, p_valuesByCode, x_changes)
+    with figures.exactContext():
+        p_medians = judging.peerMedians(tuple(p_companies.values()), p_rules)
+        p_judgements = judging.judgeCompany(p_companies[CODE], p_rules, p_medians)
+    return next(item for item in p_judgements if item.rule_id == "BS-2")
+
+
+def buildReceivables(x_amount, x_changesByYear=None, x_years=YEARS):
+    """売上高 1000 で、売上債権が x_amount の会社の {年度: 値}。"""
+    p_values = {**VALUES, "trade_receivables": x_amount}
+    return buildYears(x_changesByYear, x_years=x_years, x_values=p_values)
+
+
+@pytest.mark.parametrize(
+    ("x_lowYears", "x_mark"),
+    [((2021,), "○"), ((2021, 2022), "△"), ((2021, 2022, 2023), "×")],
+)
+def test_004_AC_06_04_each_year_is_compared_with_the_median_of_that_year(
+    tmp_path, x_lowYears, x_mark
+):
+    # 自社は 0.1。ほかの2社が 0.05 と 0.06 の年度は中央値が 0.06、
+    # 0.05 と 0.2 の年度は中央値が 0.1（中央値と同じは満たす）。
+    p_high = {year: {"trade_receivables": 200} for year in YEARS}
+    for year in x_lowYears:
+        p_high[year] = {"trade_receivables": 60}
+
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(100),
+        buildReceivables(50),
+        buildReceivables(200, p_high),
+    )
+
+    assert p_result.mark == x_mark
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.reasons == ()
+    assert p_result.gaps == ()
+    assert listValues(p_result.series[0]) == [Decimal("0.1")] * 5
+
+
+def test_004_AC_06_04_the_median_includes_the_company_itself(tmp_path):
+    # 自社 0.25、ほか 0.1 と 0.3。自社を含む中央値は 0.25、含まなければ 0.2。
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(250),
+        buildReceivables(100),
+        buildReceivables(300),
+    )
+
+    assert p_result.mark == "○"
+
+
+def test_004_SPEC_27_median_uses_only_companies_with_a_value_in_the_year(tmp_path):
+    p_companies, p_rules = loadSector(
+        tmp_path,
+        {
+            CODE: buildReceivables(100),
+            PEER_CODE: buildReceivables(
+                200, {2022: {"net_sales": 0}}, x_years=range(2022, 2027)
+            ),
+            OTHER_CODE: buildReceivables(400, {2023: {"trade_receivables": None}}),
+        },
+    )
+
+    with figures.exactContext():
+        p_medians = judging.peerMedians(tuple(p_companies.values()), p_rules)
+
+    # 対象は、どれかの会社の直近5年に入る年度。
+    assert sorted(p_medians) == list(range(2021, 2027))
+    assert {year: peer.median for year, peer in p_medians.items()} == {
+        2021: Decimal("0.25"),
+        2022: Decimal("0.25"),
+        2023: Decimal("0.15"),
+        2024: Decimal("0.2"),
+        2025: Decimal("0.2"),
+        2026: Decimal("0.2"),
+    }
+    assert p_medians[2022].codes == {CODE, OTHER_CODE}
+    assert p_medians[2023].codes == {CODE, PEER_CODE}
+    assert p_medians[2026].codes == {PEER_CODE}
+
+
+def test_004_SPEC_27_value_outside_the_peers_recent_years_is_still_used(tmp_path):
+    # 相手の直近は 2027 年度。自社の 2021・2022 年度は、相手の直近5年より前。
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(100),
+        buildReceivables(50, x_years=range(2021, 2028)),
+    )
+
+    assert p_result.mark == "×"
+    assert p_result.status == item_result.HAS_VALUE
+
+
+def test_004_SPEC_27_one_company_alone_has_no_median(tmp_path):
+    p_companies, p_rules = loadSector(tmp_path, {CODE: buildReceivables(100)})
+
+    with figures.exactContext():
+        p_medians = judging.peerMedians(tuple(p_companies.values()), p_rules)
+
+    assert p_medians is None
+
+
+def test_004_SPEC_27_without_peers_only_the_values_are_shown(tmp_path):
+    p_years = buildYears({2023: {"trade_receivables": None}})
+
+    p_result = judge(tmp_path, p_years)["BS-2"]
+
+    assert p_result.status == figures.NOT_JUDGED
+    assert p_result.mark is None
+    assert p_result.reasons == (NOT_JUDGED_REASON,)
+    assert p_result.gaps == ()
+    assert listValues(p_result.series[0]) == [
+        Decimal("0.1"),
+        Decimal("0.1"),
+        None,
+        Decimal("0.1"),
+        Decimal("0.1"),
+    ]
+
+
+def test_004_SPEC_27_year_with_only_the_company_itself_is_missing(tmp_path):
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(100),
+        buildReceivables(200, {2023: {"trade_receivables": None}}),
+    )
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert p_result.reasons == ("2023年度は値のある会社が自社だけ",)
+    assert [(gap.label, gap.year, gap.period_end) for gap in p_result.gaps] == [
+        ("同じ業種の会社の売掛金の比率", 2023, date(2024, 3, 31))
+    ]
+    assert listValues(p_result.series[0]) == [Decimal("0.1")] * 5
+
+
+def test_004_SPEC_27_missing_own_value_is_missing(tmp_path):
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(100, {2022: {"trade_receivables": None}}),
+        buildReceivables(200),
+    )
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("売上債権", 2022)]
+
+
+def test_004_SPEC_27_own_year_without_positive_sales_is_not_met(tmp_path):
+    p_noSales = {"net_sales": 0}
+
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(100, {2021: p_noSales, 2022: p_noSales}),
+        buildReceivables(200),
+    )
+
+    assert p_result.mark == "△"
+    assert p_result.reasons == ("2021年度は分母が0以下", "2022年度は分母が0以下")
+
+
+def test_004_SPEC_27_unreadable_years_stop_the_comparison(tmp_path):
+    p_result = judgeReceivables(
+        tmp_path,
+        buildReceivables(100),
+        buildReceivables(200),
+        x_changes={"judge_years": "五"},
+    )
+
+    assert p_result.status == figures.UNREADABLE_RULE
+    assert p_result.mark is None
