@@ -64,7 +64,7 @@ VALUES = {
     "work_in_process": 30,
     "raw_materials": 10,
     "retained_earnings": 600,  # BS-12 は減った年がない
-    "eps": "25",
+    "eps": 25,
 }
 
 
@@ -1103,7 +1103,7 @@ def test_004_AC_22_12_loss_or_equal_averages_fail(tmp_path, x_netIncomes):
 def test_004_AC_11_03_eps_series_uses_the_same_split_basis(tmp_path):
     # 2024-01-15 の分割は 2022年度までの提出より後、2023年度の提出より前。
     # 2026-09-28 の分割は、全部の年度の提出より後。
-    p_years = buildColumns(net_income=[100] * 10, eps=["200"] * 7 + ["100"] * 3)
+    p_years = buildColumns(net_income=[100] * 10, eps=[200] * 7 + [100] * 3)
     p_prices = [
         builders.buildPrice(date(2024, 1, 15), x_factor="0.5"),
         builders.buildPrice(date(2026, 9, 28), x_factor="0.5"),
