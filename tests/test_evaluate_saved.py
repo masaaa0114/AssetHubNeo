@@ -9,7 +9,7 @@ import pytest
 
 from assethub import db
 from assethub.clock import JST
-from assethub.data import extract, item_result, store
+from assethub.data import derive, extract, item_result, store
 from assethub.data.items import ITEMS
 from assethub.evaluate import figures, rules, saved, shares
 from tests import evaluate_builders as builders
@@ -990,6 +990,204 @@ def test_004_SPEC_11_debt_of_a_year_that_is_not_saved_is_missing(dataDir, x_func
     assert (p_debt.value, p_debt.status) == (None, "データ不足")
     assert p_debt.reason == "この年度の保存がない"
     assert {gap.year for gap in p_debt.gaps} == {2024}
+
+
+# ここから、まとめた行と別の行の組合せ（004-F-07）。
+# 金額は2の累乗にして、抜けと二重の数え方が合計に必ず現れるようにする。
+# どの列も (要素名, 金額, 行の名前)。流動、固定の順。
+BORROWING_ROWS = (
+    (
+        ("CurrentShortLoans", 1, "短期借入金"),
+        (
+            "jpigp_cor:CurrentPortionOfLongTermBorrowingsCLIFRS",
+            4,
+            "1年内返済予定の長期借入金",
+        ),
+    ),
+    (("jpigp_cor:BorrowingsNCLIFRS", 8, "借入金"),),
+)
+BOND_ROWS = (
+    (("jpigp_cor:BondsPayableCLIFRS", 16, "流動の社債"),),
+    (("jpigp_cor:BondsPayableNCLIFRS", 32, "固定の社債"),),
+)
+LEASE_ROWS = (
+    ((CURRENT_LEASE, 64, "流動のリース負債"),),
+    ((NONCURRENT_LEASE, 128, "固定のリース負債"),),
+)
+SHEET_TOTAL = 1 + 4 + 8 + 16 + 32 + 64 + 128
+# 長期の分は、固定の借入、社債、リース。
+SHEET_LONG_TERM = 8 + 32 + 128
+SHEET_ROWS = {"借入": BORROWING_ROWS, "社債": BOND_ROWS, "リース": LEASE_ROWS}
+# その区分の、まとめた行に含まれるもの。None は、まとめた行がなく全部が別の行。
+CURRENT_SHAPES = (
+    None,
+    ("借入",),
+    ("借入", "社債"),
+    ("借入", "リース"),
+    ("借入", "社債", "リース"),
+)
+# 固定の借入は1科目なので、まとめた行には社債が必ず入る。
+NONCURRENT_SHAPES = (None, ("借入", "社債"), ("借入", "社債", "リース"))
+# 流動と固定が1行にまとまった形。
+BOTH_TERMS_SHAPES = (("借入",), ("借入", "社債"), ("借入", "社債", "リース"))
+SIDE_SHAPES = [
+    (current, noncurrent)
+    for current in CURRENT_SHAPES
+    for noncurrent in NONCURRENT_SHAPES
+    if current or noncurrent
+]
+
+
+def nameShape(x_shape):
+    return "別の行" if x_shape is None else "+".join(x_shape)
+
+
+def listMergedItems(x_subject, x_sides):
+    """まとめた行に含まれる項目。x_sides は流動（0）と固定（1）の番号。"""
+    if x_subject == "借入":
+        p_bySide = (CURRENT_MERGED[1:], NONCURRENT_MERGED[1:])
+        return tuple(name for side in x_sides for name in p_bySide[side])
+    return ("bonds",) if x_subject == "社債" else ("lease_obligations",)
+
+
+def buildMergedSheetRow(x_concept, x_shape, x_sides):
+    """x_shape の科目を、x_sides の区分についてまとめた1行。"""
+    p_amount = sum(
+        amount
+        for subject in x_shape
+        for side in x_sides
+        for _, amount, _ in SHEET_ROWS[subject][side]
+    )
+    p_items = tuple(
+        name for subject in x_shape for name in listMergedItems(subject, x_sides)
+    )
+    return makeRow(x_concept, p_amount, x_concept, p_items)
+
+
+def buildSeparateRows(x_shape, x_side):
+    """その区分で、まとめた行に含まれない科目の行。"""
+    return [
+        makeRow(concept, amount, rowName)
+        for subject, sides in SHEET_ROWS.items()
+        if subject not in (x_shape or ())
+        for concept, amount, rowName in sides[x_side]
+    ]
+
+
+def loadSheet(x_dataDir, x_rows, x_standard="IFRS"):
+    """行から、取得の機能と同じ作りで45項目の値を出して保存する。"""
+    p_yearRows = extract.YearRows(
+        date(2025, 4, 1), PERIOD_END, x_standard, True, x_rows
+    )
+    p_values = derive.derive_items(p_yearRows, saved.ITEM_MAP)
+    return loadYear(x_dataDir, p_values, x_rows, x_standard)
+
+
+def buildSheet(x_current, x_noncurrent):
+    p_rows = []
+    for side, shape in enumerate((x_current, x_noncurrent)):
+        if shape is not None:
+            p_rows.append(buildMergedSheetRow(f"Merged{side}", shape, (side,)))
+        p_rows += buildSeparateRows(shape, side)
+    return p_rows
+
+
+@pytest.mark.parametrize(("x_current", "x_noncurrent"), SIDE_SHAPES, ids=nameShape)
+def test_004_AC_25_01_total_matches_the_balance_sheet_rows(
+    dataDir, x_current, x_noncurrent
+):
+    p_company = loadSheet(dataDir, buildSheet(x_current, x_noncurrent))
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, SHEET_TOTAL)
+    assert sum(source.amount for source in p_total.sources) == SHEET_TOTAL
+
+
+@pytest.mark.parametrize(
+    ("x_current", "x_noncurrent"),
+    [
+        (current, noncurrent)
+        for current, noncurrent in SIDE_SHAPES
+        if "社債" in (current or ()) + (noncurrent or ())
+    ],
+    ids=nameShape,
+)
+def test_004_AC_25_01_long_term_keeps_only_the_noncurrent_rows(
+    dataDir, x_current, x_noncurrent
+):
+    p_company = loadSheet(dataDir, buildSheet(x_current, x_noncurrent))
+
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, SHEET_LONG_TERM)
+
+
+@pytest.mark.parametrize("x_shape", BOTH_TERMS_SHAPES, ids=nameShape)
+def test_004_AC_25_01_one_line_for_both_terms_matches_the_balance_sheet_rows(
+    dataDir, x_shape
+):
+    p_rows = [buildMergedSheetRow("MergedBoth", x_shape, (0, 1))]
+    p_rows += buildSeparateRows(x_shape, 0) + buildSeparateRows(x_shape, 1)
+    p_company = loadSheet(dataDir, p_rows)
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, SHEET_TOTAL)
+    assert sum(source.amount for source in p_total.sources) == SHEET_TOTAL
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept"),
+    [
+        ("IFRS", "jpigp_cor:BondsPayableCLIFRS"),
+        ("日本基準", "jppfs_cor:CurrentPortionOfBonds"),
+        ("日本基準", "jppfs_cor:CurrentPortionOfConvertibleBonds"),
+        ("日本基準", "jppfs_cor:CurrentPortionOfBondsWithSubscriptionRightsToShares"),
+    ],
+)
+@pytest.mark.parametrize(
+    "x_savedBonds",
+    # まとめた行に隠れて決まらない値と、流動の行と固定の分の和のような値。
+    [item_result.notWritten(), makeItem(340, "社債の値")],
+)
+def test_004_AC_25_01_current_bond_row_is_added_once(
+    dataDir, x_standard, x_concept, x_savedBonds
+):
+    # まとめた行は固定だけで社債を含む。流動負債の社債は別の行。
+    p_values = {
+        "short_term_borrowings": 100,
+        "bonds": x_savedBonds,
+        "lease_obligations": 0,
+    }
+    p_rows = [
+        makeRow(NONCURRENT_CONCEPT, 300, "固定の社債及び借入金", NONCURRENT_MERGED),
+        makeRow(x_concept, 40, "流動の社債"),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, x_standard)
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(100 + 40 + 300)
+    assert [
+        (item, amount)
+        for item, rowName, amount, _ in listSources(p_total)
+        if rowName == "流動の社債"
+    ] == [("社債の行", 40)]
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(300)
+
+
+def test_004_AC_25_01_current_bond_row_that_is_not_a_number_needs_review(dataDir):
+    p_rows = [
+        makeMergedRows()[1],
+        makeRow("jpigp_cor:BondsPayableCLIFRS", None, "流動の社債", written="※1"),
+        *makeLeaseRows(),
+    ]
+    p_company = loadYear(dataDir, {"short_term_borrowings": 100}, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.value, p_total.status) == (None, "要確認")
 
 
 # ここから棚卸資産と支払利息（004-T-06）。
