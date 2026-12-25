@@ -1,4 +1,4 @@
-"""同じ業種の会社の比較（004-SPEC-30〜33）。
+"""同じ業種の会社の比較と、データ不足の影響のまとめ（004-SPEC-30〜33、35）。
 
 計算の入口 compareSector は、有効桁34の設定の中で動かす。
 """
@@ -6,6 +6,7 @@
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import date
 from decimal import Decimal
 from operator import gt, lt
 
@@ -18,6 +19,10 @@ from assethub.evaluate import (
     saved,
     valuation,
 )
+
+# データ不足の影響の名前（004-SPEC-35）。判定はルール番号。
+PRICE_IMPACT = "価格"
+COLUMN_IMPACT_PREFIX = "比較："
 
 # 値のある会社が2社未満の列。
 NOTHING_TO_COMPARE = "比べる相手がない"
@@ -341,3 +346,63 @@ def compareSector(
         included=tuple(each.saved.company.code for each in x_evaluations),
         dropped=dict(x_dropped),
     )
+
+
+@dataclass(frozen=True)
+class Impact:
+    """足りない項目と年度の1つと、それで判定できなくなるもの。"""
+
+    label: str
+    year: int
+    period_end: date | None
+    reason: str
+    affected: tuple[str, ...]
+
+
+def listOutcomes(
+    x_evaluation: evaluation.Evaluation, x_comparison: SectorComparison | None
+) -> list[tuple[str, str, tuple[figures.Gap, ...]]]:
+    """(影響の名前, 状態, gaps)。判定、価格、比較の列の順。"""
+    p_outcomes = [
+        (each.rule_id, each.status, each.gaps) for each in x_evaluation.judgements
+    ]
+    p_valuation = x_evaluation.valuation
+    p_outcomes += [
+        (PRICE_IMPACT, price.status, price.gaps)
+        for price in (p_valuation.fair, p_valuation.tentative, p_valuation.main)
+    ]
+    if x_comparison is not None:
+        p_code = x_evaluation.saved.company.code
+        p_outcomes += [
+            (
+                f"{COLUMN_IMPACT_PREFIX}{column.label}",
+                column.values[p_code].status,
+                column.values[p_code].gaps,
+            )
+            for column in x_comparison.columns
+        ]
+    return p_outcomes
+
+
+def listImpacts(
+    x_evaluation: evaluation.Evaluation, x_comparison: SectorComparison | None
+) -> list[Impact]:
+    """データ不足の項目と年度ごとの影響。項目と年度の順（004-SPEC-35）。
+
+    「データ不足」になった判定、価格、比較の列の、「データ不足」の項目だけを数える。
+    x_comparison は自社の業種の比較。なければ None。
+    """
+    p_gaps = {}
+    # 影響の名前は、重なりを除いて出てきた順に残す。
+    p_affected = {}
+    for name, status, gaps in listOutcomes(x_evaluation, x_comparison):
+        if status != figures.MISSING:
+            continue
+        for gap in gaps:
+            if gap.status == figures.MISSING:
+                p_gaps.setdefault((gap.label, gap.year), gap)
+                p_affected.setdefault((gap.label, gap.year), {})[name] = None
+    return [
+        Impact(gap.label, gap.year, gap.period_end, gap.reason, tuple(p_affected[key]))
+        for key, gap in sorted(p_gaps.items())
+    ]
