@@ -19,6 +19,7 @@ from assethub.evaluate import (
     cli,
     company_report,
     comparison,
+    evaluation,
     figures,
     markdown,
     output,
@@ -1715,6 +1716,247 @@ def test_004_SPEC_37_run_continues_when_a_leftover_folder_cannot_be_removed(
     p_log = readText(p_deps.dataDir / "logs", "2026-12-22.log")
     assert "\t注意\t" in p_log
     assert "PermissionError" in p_log
+
+
+def test_004_AC_02_01_a_company_not_in_the_list_fails_alone(
+    tmp_path, fakeClock, capsys
+):
+    p_companies = {
+        "8035": ("架空装置", "電気機器"),
+        "5803": ("架空電線1", "非鉄金属"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+
+    p_code = runCommand(p_deps, "8035", "9999", "5803")
+
+    p_folder = getFolder(tmp_path)
+    assert p_code == 1
+    assert listNames(p_folder) == [
+        "company-5803.md",
+        "company-8035.md",
+        "comparison.md",
+        "summary.md",
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "成功2件、失敗1件",
+        "失敗: 9999 一覧にない",
+        f"結果のフォルダ: {p_folder}",
+    ]
+    p_summary = readText(p_folder, "summary.md")
+    assert "- 失敗1件" in p_summary.splitlines()
+    assert listSummaryCodes(p_summary) == ["8035", "9999", "5803"]
+    assert getRow(p_summary, "9999")[3] == "失敗：一覧にない"
+
+
+def test_004_AC_02_02_the_reason_tells_which_saved_data_is_missing(
+    tmp_path, fakeClock, capsys
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    with builders.openSavedDb(p_deps.dataDir) as p_conn:
+        builders.saveCompany(p_conn, "1111", "財務なし")
+        builders.savePrices(p_conn, "1111", [builders.buildPrice(date(2026, 12, 24))])
+        builders.saveCompany(p_conn, "2222", "株価なし")
+        builders.saveYear(p_conn, "2222", LATEST_END, REPORT_VALUES)
+        # 終値のある取引日がなければ、株価がないのと同じ。
+        builders.savePrices(
+            p_conn, "2222", [builders.buildPrice(date(2026, 12, 24), x_close=None)]
+        )
+        builders.saveCompany(p_conn, "3333", "両方なし")
+
+    p_code = runCommand(p_deps, "1111", "2222", "8035", "3333")
+
+    assert p_code == 1
+    assert capsys.readouterr().out.splitlines()[:4] == [
+        "成功1件、失敗3件",
+        "失敗: 1111 保存した財務がない",
+        "失敗: 2222 保存した株価がない",
+        "失敗: 3333 保存した財務がない、保存した株価がない",
+    ]
+    p_folder = getFolder(tmp_path)
+    p_summary = readText(p_folder, "summary.md")
+    assert getRow(p_summary, "1111")[1:4] == [
+        "財務なし",
+        "卸売業",
+        "失敗：保存した財務がない",
+    ]
+    assert getRow(p_summary, "2222")[3] == "失敗：保存した株価がない"
+    assert getRow(p_summary, "3333")[3] == (
+        "失敗：保存した財務がない、保存した株価がない"
+    )
+    assert listNames(p_folder) == ["company-8035.md", "comparison.md", "summary.md"]
+
+
+def test_004_AC_15_03_a_failed_company_is_dropped_from_its_sector(tmp_path, fakeClock):
+    p_companies = {
+        "5801": ("架空電線3", "非鉄金属"),
+        "5802": ("架空電線2", "非鉄金属"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+    with builders.openSavedDb(p_deps.dataDir) as p_conn:
+        builders.saveCompany(p_conn, "5803", "架空電線1", "非鉄金属")
+        builders.saveYear(p_conn, "5803", LATEST_END, REPORT_VALUES)
+
+    p_code = runCommand(p_deps, "5801", "5803", "5802")
+
+    assert p_code == 1
+    p_comparison = readText(getFolder(tmp_path), "comparison.md")
+    p_included = getSection(p_comparison, "### 比較に入れた会社")
+    assert [len(listRows(p_included, code)) for code in ("5801", "5802")] == [1, 1]
+    assert listRows(p_included, "5803") == []
+    p_dropped = getSection(p_comparison, "### 外した会社")
+    assert listRows(p_dropped, "5803") == [["5803", "架空電線1", "保存した株価がない"]]
+    assert listRows(getSection(p_comparison, UNRANKED_TITLE), "5803") == []
+
+
+@pytest.mark.parametrize("x_case", ["missing", "notDatabase", "otherVersion"])
+def test_004_SPEC_02_saved_data_that_cannot_be_opened_fails_every_company(
+    tmp_path, fakeClock, capsys, x_case
+):
+    (tmp_path / "data").mkdir()
+    p_dbPath = tmp_path / "data" / "assethub.db"
+    if x_case == "notDatabase":
+        p_dbPath.write_bytes(b"not a database" * 100)
+    if x_case == "otherVersion":
+        with builders.openSavedDb(tmp_path / "data") as p_conn:
+            p_conn.execute("PRAGMA user_version = 99")
+    buildContext(tmp_path / "context")
+    p_deps = service.Deps(tmp_path / "data", tmp_path / "context", fakeClock)
+    p_before = listTree(tmp_path)
+
+    p_code = runCommand(p_deps, "8035", "5803")
+
+    p_output = capsys.readouterr()
+    assert p_code == 1
+    assert p_output.out.splitlines() == [
+        "成功0件、失敗2件",
+        "失敗: 8035 保存データを開けない",
+        "失敗: 5803 保存データを開けない",
+    ]
+    assert p_output.err == ""
+    # 保存データも、結果のフォルダも作らない。
+    assert listTree(tmp_path) == p_before
+
+
+def test_004_SPEC_02_unexpected_error_in_reading_fails_only_that_company(
+    tmp_path, fakeClock, capsys, monkeypatch
+):
+    p_companies = {
+        "5801": ("架空電線3", "非鉄金属"),
+        "5802": ("架空電線2", "非鉄金属"),
+        "5803": ("架空電線1", "非鉄金属"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+    p_loadCompany = saved.loadCompany
+
+    def failForOne(x_conn, x_companies, x_code):
+        if x_code == "5802":
+            raise RuntimeError("読み取りの失敗")
+        return p_loadCompany(x_conn, x_companies, x_code)
+
+    monkeypatch.setattr(saved, "loadCompany", failForOne)
+
+    p_code = runCommand(p_deps, *p_companies)
+
+    assert p_code == 1
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "成功2件、失敗1件",
+        "失敗: 5802 予想外のエラー: RuntimeError",
+    ]
+    p_folder = getFolder(tmp_path)
+    assert listNames(p_folder) == [
+        "company-5801.md",
+        "company-5803.md",
+        "comparison.md",
+        "summary.md",
+    ]
+    p_row = getRow(readText(p_folder, "summary.md"), "5802")
+    assert p_row[1:4] == [
+        "架空電線2",
+        "非鉄金属",
+        "失敗：予想外のエラー: RuntimeError",
+    ]
+
+
+def failEvaluation(x_monkeypatch, x_code):
+    p_original = evaluation.evaluateCompany
+
+    def evaluateOrFail(x_saved, x_rules, x_peerMedians):
+        if x_saved.company.code == x_code:
+            raise ZeroDivisionError
+        return p_original(x_saved, x_rules, x_peerMedians)
+
+    x_monkeypatch.setattr(evaluation, "evaluateCompany", evaluateOrFail)
+
+
+def failComparison(x_monkeypatch, x_code):
+    p_original = comparison.compareSector
+
+    def compareOrFail(x_evaluations, x_dropped, x_rules):
+        if any(each.saved.company.code == x_code for each in x_evaluations):
+            raise ZeroDivisionError
+        return p_original(x_evaluations, x_dropped, x_rules)
+
+    x_monkeypatch.setattr(comparison, "compareSector", compareOrFail)
+
+
+def failReport(x_monkeypatch, x_code):
+    p_original = company_report.buildCompanyReport
+
+    def buildOrFail(x_run, x_evaluation):
+        if x_evaluation.saved.company.code == x_code:
+            raise ZeroDivisionError
+        return p_original(x_run, x_evaluation)
+
+    x_monkeypatch.setattr(company_report, "buildCompanyReport", buildOrFail)
+
+
+@pytest.mark.parametrize("x_fail", [failEvaluation, failComparison, failReport])
+def test_004_SPEC_02_unexpected_error_after_reading_restarts_without_that_company(
+    tmp_path, fakeClock, capsys, monkeypatch, x_fail
+):
+    p_companies = {
+        "5803": ("架空電線1", "非鉄金属"),
+        "5801": ("架空電線3", "非鉄金属"),
+        "5802": ("架空電線2", "非鉄金属"),
+    }
+    # 売上債権は 5801 が100億円、5802 が200億円、失敗する 5803 が300億円。
+    # 中央値は、5803 を入れると200億円（5802 は○）、外すと150億円（5802 は×）。
+    p_deps = buildDeps(
+        tmp_path,
+        fakeClock,
+        p_companies,
+        x_changes={year: {"trade_receivables": 100 * OKU} for year in YEARS},
+    )
+    with builders.openSavedDb(p_deps.dataDir) as p_conn:
+        for code, amount in (("5802", 200 * OKU), ("5803", 300 * OKU)):
+            p_values = {**REPORT_VALUES, "trade_receivables": amount}
+            for year in YEARS:
+                builders.saveYear(p_conn, code, date(year + 1, 3, 31), p_values)
+    x_fail(monkeypatch, "5803")
+
+    p_code = runCommand(p_deps, *p_companies)
+
+    assert p_code == 1
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "成功2件、失敗1件",
+        "失敗: 5803 予想外のエラー: ZeroDivisionError",
+    ]
+    p_folder = getFolder(tmp_path)
+    assert listNames(p_folder) == [
+        "company-5801.md",
+        "company-5802.md",
+        "comparison.md",
+        "summary.md",
+    ]
+    p_report = readText(p_folder, "company-5802.md")
+    assert getRow(getChapter(p_report, 6), "BS-2")[4] == "×"
+    p_comparison = readText(p_folder, "comparison.md")
+    p_included = getSection(p_comparison, "### 比較に入れた会社")
+    assert listRows(p_included, "5803") == []
+    p_dropped = getSection(p_comparison, "### 外した会社")
+    assert listRows(p_dropped, "5803") == [
+        ["5803", "架空電線1", "予想外のエラー: ZeroDivisionError"]
+    ]
 
 
 def test_004_SPEC_29_nine_companies_finish_within_a_minute(tmp_path, fakeClock):
