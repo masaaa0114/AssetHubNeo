@@ -1,6 +1,7 @@
-"""004: 価格の式（valuation.py）。"""
+"""004: 価格の式（valuation.py）と、1社分のまとめ（evaluation.py）。"""
 
 from contextlib import closing
+from dataclasses import fields, is_dataclass
 from datetime import date
 from decimal import ROUND_DOWN, Decimal
 
@@ -9,7 +10,15 @@ import pytest
 from assethub import db
 from assethub.data import item_result, store
 from assethub.data.items import ITEMS
-from assethub.evaluate import figures, judging, saved, valuation
+from assethub.evaluate import (
+    evaluation,
+    figures,
+    indicators,
+    judging,
+    saved,
+    shares,
+    valuation,
+)
 from tests import evaluate_builders as builders
 
 CODE = "80010"
@@ -902,3 +911,182 @@ def test_004_SPEC_15_excluded_company_has_multiples_but_no_oe_yield(tmp_path):
         p_result.oeYieldSpread,
     ):
         assertState(p_figure, figures.EXCLUDED)
+
+
+def evaluateSaved(x_dataDir, x_peerMedians=None, **x_options):
+    """loadSaved と同じ保存をして、evaluateCompany の結果を返す。"""
+    p_saved, p_rules = loadSaved(x_dataDir, **x_options)
+    return evaluation.evaluateCompany(p_saved, p_rules, x_peerMedians)
+
+
+# 中の値をたどるときの、それ以上分けない型。float は入れない。
+LEAF_TYPES = (str, int, Decimal, date, type(None))
+
+
+def listLeaves(x_value):
+    """中の値を全部たどって返す。知らない型は、たどり漏れになるので失敗にする。"""
+    if is_dataclass(x_value):
+        p_children = [getattr(x_value, field.name) for field in fields(x_value)]
+    elif isinstance(x_value, dict):
+        p_children = [*x_value.keys(), *x_value.values()]
+    elif isinstance(x_value, (tuple, list, set, frozenset)):
+        p_children = list(x_value)
+    else:
+        assert isinstance(x_value, LEAF_TYPES), type(x_value)
+        return [x_value]
+    return [leaf for child in p_children for leaf in listLeaves(child)]
+
+
+@pytest.mark.parametrize("x_sector", ["銀行業", "保険業"])
+def test_004_AC_08_01_excluded_company_is_evaluated_as_excluded(tmp_path, x_sector):
+    # 失敗（CompanyFailure）にならず、結果が返る。
+    p_result = evaluateSaved(tmp_path, x_sector=x_sector, x_prices=makeHistoryPrices())
+
+    assert p_result.isExcluded
+    assert len(p_result.judgements) == 28
+    assert {x_judgement.status for x_judgement in p_result.judgements} == {
+        figures.EXCLUDED
+    }
+    assert p_result.total.status == figures.EXCLUDED
+    p_valuation = p_result.valuation
+    assertPricesStopped(p_valuation, figures.EXCLUDED, None)
+    assertNoZone(p_valuation, figures.EXCLUDED)
+
+
+def test_004_SPEC_13_excluded_company_keeps_the_item_six_numbers(tmp_path):
+    p_result = evaluateSaved(tmp_path, x_sector="銀行業")
+
+    p_indicators = p_result.indicators
+    assert getValue(p_indicators.averageReturnOnEquity) == Decimal("0.1")
+    assert getValue(p_indicators.ownerEarnings) == 100 * OKU
+    assert [getValue(figure) for _, figure in p_indicators.returnsOnEquity.points] == [
+        Decimal("0.1")
+    ] * 5
+    assertState(p_result.valuation.baseEarnings, figures.EXCLUDED)
+    assertState(p_result.valuation.growth, figures.EXCLUDED)
+    # 1ドル・テストは CF-4 の値を使う。
+    p_dollarTest = next(
+        x_judgement
+        for x_judgement in p_result.judgements
+        if x_judgement.rule_id == "CF-4"
+    )
+    assert (p_dollarTest.status, p_dollarTest.result) == (figures.EXCLUDED, None)
+
+
+@pytest.mark.parametrize(
+    "x_options",
+    [
+        {},
+        {"x_sector": "その他金融業"},
+        # 対象外の業種の一覧を読めないときは、対象外とは決めない。
+        {"x_sector": "銀行業", "x_ruleChanges": {"excluded_sectors": "銀行業"}},
+    ],
+)
+def test_004_SPEC_13_company_is_not_marked_as_excluded(tmp_path, x_options):
+    p_result = evaluateSaved(tmp_path, **x_options)
+
+    assert not p_result.isExcluded
+
+
+@pytest.mark.parametrize("x_sector", ["卸売業", "銀行業"])
+def test_004_AC_19_01_evaluation_holds_no_float(tmp_path, x_sector):
+    p_prices = makeHistoryPrices()
+    p_prices.insert(-1, builders.buildPrice(date(2026, 6, 1), x_factor="0.5"))
+
+    p_result = evaluateSaved(
+        tmp_path,
+        x_sector=x_sector,
+        x_prices=p_prices,
+        x_ruleChanges=makeYieldRule("0.02"),
+    )
+
+    p_leaves = listLeaves(p_result)
+    assert [leaf for leaf in p_leaves if isinstance(leaf, float)] == []
+    assert any(isinstance(leaf, Decimal) for leaf in p_leaves)
+
+
+def test_004_AC_19_01_evaluation_matches_hand_calculation(tmp_path):
+    p_result = evaluateSaved(tmp_path)
+
+    assert getValues(p_result.valuation) == {
+        "conservative": Decimal(1100),
+        "standard": Decimal("1558.43707"),
+        "fair": Decimal("1558.43707"),
+        "tentative": Decimal("1168.82780"),
+        "main": Decimal(737),
+    }
+    # 有利子負債 100億円÷FCF 120億円。有効桁34で割る。
+    assert getValue(p_result.indicators.debtToFreeCashFlow) == Decimal(
+        "0.8333333333333333333333333333333333"
+    )
+
+
+def test_004_SPEC_29_evaluation_puts_the_calculations_together(tmp_path):
+    p_saved, p_rules = loadSaved(tmp_path, x_prices=makeHistoryPrices())
+    p_years = tuple(range(2021, 2026))
+    p_medians = {
+        year: judging.PeerMedian(Decimal("0.5"), frozenset((CODE, "80020")))
+        for year in p_years
+    }
+
+    p_result = evaluation.evaluateCompany(p_saved, p_rules, p_medians)
+
+    with figures.exactContext():
+        p_judgements = judging.judgeCompany(p_saved, p_rules, p_medians)
+        assert p_result.judgements == p_judgements
+        assert p_result.total == judging.judgeTotal(p_judgements, p_rules)
+        assert p_result.indicators == indicators.buildIndicators(p_saved, p_rules)
+        assert p_result.valuation == valuation.valueCompany(p_saved, p_rules)
+    assert p_result.saved == p_saved
+
+
+def test_004_SPEC_29_used_years_are_the_latest_ten_saved_years(tmp_path):
+    # 2014、2015年度は古すぎる。2020年度は保存がない。
+    p_years = (2014, 2015, 2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024, 2025)
+
+    p_result = evaluateSaved(tmp_path, x_years=p_years)
+
+    assert p_result.usedYears == (2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024, 2025)
+
+
+def test_004_SPEC_29_used_years_are_all_saved_years_without_the_rule(tmp_path):
+    p_years = (2014, 2015, *YEARS)
+
+    p_result = evaluateSaved(
+        tmp_path, x_years=p_years, x_ruleChanges={"long_years": "未定"}
+    )
+
+    assert p_result.usedYears == p_years
+
+
+def test_004_SPEC_29_derived_values_year_ends_and_splits(tmp_path):
+    p_prices = makeHistoryPrices()
+    p_prices.insert(-1, builders.buildPrice(date(2026, 6, 1), x_factor="0.5"))
+
+    p_result = evaluateSaved(tmp_path, x_prices=p_prices)
+
+    p_derived = p_result.derivedValues
+    assert [(x_series.label, x_series.unit) for x_series in p_derived] == [
+        ("有利子負債", figures.YEN),
+        ("長期の有利子負債", figures.YEN),
+        ("棚卸資産", figures.YEN),
+        ("支払利息", figures.YEN),
+    ]
+    with figures.exactContext():
+        for x_series, p_calculate in zip(
+            p_derived,
+            (
+                saved.totalDebt,
+                saved.longTermDebt,
+                saved.inventories,
+                saved.interestExpense,
+            ),
+            strict=True,
+        ):
+            assert x_series.points == tuple(
+                (year, p_calculate(p_result.saved, year)) for year in YEARS
+            )
+        assert p_result.yearEnds == tuple(shares.listYearEnds(p_result.saved, YEARS))
+    # 出どころ（元の行）が残る。
+    assert p_derived[0].points[-1][1].sources
+    assert p_result.splits == (shares.Split(date(2026, 6, 1), Decimal("2.00000")),)
