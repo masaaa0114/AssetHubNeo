@@ -775,12 +775,15 @@ def test_004_AC_25_01_lease_row_of_the_side_without_lease_is_added(
     assert saved.longTermDebt(p_company, 2025).value == Decimal(x_long)
 
 
+JAPANESE_LEASES = ("jppfs_cor:LeaseObligationsCL", "jppfs_cor:LeaseObligationsNCL")
+
+
 @pytest.mark.parametrize(
-    ("x_standard", "x_concept"),
+    ("x_standard", "x_concept", "x_leaseConcepts"),
     [
-        ("IFRS", "jpigp_cor:BondsPayableNCLIFRS"),
-        ("日本基準", "jppfs_cor:BondsPayable"),
-        ("日本基準", "jppfs_cor:ConvertibleBonds"),
+        ("IFRS", "jpigp_cor:BondsPayableNCLIFRS", (CURRENT_LEASE, NONCURRENT_LEASE)),
+        ("日本基準", "jppfs_cor:BondsPayable", JAPANESE_LEASES),
+        ("日本基準", "jppfs_cor:ConvertibleBonds", JAPANESE_LEASES),
     ],
 )
 @pytest.mark.parametrize(
@@ -789,14 +792,15 @@ def test_004_AC_25_01_lease_row_of_the_side_without_lease_is_added(
     [item_result.notWritten(), makeItem(40, "社債の値")],
 )
 def test_004_AC_25_01_noncurrent_bond_row_is_added_once(
-    dataDir, x_standard, x_concept, x_savedBonds
+    dataDir, x_standard, x_concept, x_leaseConcepts, x_savedBonds
 ):
     # まとめた行は流動だけで社債を含む。固定負債の社債は別の行。
     p_values = {"long_term_borrowings": 300, "bonds": x_savedBonds}
     p_rows = [
         makeMergedRows(200)[0],
         makeRow(x_concept, 40, "固定の社債"),
-        *makeLeaseRows(10, 20),
+        makeRow(x_leaseConcepts[0], 10, "流動のリース負債"),
+        makeRow(x_leaseConcepts[1], 20, "固定のリース負債"),
     ]
     p_company = loadYear(dataDir, p_values, p_rows, x_standard)
 

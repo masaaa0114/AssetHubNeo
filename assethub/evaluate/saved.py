@@ -36,6 +36,9 @@ BORROWINGS = (
     *LONG_TERM_ITEMS,
 )
 LEASE = "lease_obligations"
+# 対応表の社債の parts は流動、固定の順。固定負債の行が始まる位置。
+NONCURRENT_BOND_START = {"日本基準": 3, "IFRS": 1}
+BOND_LINE = "社債の行"
 MERGED_LINE = "まとめた行"
 LEASE_LINE = "リース負債の行"
 LONG_TERM_LEASE = "1年超のリース"
@@ -127,7 +130,10 @@ def totalDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
         )
     p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_merged]
     p_parts += uncoveredParts(x_saved, x_year, p_merged, BORROWINGS)
-    if not includesLease(p_merged):
+    p_parts += noncurrentBondParts(x_saved, x_year, p_merged)
+    if includesLease(p_merged):
+        p_parts += uncoveredLeaseParts(x_saved, x_year, p_merged)
+    else:
         p_parts += leaseParts(x_saved, x_year)
     return addParts(p_parts)
 
@@ -138,9 +144,7 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
     if not p_merged:
         p_parts = [itemPart(x_saved, x_year, item) for item in LONG_TERM_ITEMS]
         return addParts(p_parts + [longTermLeasePart(x_saved, x_year)])
-    p_longLines = [
-        row for row in p_merged if "long_term_borrowings" in row.merged_items
-    ]
+    p_longLines = listLongLines(p_merged)
     if any(set(row.merged_items) & set(CURRENT_BORROWINGS) for row in p_longLines):
         return buildNoValue(
             "長期の有利子負債",
@@ -151,6 +155,7 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
         )
     p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_longLines]
     p_parts += uncoveredParts(x_saved, x_year, p_merged, LONG_TERM_ITEMS)
+    p_parts += noncurrentBondParts(x_saved, x_year, p_merged)
     if not includesLease(p_longLines):
         p_parts.append(longTermLeasePart(x_saved, x_year))
     return addParts(p_parts)
@@ -242,8 +247,45 @@ def listMergedLines(x_saved: SavedCompany, x_year: int) -> list:
     ]
 
 
+def listLongLines(x_merged: list) -> list:
+    """固定負債の分を含むまとめた行。"""
+    return [row for row in x_merged if "long_term_borrowings" in row.merged_items]
+
+
 def includesLease(x_lines: list) -> bool:
     return any(LEASE in row.merged_items for row in x_lines)
+
+
+def uncoveredLeaseParts(x_saved, x_year, x_merged) -> list[figures.Figure]:
+    """まとめた行がリース債務を含まない区分（流動・固定）のリース負債の行。"""
+    p_currentLines = [
+        row for row in x_merged if set(row.merged_items) & set(CURRENT_BORROWINGS)
+    ]
+    p_sides = (
+        (p_currentLines, slice(0, 1)),
+        (listLongLines(x_merged), slice(1, None)),
+    )
+    return [
+        linePart(x_saved, x_year, row, LEASE_LINE)
+        for lines, slots in p_sides
+        if not includesLease(lines)
+        for row in listPartLines(x_saved, x_year, LEASE, slots)
+    ]
+
+
+def noncurrentBondParts(x_saved, x_year, x_merged) -> list[figures.Figure]:
+    """固定のまとめた行がなく、流動のまとめた行が社債を含む年度の固定の社債の行。
+
+    保存した社債の値は流動との合計のことがあるので、行の金額を使う。
+    """
+    p_isCovered = any("bonds" in row.merged_items for row in x_merged)
+    if listLongLines(x_merged) or not p_isCovered:
+        return []
+    p_start = NONCURRENT_BOND_START.get(x_saved.years[x_year].rows.standard)
+    return [
+        linePart(x_saved, x_year, row, BOND_LINE)
+        for row in listPartLines(x_saved, x_year, "bonds", slice(p_start, None))
+    ]
 
 
 def uncoveredParts(x_saved, x_year, x_merged, x_items) -> list[figures.Figure]:
@@ -294,12 +336,14 @@ def linePart(x_saved, x_year, x_row, x_label) -> figures.Figure:
     return figures.Figure(p_amount, figures.HAS_VALUE, sources=(p_source,))
 
 
-def listLeaseLines(x_saved: SavedCompany, x_year: int, x_slots: slice) -> list:
-    """対応表のリース債務の要素名の行。x_slots は流動、固定の順の範囲。"""
+def listPartLines(
+    x_saved: SavedCompany, x_year: int, x_item: str, x_slots: slice
+) -> list:
+    """対応表の項目の足す行の要素名の行。x_slots は流動、固定の順の範囲。"""
     p_year = x_saved.years.get(x_year)
     if p_year is None:
         return []
-    p_slots = ITEM_MAP.parts(LEASE, p_year.rows.standard)[x_slots]
+    p_slots = ITEM_MAP.parts(x_item, p_year.rows.standard)[x_slots]
     p_concepts = {concept for slot in p_slots for concept in slot}
     return [
         row for row in listBalanceLines(x_saved, x_year) if row.concept in p_concepts
@@ -308,7 +352,7 @@ def listLeaseLines(x_saved: SavedCompany, x_year: int, x_slots: slice) -> list:
 
 def leaseParts(x_saved: SavedCompany, x_year: int) -> list[figures.Figure]:
     """流動と固定のリース負債の行。なければ保存したリース債務の値。"""
-    p_lines = listLeaseLines(x_saved, x_year, slice(None))
+    p_lines = listPartLines(x_saved, x_year, LEASE, slice(None))
     if not p_lines:
         return [itemPart(x_saved, x_year, LEASE)]
     return [linePart(x_saved, x_year, row, LEASE_LINE) for row in p_lines]
@@ -316,7 +360,7 @@ def leaseParts(x_saved: SavedCompany, x_year: int) -> list[figures.Figure]:
 
 def longTermLeasePart(x_saved: SavedCompany, x_year: int) -> figures.Figure:
     """固定負債の行、明細表の1年超の行、リース債務が0の順で確かめる。"""
-    p_lines = listLeaseLines(x_saved, x_year, slice(1, None))
+    p_lines = listPartLines(x_saved, x_year, LEASE, slice(1, None))
     p_year = x_saved.years.get(x_year)
     if not p_lines and p_year is not None:
         p_lines = [row for row in p_year.rows.rows if isLongTermLeaseSchedule(row)]
