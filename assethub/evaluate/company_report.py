@@ -346,7 +346,7 @@ def buildJudgements(
             each.rule_id,
             each.label,
             describeLatest(each),
-            describeTrend(x_evaluation, each, p_judgeYears),
+            describeTrend(x_run, x_evaluation, each, p_judgeYears),
             each.mark or each.status,
             describeReasons(each),
         )
@@ -383,6 +383,7 @@ def describeLatest(x_judgement: judging.Judgement) -> str | None:
 
 
 def describeTrend(
+    x_run: run.EvaluateRun,
     x_evaluation: evaluation.Evaluation,
     x_judgement: judging.Judgement,
     x_judgeYears: rules.RuleValues | rules.RuleProblem,
@@ -401,7 +402,24 @@ def describeTrend(
             if year in p_years
         )
         p_texts.append(f"{series.label}：{series.problem or p_points}")
+    if x_judgement.peerYears:
+        p_texts.append(describePeerMedians(x_run, x_judgement))
     return " ／ ".join(p_texts) or None
+
+
+def describePeerMedians(x_run: run.EvaluateRun, x_judgement: judging.Judgement) -> str:
+    """年度ごとの同じ業種の中央値と、使った会社（指定の順）。"""
+    p_unit = x_judgement.series[0].unit
+    p_texts = []
+    for peerYear in x_judgement.peerYears:
+        p_text = f"{peerYear.year}年度 {formatCell(peerYear.median, p_unit)}"
+        p_companies = "、".join(
+            f"{each.saved.company.code} {each.saved.company.name}"
+            for each in x_run.evaluations
+            if each.saved.company.code in peerYear.codes
+        )
+        p_texts.append(f"{p_text}（{p_companies}）" if p_companies else p_text)
+    return f"同じ業種の中央値：{'、'.join(p_texts)}"
 
 
 def describeReasons(x_judgement: judging.Judgement) -> str | None:

@@ -1605,31 +1605,34 @@ def test_004_SPEC_27_receivables_are_compared_with_the_median_of_the_sector(
     assert p_marks == ["○", "×", figures.NOT_JUDGED]
 
 
-def buildPeerTrends(x_dataDir, x_companies, x_receivables):
-    """{証券コード: 会社ごとの文書の BS-2 の推移の欄}。業種は全社が同じ。
+def buildPeerTrends(x_root, x_clock, x_companies, x_receivables):
+    """命令を実行した、{証券コード: 会社ごとの文書の BS-2 の推移の欄}。
 
+    x_companies は {証券コード: 社名} で、業種は全社が同じ。
     x_receivables は {証券コード: {年度: 売上債権}}。
     """
-    saveReportCompanies(
-        x_dataDir, {code: (name, "非鉄金属") for code, name in x_companies.items()}
+    p_deps = buildDeps(
+        x_root,
+        x_clock,
+        {code: (name, "非鉄金属") for code, name in x_companies.items()},
     )
-    with builders.openSavedDb(x_dataDir) as p_conn:
+    with builders.openSavedDb(p_deps.dataDir) as p_conn:
         for code, amounts in x_receivables.items():
             for year, amount in amounts.items():
                 p_values = {**REPORT_VALUES, "trade_receivables": amount}
                 builders.saveYear(p_conn, code, date(year + 1, 3, 31), p_values)
-    p_rules = builders.buildReportRules(x_dataDir)
-    p_run = builders.buildRun(x_dataDir, p_rules, tuple(x_companies))
+
+    runCommand(p_deps, *x_companies)
+
     p_trends = {}
-    for each in p_run.evaluations:
-        p_report = company_report.buildCompanyReport(p_run, each)
-        p_row = getRow(getChapter(p_report, 6), "BS-2")
-        p_trends[each.saved.company.code] = p_row[3]
+    for code in x_companies:
+        p_report = readText(getFolder(x_root), f"company-{code}.md")
+        p_trends[code] = getRow(getChapter(p_report, 6), "BS-2")[3]
     return p_trends
 
 
 def test_004_AC_16_01_the_median_of_each_year_and_its_companies_are_written(
-    tmp_path,
+    tmp_path, fakeClock
 ):
     # 指定の順は、証券コードの順と違える。
     p_companies = {"80030": "架空電線3", "80010": "架空電線1", "80020": "架空電線2"}
@@ -1641,7 +1644,7 @@ def test_004_AC_16_01_the_median_of_each_year_and_its_companies_are_written(
     p_receivables["80020"][2024] = item_result.notWritten()
     p_receivables["80030"][2025] = 150 * OKU
 
-    p_trends = buildPeerTrends(tmp_path, p_companies, p_receivables)
+    p_trends = buildPeerTrends(tmp_path, fakeClock, p_companies, p_receivables)
 
     p_all = "80030 架空電線3、80010 架空電線1、80020 架空電線2"
     p_medians = (
@@ -1656,7 +1659,9 @@ def test_004_AC_16_01_the_median_of_each_year_and_its_companies_are_written(
     assert p_trends["80010"].startswith("売掛金の比率：2021年度 10.0％、")
 
 
-def test_004_AC_16_01_a_year_without_companies_to_compare_shows_why(tmp_path):
+def test_004_AC_16_01_a_year_without_companies_to_compare_shows_why(
+    tmp_path, fakeClock
+):
     p_companies = {"80010": "架空電線1", "80020": "架空電線2"}
     p_missing = item_result.notWritten()
     p_receivables = {
@@ -1671,7 +1676,8 @@ def test_004_AC_16_01_a_year_without_companies_to_compare_shows_why(tmp_path):
         },
     }
 
-    p_trend = buildPeerTrends(tmp_path, p_companies, p_receivables)["80010"]
+    p_trends = buildPeerTrends(tmp_path, fakeClock, p_companies, p_receivables)
+    p_trend = p_trends["80010"]
 
     p_both = "80010 架空電線1、80020 架空電線2"
     assert p_trend.split(" ／ ")[1] == (
@@ -1684,10 +1690,13 @@ def test_004_AC_16_01_a_year_without_companies_to_compare_shows_why(tmp_path):
     )
 
 
-def test_004_SPEC_27_a_company_without_peers_shows_no_median(tmp_path):
+def test_004_SPEC_27_a_company_without_peers_shows_no_median(tmp_path, fakeClock):
     p_receivables = {"80010": dict.fromkeys(RECENT_YEARS, 100 * OKU)}
 
-    p_trend = buildPeerTrends(tmp_path, {"80010": "架空電線1"}, p_receivables)["80010"]
+    p_trends = buildPeerTrends(
+        tmp_path, fakeClock, {"80010": "架空電線1"}, p_receivables
+    )
+    p_trend = p_trends["80010"]
 
     assert p_trend.startswith("売掛金の比率：2021年度 10.0％、")
     assert "中央値" not in p_trend

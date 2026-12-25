@@ -44,6 +44,16 @@ DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
 
 @dataclass(frozen=True)
+class PeerYear:
+    """ある年度に比べた、同じ業種の中央値と会社。中央値がなければ理由を持つ。"""
+
+    year: int
+    median: figures.Figure
+    # 中央値に使った会社の証券コード。
+    codes: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class Judgement:
     """1項目の判定。mark があるのは status が HAS_VALUE のときだけ。"""
 
@@ -63,6 +73,8 @@ class Judgement:
     notes: tuple[str, ...] = ()
     gaps: tuple[figures.Gap, ...] = ()
     view: tuple[str, ...] = ()
+    # 同じ業種の中央値と比べる項目（BS-2）の、年度ごとの中央値と会社。
+    peerYears: tuple[PeerYear, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1094,6 +1106,8 @@ def judgeYearly(
             )
         p_thresholds = listPeerThresholds(p_judgement.usedYears, x_peerMedians)
         p_lacking = listYearsWithoutPeers(x_saved, p_judgement, x_peerMedians)
+        p_peerYears = listPeerYears(x_saved, p_judgement.usedYears, x_peerMedians)
+        p_judgement = replace(p_judgement, peerYears=p_peerYears)
     return countYears(p_judgement, x_rule, p_entry, p_thresholds, p_lacking, p_common)
 
 
@@ -1259,6 +1273,28 @@ def listYearsWithoutPeers(
         )
         p_figures.append(figures.Figure(None, figures.MISSING, p_reason, (p_gap,)))
     return p_figures
+
+
+def listPeerYears(
+    x_saved: saved.SavedCompany,
+    x_years: tuple[int, ...],
+    x_peerMedians: dict[int, PeerMedian],
+) -> tuple[PeerYear, ...]:
+    """文書に出す、年度ごとの中央値と会社。自社としか比べられない年度は出さない。"""
+    p_peerYears = []
+    for year in x_years:
+        p_peer = x_peerMedians.get(year)
+        if p_peer is None:
+            p_reason = "値のある会社がない"
+        elif p_peer.codes == {x_saved.company.code}:
+            p_reason = "値のある会社が自社だけ"
+        else:
+            p_median = figures.Figure(p_peer.median, figures.HAS_VALUE)
+            p_peerYears.append(PeerYear(year, p_median, p_peer.codes))
+            continue
+        p_gap = figures.Figure(None, figures.MISSING, p_reason)
+        p_peerYears.append(PeerYear(year, p_gap))
+    return tuple(p_peerYears)
 
 
 def listCheckedYears(
