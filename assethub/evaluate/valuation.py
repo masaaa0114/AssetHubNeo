@@ -173,10 +173,6 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
     p_close = x_saved.latestPrice.close
     p_marketCap = figures.combine(lambda x_shares: p_close * x_shares, p_shares)
     p_multiples = buildMultiples(x_saved, x_rules, p_marketCap, p_baseEarnings)
-    p_oeYield = p_multiples.oeYield.current
-    p_oeYieldSpread = findStopped(p_oeYield, p_rates.bondYield) or figures.combine(
-        sub, p_oeYield, p_rates.bondYield
-    )
     return Valuation(
         baseEarnings=p_baseEarnings,
         growth=capGrowth("standard"),
@@ -193,7 +189,9 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
         marketCap=p_marketCap,
         safetyMargin=calculateSafetyMargin(p_standard, p_close),
         multiples=p_multiples,
-        oeYieldSpread=p_oeYieldSpread,
+        oeYieldSpread=calculateYieldSpread(
+            p_multiples.oeYield.current, p_rates.bondYield
+        ),
     )
 
 
@@ -212,6 +210,13 @@ def calculateSafetyMargin(x_standard, x_close) -> figures.Figure:
     """今の株価が標準の価値より何割安いか。高ければマイナス。"""
     return findStopped(x_standard) or figures.ratio(
         figures.combine(lambda x_value: x_value - x_close, x_standard), x_standard
+    )
+
+
+def calculateYieldSpread(x_oeYield, x_bondYield) -> figures.Figure:
+    """OE利回り−長期国債利回り。"""
+    return findStopped(x_oeYield, x_bondYield) or figures.combine(
+        sub, x_oeYield, x_bondYield
     )
 
 
