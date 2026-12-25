@@ -117,7 +117,7 @@ def listYearsAfterOldest(x_years: tuple[int, ...]) -> range:
 
 @dataclass(frozen=True)
 class LongRule:
-    """長い年数の、値がそろう年度を使って○か×を付ける項目。"""
+    """長い年数の、値がそろう年度を使って○か×を付ける項目（CF-6 は判定しない）。"""
 
     rule_id: str
     label: str
@@ -399,13 +399,18 @@ def judgeMarketCapGrowth(
     """
     if len(x_values) < 2:
         return figures.Figure(None, figures.MISSING, "年度末が2つ未満"), False
+    p_ratio = increaseOverRetained(x_values, x_extras)
+    return p_ratio, isMet(p_ratio, "min", x_ruleValues)
+
+
+def increaseOverRetained(x_values: dict, x_extras: dict) -> figures.Figure:
+    """最も古い年度から最新の年度への増加÷内部留保の合計（CF-4、CF-6）。"""
     p_increase = x_values[max(x_values)][0] - x_values[min(x_values)][0]
     p_retained = sum(values[0] for values in x_extras.values())
-    p_ratio = figures.ratio(
+    return figures.ratio(
         figures.Figure(p_increase, figures.HAS_VALUE),
         figures.Figure(p_retained, figures.HAS_VALUE),
     )
-    return p_ratio, isMet(p_ratio, "min", x_ruleValues)
 
 
 def judgeProfitOnRetained(
@@ -417,13 +422,7 @@ def judgeProfitOnRetained(
     """
     if len(x_values) < 2:
         return figures.Figure(None, figures.MISSING, "年度が2つ未満"), False
-    p_increase = x_values[max(x_values)][0] - x_values[min(x_values)][0]
-    p_retained = sum(values[0] for values in x_extras.values())
-    p_ratio = figures.ratio(
-        figures.Figure(p_increase, figures.HAS_VALUE),
-        figures.Figure(p_retained, figures.HAS_VALUE),
-    )
-    return p_ratio, False
+    return increaseOverRetained(x_values, x_extras), False
 
 
 def judgeInventoryGrowth(
@@ -816,20 +815,21 @@ def findLackingStatus(x_figures: list[figures.Figure]) -> str | None:
     )
 
 
-def buildLongSeries(
+def buildMeasureSeries(
     x_saved: saved.SavedCompany,
-    x_longYears: rules.RuleValues | rules.RuleProblem,
+    x_years: rules.RuleValues | rules.RuleProblem,
     x_measures: tuple[Measure, ...],
+    x_key: str = "judge_years",
 ) -> tuple[figures.Series, ...]:
-    """直近の long_years 年度の推移。x_measures の順。"""
+    """直近の年数分の推移。x_measures の順。x_years は common の x_key のルール。"""
     return tuple(
         indicators.buildSeries(
             x_saved,
-            x_longYears,
+            x_years,
             measure.label,
             measure.unit,
             measure.calculate,
-            "long_years",
+            x_key,
         )
         for measure in x_measures
     )
@@ -846,10 +846,11 @@ def judgeLong(
     p_commonEntries = {
         key: x_rules.get(f"common.{key}") for key in (*LONG_KEYS, *x_rule.commonKeys)
     }
-    p_series = buildLongSeries(
+    p_series = buildMeasureSeries(
         x_saved,
         p_commonEntries["long_years"],
         (*x_rule.measures, *x_rule.extraMeasures, *x_rule.shownMeasures),
+        "long_years",
     )
     p_extraStart = len(x_rule.measures)
     p_extraEnd = p_extraStart + len(x_rule.extraMeasures)
@@ -940,15 +941,8 @@ def judgeYearly(
 ) -> Judgement:
     p_entry = x_rules.get(x_rule.rule_id)
     p_yearEntries = {key: x_rules.get(f"common.{key}") for key in x_rule.commonKeys}
-    p_series = tuple(
-        indicators.buildSeries(
-            x_saved,
-            p_yearEntries["judge_years"],
-            measure.label,
-            measure.unit,
-            measure.calculate,
-        )
-        for measure in x_rule.measures
+    p_series = buildMeasureSeries(
+        x_saved, p_yearEntries["judge_years"], x_rule.measures
     )
     p_problems = listProblemTexts((p_entry, *p_yearEntries.values()))
     p_judgement = Judgement(
@@ -990,16 +984,7 @@ def judgeShown(
     """
     p_entry = x_rules.get(x_rule.rule_id)
     p_judgeYears = x_rules.get("common.judge_years")
-    p_series = tuple(
-        indicators.buildSeries(
-            x_saved,
-            p_judgeYears,
-            measure.label,
-            measure.unit,
-            measure.calculate,
-        )
-        for measure in x_rule.measures
-    )
+    p_series = buildMeasureSeries(x_saved, p_judgeYears, x_rule.measures)
     p_problems = listProblemTexts((p_entry, p_judgeYears))
     p_judgement = Judgement(
         x_rule.rule_id,
@@ -1046,16 +1031,7 @@ def judgeLatest(
         status=figures.UNREADABLE_RULE,
         usedYears=(x_saved.latestYear,),
         inputs=x_rule.inputs,
-        series=tuple(
-            indicators.buildSeries(
-                x_saved,
-                p_judgeYears,
-                measure.label,
-                measure.unit,
-                measure.calculate,
-            )
-            for measure in x_rule.measures
-        ),
+        series=buildMeasureSeries(x_saved, p_judgeYears, x_rule.measures),
         reasons=p_problems,
     )
     if p_problems:
@@ -1091,7 +1067,9 @@ def judgeBuybacks(
         mark=None,
         status=figures.UNREADABLE_RULE,
         inputs=x_rule.inputs,
-        series=buildLongSeries(x_saved, p_commonEntries["long_years"], x_rule.measures),
+        series=buildMeasureSeries(
+            x_saved, p_commonEntries["long_years"], x_rule.measures, "long_years"
+        ),
         reasons=p_problems,
     )
     if p_problems:
