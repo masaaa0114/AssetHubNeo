@@ -17,6 +17,12 @@ PASSED = "○"
 BORDER = "△"
 FAILED = "×"
 
+# 合格ライン B-310 の結果。
+MET = "満たす"
+NOT_MET = "満たさない"
+UNDETERMINABLE = "判定できない"
+SAFETY_VIEW = "安全"
+
 # ルールの値のキーの意味（spec §3）。
 COMPARATORS = {
     "min": ge,
@@ -57,6 +63,24 @@ class Judgement:
     notes: tuple[str, ...] = ()
     gaps: tuple[figures.Gap, ...] = ()
     view: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TotalResult:
+    """28項目のまとめと B-310 の結果。"""
+
+    status: str
+    bsPassed: int
+    bsJudged: int
+    plcfPassed: int
+    plcfJudged: int
+    # ×が付いた「安全」の項目の番号。
+    failedSafety: tuple[str, ...]
+    # BS の観点ごとの○の数。
+    bsViewPassed: dict[str, int]
+    # 28項目のうち「データ不足」と「対象外」の数。
+    missingCount: int
+    excludedCount: int
 
 
 @dataclass(frozen=True)
@@ -770,7 +794,10 @@ def judgeCompany(
     x_rules: rules.Rules,
     x_peerMedians: dict[int, PeerMedian] | None,
 ) -> tuple[Judgement, ...]:
-    """番号順の判定。x_peerMedians は peerMedians の戻り値（BS-2 で使う）。"""
+    """番号順の判定。x_peerMedians は peerMedians の戻り値（BS-2 で使う）。
+
+    対象外の業種と、財務の判定の全部を止めるときは、推移だけを残す。
+    """
 
     def judgeRule(x_rule):
         if isinstance(x_rule, LongRule):
@@ -783,7 +810,103 @@ def judgeCompany(
             return judgeBuybacks(x_saved, x_rules, x_rule)
         return judgeYearly(x_saved, x_rules, x_rule, x_peerMedians)
 
-    return tuple(judgeRule(rule) for rule in ALL_RULES)
+    p_judgements = tuple(judgeRule(rule) for rule in ALL_RULES)
+    p_stop = findStop(x_saved, x_rules)
+    if p_stop is None:
+        return p_judgements
+    p_status, p_reasons = p_stop
+    return tuple(
+        replace(
+            judgement,
+            mark=None,
+            status=p_status,
+            result=None,
+            resultLabel=None,
+            resultUnit=None,
+            reasons=p_reasons,
+            notes=(),
+            gaps=(),
+        )
+        for judgement in p_judgements
+    )
+
+
+def findStop(
+    x_saved: saved.SavedCompany, x_rules: rules.Rules
+) -> tuple[str, tuple[str, ...]] | None:
+    """28項目の全部を判定しないときの (状態, 理由)。なければ None。"""
+    p_sectors = x_rules.get("B-306")
+    # 対象外の業種は、ほかのファイルが読めなくても「対象外」と分かる。
+    if (
+        isinstance(p_sectors, rules.RuleValues)
+        and x_saved.company.sector33 in p_sectors.names
+    ):
+        return figures.EXCLUDED, ()
+    p_reasons = listStopReasons(x_rules)
+    return (figures.UNREADABLE_RULE, p_reasons) if p_reasons else None
+
+
+def listStopReasons(x_rules: rules.Rules) -> tuple[str, ...]:
+    """財務の判定を止める理由（対象外の業種の一覧、buffett-analysis.md の版）。"""
+    p_reasons = listProblemTexts((x_rules.get("B-306"),))
+    if x_rules.versions[rules.BUFFETT_FILE] is None:
+        p_reasons += (f"{rules.VERSION_UNREADABLE}（context/{rules.BUFFETT_FILE}）",)
+    return p_reasons
+
+
+def judgeTotal(
+    x_judgements: tuple[Judgement, ...], x_rules: rules.Rules
+) -> TotalResult:
+    """BS と PL・CF の2つの表の合格率と「安全」の×から出す（004-SPEC-14）。
+
+    数は、B-310 を読めないときも入れる。
+    """
+    p_bs = [each for each in x_judgements if each.rule_id.startswith("BS-")]
+    p_plcf = [each for each in x_judgements if not each.rule_id.startswith("BS-")]
+    (p_bsPassed, p_bsJudged), (p_plcfPassed, p_plcfJudged) = (
+        (
+            sum(each.mark == PASSED for each in table),
+            sum(each.mark is not None for each in table),
+        )
+        for table in (p_bs, p_plcf)
+    )
+    p_failedSafety = tuple(
+        each.rule_id
+        for each in x_judgements
+        if each.mark == FAILED and SAFETY_VIEW in each.view
+    )
+    p_statuses = [each.status for each in x_judgements]
+    p_line = x_rules.get("B-310")
+    if p_statuses and set(p_statuses) == {figures.EXCLUDED}:
+        p_status = figures.EXCLUDED
+    elif listStopReasons(x_rules) or isinstance(p_line, rules.RuleProblem):
+        p_status = figures.UNREADABLE_RULE
+    # 下限が0でも、印の付いた項目がない表は判定できない。
+    elif min(p_bsJudged, p_plcfJudged) < max(p_line.values["min_judged"], 1):
+        p_status = UNDETERMINABLE
+    else:
+        # 割り算をせずに、丸める前の値で比べる。
+        p_rate = p_line.values["pass_rate"]
+        p_isMet = (
+            p_bsPassed >= p_rate * p_bsJudged
+            and p_plcfPassed >= p_rate * p_plcfJudged
+            and not p_failedSafety
+        )
+        p_status = MET if p_isMet else NOT_MET
+    return TotalResult(
+        p_status,
+        p_bsPassed,
+        p_bsJudged,
+        p_plcfPassed,
+        p_plcfJudged,
+        p_failedSafety,
+        {
+            view: sum(each.mark == PASSED and view in each.view for each in p_bs)
+            for view in rules.VIEWS
+        },
+        p_statuses.count(figures.MISSING),
+        p_statuses.count(figures.EXCLUDED),
+    )
 
 
 def listProblemTexts(x_entries: tuple) -> tuple[str, ...]:
