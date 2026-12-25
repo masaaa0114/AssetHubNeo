@@ -1,11 +1,11 @@
-"""28項目の判定（004-SPEC-07、09、10、21）。今あるのは比率の6項目。
+"""28項目の判定（004-SPEC-07、09、10、21、26）。今あるのは年度ごとの項目（BS-2 を除く）。
 
 計算は figures.exactContext の中で呼ぶ。
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from operator import ge, gt, lt
+from operator import add, ge, gt, le, lt
 
 from assethub.data.items import ITEMS
 from assethub.evaluate import figures, indicators, rules, saved
@@ -15,9 +15,18 @@ BORDER = "△"
 FAILED = "×"
 
 # ルールの値のキーの意味（spec §3）。
-COMPARATORS = {"min": ge, "below": lt, "above": gt}
+COMPARATORS = {
+    "min": ge,
+    "max": le,
+    "below": lt,
+    "above": gt,
+    "roe_min": ge,
+    "debt_ratio_below": lt,
+}
 # 直近の年度を数える項目が使う、年数のルール。
 YEAR_KEYS = ("judge_years", "pass_years", "border_years")
+# 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
+DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
 
 @dataclass(frozen=True)
@@ -43,14 +52,59 @@ class Judgement:
 
 
 @dataclass(frozen=True)
+class Measure:
+    """年度ごとに推移を出す値。key は比べるルールの値。なければ表示するだけ。"""
+
+    label: str
+    unit: str
+    calculate: Callable[[saved.SavedCompany, int], figures.Figure]
+    key: str | None = None
+
+
+@dataclass(frozen=True)
 class YearlyRule:
     """年度ごとに目安と比べて、満たす年を数える項目。"""
 
     rule_id: str
     label: str
-    unit: str
-    items: tuple[str, ...]
-    calculate: Callable[[saved.SavedCompany, int], figures.Figure]
+    inputs: tuple[str, ...]
+    # 最初が主な値。
+    measures: tuple[Measure, ...]
+
+
+def listLabels(*x_items: str) -> tuple[str, ...]:
+    return tuple(ITEMS[item].label for item in x_items)
+
+
+def cashToDebt(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """（現金及び預金＋有価証券）÷有利子負債。"""
+    p_debt = saved.totalDebt(x_saved, x_year)
+    if p_debt.status == figures.HAS_VALUE and p_debt.value == 0:
+        return DEBT_FREE
+    p_cash = figures.combine(
+        add,
+        x_saved.item(x_year, "cash_and_deposits"),
+        x_saved.item(x_year, "securities"),
+    )
+    return figures.ratio(p_cash, p_debt, x_year)
+
+
+def capexRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """営業CFが0以下の年度は「計算できない」になり、満たさない年に数える。"""
+    return indicators.itemRatio(x_saved, x_year, "capex", "operating_cf")
+
+
+def tangibleAssets(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "property_plant_equipment")
+
+
+def repaymentYears(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """長期の有利子負債÷当期純利益（004-SPEC-26）。"""
+    return figures.ratio(
+        saved.longTermDebt(x_saved, x_year),
+        x_saved.item(x_year, "net_income"),
+        x_year,
+    )
 
 
 def sgaRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
@@ -70,49 +124,110 @@ def interestRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     )
 
 
+def buildRatioRule(x_ruleId, x_label, x_items, x_unit, x_calculate, x_key):
+    """1つの比率を比べる項目。推移の名前は項目の名前。"""
+    p_measure = Measure(x_label, x_unit, x_calculate, x_key)
+    return YearlyRule(x_ruleId, x_label, listLabels(*x_items), (p_measure,))
+
+
 # 番号順。
 YEARLY_RULES = (
     YearlyRule(
+        "BS-1",
+        "現金と有利子負債",
+        (*listLabels("cash_and_deposits", "securities"), "有利子負債"),
+        (Measure("現金と有利子負債", figures.TIMES, cashToDebt, "min"),),
+    ),
+    YearlyRule(
+        "BS-5",
+        "有形固定資産と設備投資",
+        listLabels("capex", "operating_cf", "property_plant_equipment"),
+        (
+            Measure("有形固定資産と設備投資", figures.TIMES, capexRatio, "max"),
+            Measure("有形固定資産", figures.YEN, tangibleAssets),
+        ),
+    ),
+    YearlyRule(
+        "BS-9",
+        "長期負債の返済年数",
+        ("長期の有利子負債", *listLabels("net_income")),
+        (Measure("長期負債の返済年数", figures.YEARS, repaymentYears, "max"),),
+    ),
+    buildRatioRule(
+        "BS-10",
+        "調整後 負債資本比率",
+        ("total_liabilities", "net_assets", "treasury_shares"),
+        figures.PERCENT,
+        indicators.adjustedDebtRatio,
+        "below",
+    ),
+    YearlyRule(
+        "BS-14",
+        "ROE",
+        listLabels(
+            "net_income",
+            "equity",
+            "total_liabilities",
+            "net_assets",
+            "treasury_shares",
+        ),
+        (
+            Measure("ROE", figures.PERCENT, indicators.returnOnEquity, "roe_min"),
+            Measure(
+                "調整後 負債資本比率",
+                figures.PERCENT,
+                indicators.adjustedDebtRatio,
+                "debt_ratio_below",
+            ),
+        ),
+    ),
+    buildRatioRule(
         "PL-1",
         "粗利率",
-        figures.PERCENT,
         ("gross_profit", "net_sales"),
+        figures.PERCENT,
         indicators.grossMargin,
+        "min",
     ),
-    YearlyRule(
+    buildRatioRule(
         "PL-2",
         "販管費率",
-        figures.PERCENT,
         ("sga_expenses", "gross_profit"),
+        figures.PERCENT,
         sgaRatio,
+        "below",
     ),
-    YearlyRule(
+    buildRatioRule(
         "PL-4",
         "減価償却費",
-        figures.PERCENT,
         ("depreciation", "gross_profit"),
+        figures.PERCENT,
         depreciationRatio,
+        "below",
     ),
-    YearlyRule(
+    buildRatioRule(
         "PL-5",
         "支払利息",
-        figures.PERCENT,
         ("interest_expense", "operating_income"),
+        figures.PERCENT,
         interestRatio,
+        "below",
     ),
-    YearlyRule(
+    buildRatioRule(
         "PL-6",
         "純利益率",
-        figures.PERCENT,
         ("net_income", "net_sales"),
+        figures.PERCENT,
         indicators.netMargin,
+        "above",
     ),
-    YearlyRule(
+    buildRatioRule(
         "CF-3",
         "利益の現金化",
-        figures.TIMES,
         ("operating_cf", "net_income"),
+        figures.TIMES,
         indicators.cashConversion,
+        "min",
     ),
 )
 
@@ -129,12 +244,15 @@ def judgeYearly(
 ) -> Judgement:
     p_entry = x_rules.get(x_rule.rule_id)
     p_yearEntries = {key: x_rules.get(f"common.{key}") for key in YEAR_KEYS}
-    p_series = indicators.buildSeries(
-        x_saved,
-        p_yearEntries["judge_years"],
-        x_rule.label,
-        x_rule.unit,
-        x_rule.calculate,
+    p_series = tuple(
+        indicators.buildSeries(
+            x_saved,
+            p_yearEntries["judge_years"],
+            measure.label,
+            measure.unit,
+            measure.calculate,
+        )
+        for measure in x_rule.measures
     )
     p_problems = figures.joinUnique(
         [figures.unreadableText(entry)]
@@ -146,9 +264,9 @@ def judgeYearly(
         x_rule.label,
         mark=None,
         status=figures.UNREADABLE_RULE,
-        usedYears=tuple(year for year, _ in p_series.points),
-        inputs=tuple(ITEMS[item].label for item in x_rule.items),
-        series=(p_series,),
+        usedYears=tuple(year for year, _ in p_series[0].points),
+        inputs=x_rule.inputs,
+        series=p_series,
         reasons=p_problems,
     )
     if p_problems:
@@ -157,23 +275,45 @@ def judgeYearly(
         return replace(p_judgement, status=figures.UNDECIDED)
     p_passYears = p_yearEntries["pass_years"].values["pass_years"]
     p_borderYears = p_yearEntries["border_years"].values["border_years"]
-    return countYears(p_judgement, p_entry, p_passYears, p_borderYears)
+    return countYears(p_judgement, x_rule, p_entry, p_passYears, p_borderYears)
+
+
+def isMet(x_figure: figures.Figure, x_key: str, x_entry: rules.RuleValues) -> bool:
+    if x_figure == DEBT_FREE:
+        return True
+    if x_figure.status != figures.HAS_VALUE:
+        return False
+    return COMPARATORS[x_key](x_figure.value, x_entry.values[x_key])
 
 
 def countYears(
     x_judgement: Judgement,
+    x_rule: YearlyRule,
     x_entry: rules.RuleValues,
     x_passYears: int,
     x_borderYears: int,
 ) -> Judgement:
     """満たす年を数える。値がない年があれば、○△×を付けない。"""
-    p_figures = [figure for _, figure in x_judgement.series[0].points]
+    p_checked = [
+        (measure.key, series)
+        for measure, series in zip(x_rule.measures, x_judgement.series, strict=True)
+        if measure.key is not None
+    ]
+    p_keys = [key for key, _ in p_checked]
+    # 年度ごとの、比べる値の並び。
+    p_years = list(
+        zip(
+            *([figure for _, figure in series.points] for _, series in p_checked),
+            strict=True,
+        )
+    )
+    p_figures = [figure for year in p_years for figure in year]
     p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
     p_judgement = replace(
         x_judgement,
         # 分母が0以下の年度は、満たさない年に数える（004-SPEC-10）。
-        reasons=tuple(
-            figure.reason
+        reasons=figures.joinUnique(
+            [figure.reason]
             for figure in p_figures
             if figure.status == figures.UNCOMPUTABLE
         ),
@@ -184,10 +324,12 @@ def countYears(
     for status in (figures.MISSING, figures.NEEDS_REVIEW):
         if any(figure.status == status for figure in p_figures):
             return replace(p_judgement, status=status)
-    ((p_key, p_limit),) = x_entry.values.items()
     p_metCount = sum(
-        figure.status == figures.HAS_VALUE and COMPARATORS[p_key](figure.value, p_limit)
-        for figure in p_figures
+        all(
+            isMet(figure, key, x_entry)
+            for key, figure in zip(p_keys, year, strict=True)
+        )
+        for year in p_years
     )
     if p_metCount >= x_passYears:
         p_mark = PASSED
