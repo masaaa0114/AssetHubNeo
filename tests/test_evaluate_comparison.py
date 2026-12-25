@@ -9,6 +9,7 @@ import pytest
 
 from assethub import db
 from assethub.data import item_result, store
+from assethub.data.items import ITEMS
 from assethub.evaluate import comparison, evaluation, figures, rules, saved
 from tests import evaluate_builders as builders
 
@@ -77,6 +78,7 @@ def evaluateSector(
     x_standards=None,
     x_decemberCodes=(),
     x_priceDays=None,
+    x_hasYearEndPrices=False,
 ):
     """x_companies の順の Evaluation の組と、Rules。
 
@@ -84,6 +86,7 @@ def evaluateSector(
     x_closes は {証券コード: 最新の終値}、x_years は {証券コード: 保存する年度}。
     x_standards は {証券コード: 会計基準}、x_priceDays は {証券コード: 最新の取引日}。
     x_decemberCodes の会社は12月決算、ほかは3月決算。
+    x_hasYearEndPrices なら、毎年の3月末にも終値 1,000円の株価を保存する。
     """
     with builders.openSavedDb(x_dataDir) as p_conn:
         for code, byYear in x_companies.items():
@@ -99,8 +102,12 @@ def evaluateSector(
                 )
             p_close = (x_closes or {}).get(code, "1000")
             p_day = (x_priceDays or {}).get(code, LATEST_DAY)
-            p_price = builders.buildPrice(p_day, p_close)
-            builders.savePrices(p_conn, code, [p_price])
+            p_prices = [builders.buildPrice(p_day, p_close)]
+            if x_hasYearEndPrices:
+                p_prices += [
+                    builders.buildPrice(date(year + 1, 3, 31)) for year in YEARS
+                ]
+            builders.savePrices(p_conn, code, p_prices)
     builders.writeComparisonDocument(x_dataDir)
     p_rules = builders.buildRules(x_dataDir, x_ruleChanges)
     with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
@@ -611,3 +618,119 @@ def test_004_SPEC_33_unreadable_comparison_version_stops_every_ranking(tmp_path)
         assert all(
             judgement.status != figures.UNREADABLE_RULE for judgement in each.judgements
         )
+
+
+# BASE_VALUES と合わせると、45項目の全部に値がある。
+FULL_VALUES = {
+    **dict.fromkeys(ITEMS, 10 * OKU),
+    **BASE_VALUES,
+    "eps": Decimal(100),
+    "has_preferred_shares": "なし",
+    "has_subordinated_bonds": "なし",
+}
+
+
+def evaluateFull(x_dataDir, x_byYear=None, **x_options):
+    """全部の項目に値がある、同じ業種の2社の Evaluation と、Rules。
+
+    x_byYear は、1社目の {年度: FULL_VALUES から変える値}。
+    """
+    p_changed = x_byYear or {}
+    p_companies = {
+        CODES[0]: {year: {**FULL_VALUES, **p_changed.get(year, {})} for year in YEARS},
+        CODES[1]: everyYear(FULL_VALUES),
+    }
+    return evaluateSector(x_dataDir, p_companies, x_hasYearEndPrices=True, **x_options)
+
+
+def listFirstImpacts(x_evaluations, x_rules):
+    """1社目の、比較の列も含めた影響の一覧。"""
+    p_comparison = comparison.compareSector(x_evaluations, {}, x_rules)
+    return comparison.listImpacts(x_evaluations[0], p_comparison)
+
+
+def buildImpact(x_label, x_year, x_affected, x_reason=item_result.NOT_WRITTEN):
+    """3月決算の会社の、保存がある年度の Impact。"""
+    p_periodEnd = date(x_year + 1, 3, 31)
+    return comparison.Impact(x_label, x_year, p_periodEnd, x_reason, x_affected)
+
+
+def test_004_AC_32_01_missing_research_expense_is_paired_with_its_rule(tmp_path):
+    p_missing = {"rd_expenses": item_result.notWritten()}
+
+    p_impacts = listFirstImpacts(*evaluateFull(tmp_path, everyYear(p_missing)))
+
+    assert p_impacts == [
+        buildImpact("研究開発費", year, ("PL-3",)) for year in RECENT_YEARS
+    ]
+
+
+def test_004_AC_32_02_company_without_missing_data_has_no_impact(tmp_path):
+    p_evaluations, p_rules = evaluateFull(tmp_path)
+
+    assert listFirstImpacts(p_evaluations, p_rules) == []
+
+
+def test_004_SPEC_35_rule_price_and_column_are_listed_for_one_item(tmp_path):
+    p_byYear = {YEARS[-1]: {"securities": item_result.notWritten()}}
+
+    p_impacts = listFirstImpacts(*evaluateFull(tmp_path, p_byYear))
+
+    assert p_impacts == [
+        buildImpact("有価証券", YEARS[-1], ("BS-1", "価格", "比較：割安度"))
+    ]
+
+
+def test_004_SPEC_35_column_left_out_of_the_ranking_is_listed(tmp_path):
+    p_byYear = {YEARS[-1]: {"investing_cf": item_result.notWritten()}}
+
+    p_impacts = listFirstImpacts(*evaluateFull(tmp_path, p_byYear))
+
+    assert p_impacts == [buildImpact("投資CF", YEARS[-1], ("比較：現金を生む力",))]
+
+
+def test_004_SPEC_35_column_is_not_listed_without_a_comparison(tmp_path):
+    p_byYear = {YEARS[-1]: {"investing_cf": item_result.notWritten()}}
+    p_evaluations, _ = evaluateFull(tmp_path, p_byYear)
+
+    assert comparison.listImpacts(p_evaluations[0], None) == []
+
+
+def test_004_SPEC_35_column_ranked_by_three_years_is_not_listed(tmp_path):
+    p_companies, p_years = makeShortCompanies(3)
+
+    p_evaluations, p_rules = evaluateSector(tmp_path, p_companies, x_years=p_years)
+    p_comparison = comparison.compareSector(p_evaluations, {}, p_rules)
+    p_impacts = comparison.listImpacts(p_evaluations[3], p_comparison)
+
+    p_affected = {(each.label, each.year): each.affected for each in p_impacts}
+    assert "比較：利益の伸び" in p_affected[("当期純利益", 2021)]
+    assert all("比較：ROE" not in affected for affected in p_affected.values())
+    # 項目と年度の組は1行で、項目と年度の順。影響は重ならない。
+    assert list(p_affected) == sorted(p_affected)
+    assert len(p_affected) == len(p_impacts)
+    assert all(len(set(each)) == len(each) for each in p_affected.values())
+    # 保存がない年度は、決算期の終了日がない。
+    assert {each.period_end for each in p_impacts if each.year == 2021} == {None}
+
+
+def test_004_SPEC_35_value_to_review_is_not_listed(tmp_path):
+    p_review = item_result.ItemResult(
+        None, item_result.NEEDS_REVIEW, "数値として読めない：x"
+    )
+    p_byYear = {
+        YEARS[-2]: {"rd_expenses": item_result.notWritten()},
+        YEARS[-1]: {"rd_expenses": p_review},
+    }
+
+    p_impacts = listFirstImpacts(*evaluateFull(tmp_path, p_byYear))
+
+    assert p_impacts == [buildImpact("研究開発費", YEARS[-2], ("PL-3",))]
+
+
+def test_004_SPEC_35_items_judged_with_fewer_years_are_not_listed(tmp_path):
+    p_years = dict.fromkeys(CODES[:2], YEARS[-8:])
+
+    p_evaluations, p_rules = evaluateFull(tmp_path, x_years=p_years)
+
+    assert listFirstImpacts(p_evaluations, p_rules) == []
