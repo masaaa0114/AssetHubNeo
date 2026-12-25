@@ -183,23 +183,25 @@ def interestExpense(x_saved: SavedCompany, x_year: int) -> figures.Figure:
     p_year = x_saved.years.get(x_year)
     if p_item.status == figures.HAS_VALUE or p_year is None:
         return p_item
-    # 同じ要素名の行は、区分が2つあっても1つにする。
+    p_rows = listInterestRows(p_year)
+    if not p_rows:
+        return p_item
+    return addParts(
+        [linePart(x_saved, x_year, absoluteRow(row), INTEREST_LINE) for row in p_rows]
+    )
+
+
+def listInterestRows(x_year: store.FinYear) -> list:
+    """営業活動の区分の「支払利息」の行。同じ要素名の行は1つにする。"""
     p_rows = {
         row.concept: row
-        for row in p_year.rows.rows
+        for row in x_year.rows.rows
         if row.section in OPERATING_SECTIONS
         and row.written != DASH
         and row.row_name is not None
         and items.normalizeName(row.row_name) == INTEREST_NAME
     }
-    if not p_rows:
-        return p_item
-    return addParts(
-        [
-            linePart(x_saved, x_year, absoluteRow(row), INTEREST_LINE)
-            for row in p_rows.values()
-        ]
-    )
+    return list(p_rows.values())
 
 
 def absoluteRow(x_row):
