@@ -1,6 +1,7 @@
-"""28項目の判定（004-SPEC-07〜10、21、23、26、27）。
+"""28項目の判定（004-SPEC-07〜10、21、23、26〜28）。
 
-今あるのは、年度ごとの項目と、10年で見る BS-3、BS-12、PL-7。
+今あるのは、直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、PL-7、
+直近の年を見る BS-11。
 計算は figures.exactContext の中で呼ぶ。
 """
 
@@ -24,9 +25,12 @@ COMPARATORS = {
     "above": gt,
     "roe_min": ge,
     "debt_ratio_below": lt,
+    "loss_share": le,
 }
-# 直近の年度を数える項目が使う、年数のルール。
+# 直近の年度を数えて○△×を付ける項目が使う、年数のルール。
 YEAR_KEYS = ("judge_years", "pass_years", "border_years")
+# 有無の項目の「ある」の値。
+HELD = "あり"
 # 10年で見る項目が使う、年数のルール。
 LONG_KEYS = ("long_years", "min_long_years")
 # 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
@@ -65,6 +69,26 @@ class Measure:
     key: str | None = None
 
 
+def gradeByYears(x_metCount, x_yearCount, x_ruleValues, x_common) -> str:
+    """満たす年が多ければ○、次が△。"""
+    if x_metCount >= x_common["pass_years"]:
+        return PASSED
+    if x_metCount >= x_common["border_years"]:
+        return BORDER
+    return FAILED
+
+
+def gradeByMisses(x_metCount, x_yearCount, x_ruleValues, x_common) -> str:
+    """満たさない年が max_count 回以下なら○（PL-8）。"""
+    p_isPassed = x_yearCount - x_metCount <= x_ruleValues["max_count"]
+    return PASSED if p_isPassed else FAILED
+
+
+def gradeAllYears(x_metCount, x_yearCount, x_ruleValues, x_common) -> str:
+    """全部の年で満たせば○（CF-1）。"""
+    return PASSED if x_metCount == x_yearCount else FAILED
+
+
 @dataclass(frozen=True)
 class YearlyRule:
     """年度ごとに目安と比べて、満たす年を数える項目。"""
@@ -76,6 +100,9 @@ class YearlyRule:
     measures: tuple[Measure, ...]
     # 比べる目安を、ルールの値でなく同じ業種の中央値にする（BS-2）。
     usesPeerMedian: bool = False
+    # 使う年数のルール（common のキー）と、満たす年の数から○△×を付ける式。
+    commonKeys: tuple[str, ...] = YEAR_KEYS
+    grade: Callable[[int, int, dict, dict], str] = gradeByYears
 
 
 @dataclass(frozen=True)
@@ -90,12 +117,24 @@ class LongRule:
     # ({年度: measures の順の値}, 項目のルールの値, common の値) から
     # (比べた値, 満たすか) を返す。
     judge: Callable[[dict, dict, dict], tuple[figures.Figure | None, bool]]
+    # 連続する年度の組の、後の年度で要る値。judge の値は measures の後に続く。
+    pairMeasures: tuple[Measure, ...] = ()
     # 表示するだけの推移。
     shownMeasures: tuple[Measure, ...] = ()
     # long_years、min_long_years のほかに使う common のキー。
     commonKeys: tuple[str, ...] = ()
     resultLabel: str | None = None
     resultUnit: str | None = None
+
+
+@dataclass(frozen=True)
+class FlagRule:
+    """直近の年の有無を見て、どれも「ある」でなければ○の項目（BS-11）。"""
+
+    rule_id: str
+    label: str
+    inputs: tuple[str, ...]
+    measures: tuple[Measure, ...]
 
 
 @dataclass(frozen=True)
@@ -209,6 +248,43 @@ def netIncome(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
 
 def retainedEarnings(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     return x_saved.item(x_year, "retained_earnings")
+
+
+def goodwill(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "goodwill")
+
+
+def totalAssets(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "total_assets")
+
+
+def preferredShares(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "has_preferred_shares")
+
+
+def subordinatedBonds(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return x_saved.item(x_year, "has_subordinated_bonds")
+
+
+def extraordinaryLossRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return indicators.itemRatio(
+        x_saved, x_year, "extraordinary_loss", "income_before_tax"
+    )
+
+
+def judgeGoodwillSurge(x_values: dict, x_ruleValues: dict, x_common: dict):
+    """のれんが急に増えた年がない（BS-6、004-SPEC-28）。
+
+    値は (のれん, 資産合計)。資産合計は、前の年度がある年度にだけある。
+    """
+    p_hasSurge = any(
+        year - 1 in x_values
+        and x_values[year][0] > x_values[year - 1][0] * x_ruleValues["max_times"]
+        and x_values[year][0] - x_values[year - 1][0]
+        >= x_values[year][1] * x_ruleValues["min_asset_share"]
+        for year in x_values
+    )
+    return None, not p_hasSurge
 
 
 def judgeInventoryGrowth(x_values: dict, x_ruleValues: dict, x_common: dict):
@@ -356,6 +432,30 @@ YEARLY_RULES = (
         indicators.netMargin,
         "above",
     ),
+    YearlyRule(
+        "PL-8",
+        "特別損益の頻度",
+        listLabels("extraordinary_loss", "income_before_tax"),
+        (
+            Measure(
+                "特別損益の頻度",
+                figures.PERCENT,
+                extraordinaryLossRatio,
+                "loss_share",
+            ),
+        ),
+        commonKeys=("judge_years",),
+        grade=gradeByMisses,
+    ),
+    YearlyRule(
+        "CF-1",
+        "オーナー・アーニングス",
+        listLabels("net_income"),
+        # オーナー収益は当期純利益（004-SPEC-15）。
+        (Measure("オーナー・アーニングス", figures.YEN, netIncome, "above"),),
+        commonKeys=("judge_years",),
+        grade=gradeAllYears,
+    ),
     buildRatioRule(
         "CF-3",
         "利益の現金化",
@@ -382,6 +482,14 @@ LONG_RULES = (
         resultUnit=figures.PERCENT,
     ),
     LongRule(
+        "BS-6",
+        "のれんの推移",
+        listLabels("goodwill", "total_assets"),
+        (Measure("のれん", figures.YEN, goodwill),),
+        judgeGoodwillSurge,
+        pairMeasures=(Measure("資産合計", figures.YEN, totalAssets),),
+    ),
+    LongRule(
         "BS-12",
         "利益剰余金の推移",
         listLabels("retained_earnings"),
@@ -400,10 +508,21 @@ LONG_RULES = (
         shownMeasures=(Measure("1株あたり利益", figures.PRICE, shares.adjustedEps),),
     ),
 )
+FLAG_RULES = (
+    FlagRule(
+        "BS-11",
+        "優先株・種類株",
+        listLabels("has_preferred_shares", "has_subordinated_bonds"),
+        (
+            Measure("優先株・種類株の有無", figures.FLAG, preferredShares),
+            Measure("劣後債の有無", figures.FLAG, subordinatedBonds),
+        ),
+    ),
+)
 # 番号順（rules の一覧の順）。
 ALL_RULES = tuple(
     sorted(
-        (*YEARLY_RULES, *LONG_RULES),
+        (*YEARLY_RULES, *LONG_RULES, *FLAG_RULES),
         key=lambda x_rule: list(rules.RULE_FIELDS).index(x_rule.rule_id),
     )
 )
@@ -415,12 +534,15 @@ def judgeCompany(
     x_peerMedians: dict[int, PeerMedian] | None,
 ) -> tuple[Judgement, ...]:
     """番号順の判定。x_peerMedians は peerMedians の戻り値（BS-2 で使う）。"""
-    return tuple(
-        judgeLong(x_saved, x_rules, rule)
-        if isinstance(rule, LongRule)
-        else judgeYearly(x_saved, x_rules, rule, x_peerMedians)
-        for rule in ALL_RULES
-    )
+
+    def judgeRule(x_rule):
+        if isinstance(x_rule, LongRule):
+            return judgeLong(x_saved, x_rules, x_rule)
+        if isinstance(x_rule, FlagRule):
+            return judgeLatest(x_saved, x_rules, x_rule)
+        return judgeYearly(x_saved, x_rules, x_rule, x_peerMedians)
+
+    return tuple(judgeRule(rule) for rule in ALL_RULES)
 
 
 def listProblemTexts(x_entries: tuple) -> tuple[str, ...]:
@@ -457,9 +579,16 @@ def judgeLong(
             measure.calculate,
             "long_years",
         )
-        for measure in (*x_rule.measures, *x_rule.shownMeasures)
+        for measure in (
+            *x_rule.measures,
+            *x_rule.pairMeasures,
+            *x_rule.shownMeasures,
+        )
     )
-    p_byYear = groupByYear(p_series[: len(x_rule.measures)])
+    p_pairStart = len(x_rule.measures)
+    p_pairEnd = p_pairStart + len(x_rule.pairMeasures)
+    p_byYear = groupByYear(p_series[:p_pairStart])
+    p_pairByYear = groupByYear(p_series[p_pairStart:p_pairEnd])
     p_used = {
         year: found
         for year, found in p_byYear.items()
@@ -490,8 +619,17 @@ def judgeLong(
     # 下限が0でも、値のある年度がなければ判定できない。
     if len(p_used) < max(p_minYears, 1):
         return replace(p_lacking, reasons=(f"値のある年度が{p_minYears}未満",))
+    p_pairs = {
+        year: p_pairByYear.get(year, ()) for year in p_used if year - 1 in p_used
+    }
+    p_pairFigures = [figure for found in p_pairs.values() for figure in found]
+    for status in (figures.MISSING, figures.NEEDS_REVIEW):
+        if any(figure.status == status for figure in p_pairFigures):
+            p_pairGaps, _ = figures.joinGapsAndNotes(p_pairFigures)
+            return replace(p_judgement, status=status, gaps=p_pairGaps)
     p_values = {
-        year: tuple(figure.value for figure in found) for year, found in p_used.items()
+        year: tuple(figure.value for figure in (*found, *p_pairs.get(year, ())))
+        for year, found in p_used.items()
     }
     p_result, p_isPassed = x_rule.judge(p_values, p_entry.values, p_common)
     p_status = None if p_result is None else p_result.status
@@ -523,7 +661,7 @@ def judgeYearly(
     x_peerMedians: dict[int, PeerMedian] | None,
 ) -> Judgement:
     p_entry = x_rules.get(x_rule.rule_id)
-    p_yearEntries = {key: x_rules.get(f"common.{key}") for key in YEAR_KEYS}
+    p_yearEntries = {key: x_rules.get(f"common.{key}") for key in x_rule.commonKeys}
     p_series = tuple(
         indicators.buildSeries(
             x_saved,
@@ -549,8 +687,7 @@ def judgeYearly(
         return p_judgement
     if p_entry == rules.UNDECIDED:
         return replace(p_judgement, status=figures.UNDECIDED)
-    p_passYears = p_yearEntries["pass_years"].values["pass_years"]
-    p_borderYears = p_yearEntries["border_years"].values["border_years"]
+    p_common = {key: entry.values[key] for key, entry in p_yearEntries.items()}
     p_thresholds = [p_entry.values] * len(p_judgement.usedYears)
     p_lacking = []
     if x_rule.usesPeerMedian:
@@ -563,15 +700,52 @@ def judgeYearly(
             )
         p_thresholds = listPeerThresholds(p_judgement.usedYears, x_peerMedians)
         p_lacking = listYearsWithoutPeers(x_saved, p_judgement, x_peerMedians)
-    return countYears(
-        p_judgement,
-        x_rule,
-        p_entry.view,
-        p_thresholds,
-        p_lacking,
-        p_passYears,
-        p_borderYears,
+    return countYears(p_judgement, x_rule, p_entry, p_thresholds, p_lacking, p_common)
+
+
+def judgeLatest(
+    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: FlagRule
+) -> Judgement:
+    """直近の年だけで決める。「あり」が1つでもあれば×（plan §1.3）。
+
+    推移は表示だけなので、年数のルールが読めなくても判定する。
+    """
+    p_entry = x_rules.get(x_rule.rule_id)
+    p_judgeYears = x_rules.get("common.judge_years")
+    p_problems = listProblemTexts((p_entry,))
+    p_judgement = Judgement(
+        x_rule.rule_id,
+        x_rule.label,
+        mark=None,
+        status=figures.UNREADABLE_RULE,
+        usedYears=(x_saved.latestYear,),
+        inputs=x_rule.inputs,
+        series=tuple(
+            indicators.buildSeries(
+                x_saved,
+                p_judgeYears,
+                measure.label,
+                measure.unit,
+                measure.calculate,
+            )
+            for measure in x_rule.measures
+        ),
+        reasons=p_problems,
     )
+    if p_problems:
+        return p_judgement
+    p_latest = [
+        measure.calculate(x_saved, x_saved.latestYear) for measure in x_rule.measures
+    ]
+    p_judgement = replace(p_judgement, view=p_entry.view)
+    p_hasValue = replace(p_judgement, status=figures.HAS_VALUE)
+    if any(figure.value == HELD for figure in p_latest):
+        return replace(p_hasValue, mark=FAILED)
+    for status in (figures.MISSING, figures.NEEDS_REVIEW):
+        if any(figure.status == status for figure in p_latest):
+            p_gaps, _ = figures.joinGapsAndNotes(p_latest)
+            return replace(p_judgement, status=status, gaps=p_gaps)
+    return replace(p_hasValue, mark=PASSED)
 
 
 def listPeerThresholds(
@@ -634,11 +808,10 @@ def isMet(x_figure: figures.Figure, x_key: str, x_thresholds: dict) -> bool:
 def countYears(
     x_judgement: Judgement,
     x_rule: YearlyRule,
-    x_view: tuple[str, ...],
+    x_entry: rules.RuleValues,
     x_thresholds: list[dict],
     x_lacking: list[figures.Figure],
-    x_passYears: int,
-    x_borderYears: int,
+    x_common: dict,
 ) -> Judgement:
     """満たす年を数える。値がない年があれば、○△×を付けない。
 
@@ -659,19 +832,17 @@ def countYears(
         ),
         notes=p_notes,
         gaps=p_gaps,
-        view=x_view,
+        view=x_entry.view,
     )
     for status in (figures.MISSING, figures.NEEDS_REVIEW):
         if any(figure.status == status for figure in p_figures):
             return replace(p_judgement, status=status)
+    # 年数が0のルールでは、全部の年で満たすことにしない。
+    if not p_years:
+        return replace(p_judgement, status=figures.MISSING, reasons=("年度がない",))
     p_metCount = sum(
         all(isMet(figure, key, thresholds) for key, figure in year)
         for year, thresholds in zip(p_years, x_thresholds, strict=True)
     )
-    if p_metCount >= x_passYears:
-        p_mark = PASSED
-    elif p_metCount >= x_borderYears:
-        p_mark = BORDER
-    else:
-        p_mark = FAILED
+    p_mark = x_rule.grade(p_metCount, len(p_years), x_entry.values, x_common)
     return replace(p_judgement, mark=p_mark, status=figures.HAS_VALUE)
