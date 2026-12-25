@@ -212,8 +212,11 @@ def capexRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     return indicators.itemRatio(x_saved, x_year, "capex", "operating_cf")
 
 
-def tangibleAssets(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "property_plant_equipment")
+def readItem(
+    x_item: str,
+) -> Callable[[saved.SavedCompany, int], figures.Figure]:
+    """保存した項目の値を、そのまま出す式。"""
+    return lambda x_saved, x_year: x_saved.item(x_year, x_item)
 
 
 def repaymentYears(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
@@ -240,30 +243,6 @@ def interestRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
         x_saved.item(x_year, "operating_income"),
         x_year,
     )
-
-
-def netIncome(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "net_income")
-
-
-def retainedEarnings(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "retained_earnings")
-
-
-def goodwill(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "goodwill")
-
-
-def totalAssets(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "total_assets")
-
-
-def preferredShares(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "has_preferred_shares")
-
-
-def subordinatedBonds(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
-    return x_saved.item(x_year, "has_subordinated_bonds")
 
 
 def extraordinaryLossRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
@@ -355,7 +334,7 @@ YEARLY_RULES = (
         listLabels("capex", "operating_cf", "property_plant_equipment"),
         (
             Measure("有形固定資産と設備投資", figures.TIMES, capexRatio, "max"),
-            Measure("有形固定資産", figures.YEN, tangibleAssets),
+            Measure("有形固定資産", figures.YEN, readItem("property_plant_equipment")),
         ),
     ),
     YearlyRule(
@@ -452,7 +431,11 @@ YEARLY_RULES = (
         "オーナー・アーニングス",
         listLabels("net_income"),
         # オーナー収益は当期純利益（004-SPEC-15）。
-        (Measure("オーナー・アーニングス", figures.YEN, netIncome, "above"),),
+        (
+            Measure(
+                "オーナー・アーニングス", figures.YEN, readItem("net_income"), "above"
+            ),
+        ),
         commonKeys=("judge_years",),
         grade=gradeAllYears,
     ),
@@ -474,7 +457,7 @@ LONG_RULES = (
         ("棚卸資産", *listLabels("net_income")),
         (
             Measure("棚卸資産", figures.YEN, saved.inventories),
-            Measure("当期純利益", figures.YEN, netIncome),
+            Measure("当期純利益", figures.YEN, readItem("net_income")),
         ),
         judgeInventoryGrowth,
         commonKeys=("average_years",),
@@ -485,15 +468,15 @@ LONG_RULES = (
         "BS-6",
         "のれんの推移",
         listLabels("goodwill", "total_assets"),
-        (Measure("のれん", figures.YEN, goodwill),),
+        (Measure("のれん", figures.YEN, readItem("goodwill")),),
         judgeGoodwillSurge,
-        pairMeasures=(Measure("資産合計", figures.YEN, totalAssets),),
+        pairMeasures=(Measure("資産合計", figures.YEN, readItem("total_assets")),),
     ),
     LongRule(
         "BS-12",
         "利益剰余金の推移",
         listLabels("retained_earnings"),
-        (Measure("利益剰余金", figures.YEN, retainedEarnings),),
+        (Measure("利益剰余金", figures.YEN, readItem("retained_earnings")),),
         judgeDecreases,
         resultLabel="利益剰余金が減った年の数",
         resultUnit=figures.COUNT,
@@ -502,7 +485,7 @@ LONG_RULES = (
         "PL-7",
         "純利益・EPSの推移",
         listLabels("net_income"),
-        (Measure("当期純利益", figures.YEN, netIncome),),
+        (Measure("当期純利益", figures.YEN, readItem("net_income")),),
         judgeProfitTrend,
         commonKeys=("average_years",),
         shownMeasures=(Measure("1株あたり利益", figures.PRICE, shares.adjustedEps),),
@@ -514,8 +497,12 @@ FLAG_RULES = (
         "優先株・種類株",
         listLabels("has_preferred_shares", "has_subordinated_bonds"),
         (
-            Measure("優先株・種類株の有無", figures.FLAG, preferredShares),
-            Measure("劣後債の有無", figures.FLAG, subordinatedBonds),
+            Measure(
+                "優先株・種類株の有無",
+                figures.FLAG,
+                readItem("has_preferred_shares"),
+            ),
+            Measure("劣後債の有無", figures.FLAG, readItem("has_subordinated_bonds")),
         ),
     ),
 )
@@ -560,6 +547,18 @@ def groupByYear(x_series: tuple[figures.Series, ...]) -> dict[int, tuple]:
         points[0][0]: tuple(figure for _, figure in points)
         for points in zip(*(series.points for series in x_series), strict=True)
     }
+
+
+def findLackingStatus(x_figures: list[figures.Figure]) -> str | None:
+    """○△×を付けられない状態。「データ不足」が「要確認」より先。なければ None。"""
+    return next(
+        (
+            status
+            for status in (figures.MISSING, figures.NEEDS_REVIEW)
+            if any(figure.status == status for figure in x_figures)
+        ),
+        None,
+    )
 
 
 def judgeLong(
@@ -623,10 +622,10 @@ def judgeLong(
         year: p_pairByYear.get(year, ()) for year in p_used if year - 1 in p_used
     }
     p_pairFigures = [figure for found in p_pairs.values() for figure in found]
-    for status in (figures.MISSING, figures.NEEDS_REVIEW):
-        if any(figure.status == status for figure in p_pairFigures):
-            p_pairGaps, _ = figures.joinGapsAndNotes(p_pairFigures)
-            return replace(p_judgement, status=status, gaps=p_pairGaps)
+    p_pairStatus = findLackingStatus(p_pairFigures)
+    if p_pairStatus is not None:
+        p_pairGaps, _ = figures.joinGapsAndNotes(p_pairFigures)
+        return replace(p_judgement, status=p_pairStatus, gaps=p_pairGaps)
     p_values = {
         year: tuple(figure.value for figure in (*found, *p_pairs.get(year, ())))
         for year, found in p_used.items()
@@ -741,10 +740,10 @@ def judgeLatest(
     p_hasValue = replace(p_judgement, status=figures.HAS_VALUE)
     if any(figure.value == HELD for figure in p_latest):
         return replace(p_hasValue, mark=FAILED)
-    for status in (figures.MISSING, figures.NEEDS_REVIEW):
-        if any(figure.status == status for figure in p_latest):
-            p_gaps, _ = figures.joinGapsAndNotes(p_latest)
-            return replace(p_judgement, status=status, gaps=p_gaps)
+    p_status = findLackingStatus(p_latest)
+    if p_status is not None:
+        p_gaps, _ = figures.joinGapsAndNotes(p_latest)
+        return replace(p_judgement, status=p_status, gaps=p_gaps)
     return replace(p_hasValue, mark=PASSED)
 
 
@@ -834,9 +833,9 @@ def countYears(
         gaps=p_gaps,
         view=x_entry.view,
     )
-    for status in (figures.MISSING, figures.NEEDS_REVIEW):
-        if any(figure.status == status for figure in p_figures):
-            return replace(p_judgement, status=status)
+    p_status = findLackingStatus(p_figures)
+    if p_status is not None:
+        return replace(p_judgement, status=p_status)
     # 年数が0のルールでは、全部の年で満たすことにしない。
     if not p_years:
         return replace(p_judgement, status=figures.MISSING, reasons=("年度がない",))
