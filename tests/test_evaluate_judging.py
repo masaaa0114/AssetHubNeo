@@ -347,8 +347,10 @@ def test_004_SPEC_07_years_that_are_not_saved_are_missing(tmp_path):
     # BS-11 は直近の年だけを見る。
     assert p_results.pop("BS-11").mark == "○"
     # 10年で見る項目は、値のある年度の数で決まる。
-    for ruleId in (*LONG_IDS, "BS-13", "CF-4"):
+    for ruleId in (*LONG_IDS, "BS-13", "CF-4", "CF-6"):
         assert p_results.pop(ruleId).status == item_result.MISSING
+    # CF-5 の配当と自己株式の取得は、保存がある年度にも値がない。
+    assert p_results.pop("CF-5").status == item_result.MISSING
     for result in p_results.values():
         assert result.status == item_result.MISSING
         assert result.mark is None

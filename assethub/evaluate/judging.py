@@ -1,7 +1,7 @@
 """28項目の判定（004-SPEC-07〜10、21、23、26〜28）。
 
-今あるのは、直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、BS-13、PL-7、
-CF-2、CF-4、直近の年を見る BS-11。
+直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、BS-13、PL-7、CF-2、CF-4、
+直近の年を見る BS-11、判定しない BS-4、BS-7、BS-8、PL-3、CF-5、CF-6。
 計算は figures.exactContext の中で呼ぶ。
 """
 
@@ -137,6 +137,18 @@ class LongRule:
     commonKeys: tuple[str, ...] = ()
     resultLabel: str | None = None
     resultUnit: str | None = None
+    # False なら judge の「満たすか」を使わず、○△×を付けない（CF-6）。
+    isGraded: bool = True
+
+
+@dataclass(frozen=True)
+class ShownRule:
+    """直近の年数分の推移を出すだけで、判定しない項目（004-SPEC-24）。"""
+
+    rule_id: str
+    label: str
+    inputs: tuple[str, ...]
+    measures: tuple[Measure, ...]
 
 
 @dataclass(frozen=True)
@@ -188,6 +200,32 @@ def cashToDebt(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
 def receivablesRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     """売上債権÷売上高。"""
     return indicators.itemRatio(x_saved, x_year, "trade_receivables", "net_sales")
+
+
+def currentRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """流動資産合計÷流動負債合計。"""
+    return indicators.itemRatio(
+        x_saved, x_year, "current_assets", "current_liabilities"
+    )
+
+
+def shortToLongDebt(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """（短期借入金＋1年内返済予定の長期借入金）÷（長期借入金＋社債）。"""
+    p_short = figures.combine(
+        add,
+        x_saved.item(x_year, "short_term_borrowings"),
+        x_saved.item(x_year, "current_portion_of_long_term_borrowings"),
+    )
+    p_long = figures.combine(
+        add,
+        x_saved.item(x_year, "long_term_borrowings"),
+        x_saved.item(x_year, "bonds"),
+    )
+    return figures.ratio(p_short, p_long, x_year)
+
+
+def researchRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    return indicators.itemRatio(x_saved, x_year, "rd_expenses", "gross_profit")
 
 
 def peerMedians(
@@ -368,6 +406,24 @@ def judgeMarketCapGrowth(
         figures.Figure(p_retained, figures.HAS_VALUE),
     )
     return p_ratio, isMet(p_ratio, "min", x_ruleValues)
+
+
+def judgeProfitOnRetained(
+    x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict
+):
+    """増加した利益÷内部留保の合計（CF-6、004-SPEC-25）。判定はしない。
+
+    値は (当期純利益,)。内部留保は、間の全部の年度の x_extras にある。
+    """
+    if len(x_values) < 2:
+        return figures.Figure(None, figures.MISSING, "年度が2つ未満"), False
+    p_increase = x_values[max(x_values)][0] - x_values[min(x_values)][0]
+    p_retained = sum(values[0] for values in x_extras.values())
+    p_ratio = figures.ratio(
+        figures.Figure(p_increase, figures.HAS_VALUE),
+        figures.Figure(p_retained, figures.HAS_VALUE),
+    )
+    return p_ratio, False
 
 
 def judgeInventoryGrowth(
@@ -621,6 +677,59 @@ LONG_RULES = (
         resultLabel="時価総額の増加÷内部留保の合計",
         resultUnit=figures.TIMES,
     ),
+    LongRule(
+        "CF-6",
+        "留保利益の再投資効率",
+        listLabels("net_income", "dividends_paid"),
+        (Measure("当期純利益", figures.YEN, readItem("net_income")),),
+        judgeProfitOnRetained,
+        extraMeasures=(Measure("内部留保", figures.YEN, retainedProfit),),
+        listExtraYears=listYearsAfterOldest,
+        resultLabel="増加した利益÷内部留保の合計",
+        resultUnit=figures.TIMES,
+        isGraded=False,
+    ),
+)
+SHOWN_RULES = (
+    ShownRule(
+        "BS-4",
+        "流動比率（参考）",
+        listLabels("current_assets", "current_liabilities"),
+        (Measure("流動比率（参考）", figures.TIMES, currentRatio),),
+    ),
+    ShownRule(
+        "BS-7",
+        "無形資産",
+        listLabels("intangible_assets"),
+        (Measure("無形固定資産", figures.YEN, readItem("intangible_assets")),),
+    ),
+    ShownRule(
+        "BS-8",
+        "短期と長期の負債",
+        listLabels(
+            "short_term_borrowings",
+            "current_portion_of_long_term_borrowings",
+            "long_term_borrowings",
+            "bonds",
+        ),
+        (Measure("短期と長期の負債", figures.TIMES, shortToLongDebt),),
+    ),
+    ShownRule(
+        "PL-3",
+        "研究開発費",
+        listLabels("rd_expenses", "gross_profit"),
+        (Measure("研究開発費", figures.PERCENT, researchRatio),),
+    ),
+    ShownRule(
+        "CF-5",
+        "株主還元の内容",
+        (*listLabels("dividends_paid", "share_buybacks"), "年度末の株価"),
+        (
+            Measure("配当", figures.YEN, readItem("dividends_paid")),
+            Measure("自己株式の取得", figures.YEN, readItem("share_buybacks")),
+            Measure("年度末の株価", figures.PRICE, shares.adjustedYearEndPrice),
+        ),
+    ),
 )
 FLAG_RULES = (
     FlagRule(
@@ -651,7 +760,7 @@ BUYBACK_RULES = (
 # 番号順（rules の一覧の順）。
 ALL_RULES = tuple(
     sorted(
-        (*YEARLY_RULES, *LONG_RULES, *FLAG_RULES, *BUYBACK_RULES),
+        (*YEARLY_RULES, *LONG_RULES, *SHOWN_RULES, *FLAG_RULES, *BUYBACK_RULES),
         key=lambda x_rule: list(rules.RULE_FIELDS).index(x_rule.rule_id),
     )
 )
@@ -667,6 +776,8 @@ def judgeCompany(
     def judgeRule(x_rule):
         if isinstance(x_rule, LongRule):
             return judgeLong(x_saved, x_rules, x_rule)
+        if isinstance(x_rule, ShownRule):
+            return judgeShown(x_saved, x_rules, x_rule)
         if isinstance(x_rule, FlagRule):
             return judgeLatest(x_saved, x_rules, x_rule)
         if isinstance(x_rule, BuybackRule):
@@ -727,7 +838,10 @@ def buildLongSeries(
 def judgeLong(
     x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: LongRule
 ) -> Judgement:
-    """値がそろう年度が少なければ「データ不足」。そろえば○か×。"""
+    """値がそろう年度が少なければ「データ不足」。そろえば○か×。
+
+    判定しない項目は「判定なし」。値を計算できなければ「計算できない」。
+    """
     p_entry = x_rules.get(x_rule.rule_id)
     p_commonEntries = {
         key: x_rules.get(f"common.{key}") for key in (*LONG_KEYS, *x_rule.commonKeys)
@@ -799,10 +913,16 @@ def judgeLong(
     )
     if len(p_used) < p_common["long_years"]:
         p_notes = (f"{len(p_used)}年で計算", *p_notes)
+    p_mark = PASSED if p_isPassed else FAILED
+    p_judgedStatus = figures.HAS_VALUE
+    if not x_rule.isGraded:
+        p_mark = None
+        p_isUncomputable = p_status == figures.UNCOMPUTABLE
+        p_judgedStatus = p_status if p_isUncomputable else figures.NOT_JUDGED
     return replace(
         p_judgement,
-        mark=PASSED if p_isPassed else FAILED,
-        status=figures.HAS_VALUE,
+        mark=p_mark,
+        status=p_judgedStatus,
         result=p_result,
         resultLabel=x_rule.resultLabel,
         resultUnit=x_rule.resultUnit,
@@ -859,6 +979,54 @@ def judgeYearly(
         p_thresholds = listPeerThresholds(p_judgement.usedYears, x_peerMedians)
         p_lacking = listYearsWithoutPeers(x_saved, p_judgement, x_peerMedians)
     return countYears(p_judgement, x_rule, p_entry, p_thresholds, p_lacking, p_common)
+
+
+def judgeShown(
+    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: ShownRule
+) -> Judgement:
+    """数字だけを出す。推移に値のない年度があれば、その状態にする。
+
+    分母が0以下の年度があっても「判定なし」のままで、理由を出す。
+    """
+    p_entry = x_rules.get(x_rule.rule_id)
+    p_judgeYears = x_rules.get("common.judge_years")
+    p_series = tuple(
+        indicators.buildSeries(
+            x_saved,
+            p_judgeYears,
+            measure.label,
+            measure.unit,
+            measure.calculate,
+        )
+        for measure in x_rule.measures
+    )
+    p_problems = listProblemTexts((p_entry, p_judgeYears))
+    p_judgement = Judgement(
+        x_rule.rule_id,
+        x_rule.label,
+        mark=None,
+        status=figures.UNREADABLE_RULE,
+        usedYears=tuple(year for year, _ in p_series[0].points),
+        inputs=x_rule.inputs,
+        series=p_series,
+        reasons=p_problems,
+    )
+    if p_problems:
+        return p_judgement
+    p_figures = [figure for series in p_series for _, figure in series.points]
+    p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
+    return replace(
+        p_judgement,
+        status=findLackingStatus(p_figures) or figures.NOT_JUDGED,
+        reasons=figures.joinUnique(
+            [figure.reason]
+            for figure in p_figures
+            if figure.status == figures.UNCOMPUTABLE
+        ),
+        notes=p_notes,
+        gaps=p_gaps,
+        view=p_entry.view,
+    )
 
 
 def judgeLatest(
@@ -923,9 +1091,7 @@ def judgeBuybacks(
         mark=None,
         status=figures.UNREADABLE_RULE,
         inputs=x_rule.inputs,
-        series=buildLongSeries(
-            x_saved, p_commonEntries["long_years"], x_rule.measures
-        ),
+        series=buildLongSeries(x_saved, p_commonEntries["long_years"], x_rule.measures),
         reasons=p_problems,
     )
     if p_problems:
