@@ -8,7 +8,7 @@ from assethub import db
 from assethub.clock import JST
 from assethub.data import documents, extract, item_result, store
 from assethub.data.items import ITEMS
-from assethub.evaluate import rules
+from assethub.evaluate import evaluation, rules, run, saved
 from assethub.integrations import edinet
 from assethub.integrations.jquants import CompanyRow, PriceRow
 
@@ -172,6 +172,33 @@ def writeComparisonDocument(x_contextDir):
     """版だけを書いた rules-comparison.md。buildRules より前に書く。"""
     (x_contextDir / rules.COMPARISON_FILE).write_text(
         "---\nversion: 1\n---\n", encoding="utf-8"
+    )
+
+
+def buildReportRules(x_contextDir, x_changes=None):
+    """3つのルールのファイルを全部読める Rules。x_changes は buildRules と同じ。"""
+    writeComparisonDocument(x_contextDir)
+    buildRules(x_contextDir, x_changes)
+    p_path = x_contextDir / rules.PARAMS_FILE
+    p_text = p_path.read_text(encoding="utf-8")
+    p_path.write_text(f"version: 1\n{p_text}", encoding="utf-8")
+    return rules.readRules(x_contextDir)
+
+
+def buildRun(x_dataDir, x_rules, x_codes):
+    """保存した会社を x_codes の順に評価した EvaluateRun。比較と失敗は空。"""
+    with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
+        p_list = store.load_companies(p_conn)
+        p_saved = [saved.loadCompany(p_conn, p_list, code) for code in x_codes]
+    return run.EvaluateRun(
+        startedAt=NOW,
+        codes=tuple(x_codes),
+        evaluations=tuple(
+            evaluation.evaluateCompany(company, x_rules, None) for company in p_saved
+        ),
+        comparisons=(),
+        failures=(),
+        rules=x_rules,
     )
 
 
