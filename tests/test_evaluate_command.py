@@ -1641,7 +1641,7 @@ def test_004_SPEC_01_the_saved_data_is_not_changed(tmp_path, fakeClock):
     runCommand(p_deps, "8035")
 
     assert p_dbPath.read_bytes() == p_before
-    assert listNames(p_deps.dataDir) == ["assethub.db", "evaluate"]
+    assert listNames(p_deps.dataDir) == ["assethub.db", "evaluate", "logs"]
 
 
 def test_004_SPEC_01_the_env_file_is_not_read(tmp_path, fakeClock, monkeypatch, capsys):
@@ -1833,8 +1833,10 @@ def test_004_SPEC_02_saved_data_that_cannot_be_opened_fails_every_company(
         "失敗: 5803 保存データを開けない",
     ]
     assert p_output.err == ""
-    # 保存データも、結果のフォルダも作らない。
-    assert listTree(tmp_path) == p_before
+    # 保存データも、結果のフォルダも作らない。増えるのはログだけ。
+    p_after = listTree(tmp_path)
+    p_logDir = str(Path("data", "logs"))
+    assert [path for path in p_after if not path.startswith(p_logDir)] == p_before
 
 
 def test_004_SPEC_02_unexpected_error_in_reading_fails_only_that_company(
@@ -1957,6 +1959,197 @@ def test_004_SPEC_02_unexpected_error_after_reading_restarts_without_that_compan
     assert listRows(p_dropped, "5803") == [
         ["5803", "架空電線1", "予想外のエラー: ZeroDivisionError"]
     ]
+
+
+def runInterruptible(x_deps, *x_codes):
+    """中断が命令の外へ出ると pytest 全体が止まるので、テストの失敗に変える。"""
+    try:
+        return runCommand(x_deps, *x_codes)
+    except KeyboardInterrupt:
+        pytest.fail("中断が命令の中で扱われていない")
+
+
+def interruptEvaluation(x_monkeypatch):
+    """1社目の計算が終わった後、2社目で中断する。"""
+    p_original = evaluation.evaluateCompany
+    p_done = []
+
+    def evaluateOrStop(x_saved, x_rules, x_peerMedians):
+        if p_done:
+            raise KeyboardInterrupt
+        p_done.append(x_saved)
+        return p_original(x_saved, x_rules, x_peerMedians)
+
+    x_monkeypatch.setattr(evaluation, "evaluateCompany", evaluateOrStop)
+
+
+def failSecondWrite(x_monkeypatch, x_error):
+    """2つ目の文書を書くところで x_error を起こす。"""
+    p_writeText = Path.write_text
+
+    def writeOrFail(self, *x_args, **x_kwargs):
+        if self.name == "comparison.md":
+            raise x_error
+        return p_writeText(self, *x_args, **x_kwargs)
+
+    x_monkeypatch.setattr(Path, "write_text", writeOrFail)
+
+
+def interruptWriting(x_monkeypatch):
+    failSecondWrite(x_monkeypatch, KeyboardInterrupt)
+
+
+def readLog(x_dataDir):
+    """fakeClock の日のログの (重さ, 場所, 内容)。"""
+    p_lines = readText(x_dataDir / "logs", "2026-12-22.log").splitlines()
+    return [tuple(line.split("\t")[1:]) for line in p_lines]
+
+
+def test_004_AC_12_02_an_unwritable_output_shows_the_reason(
+    tmp_path, fakeClock, capsys
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    # 結果を置くフォルダと同じ名前のファイルがあるので、作れない。
+    p_blocker = p_deps.dataDir / "evaluate"
+    p_blocker.write_text("ファイル", encoding="utf-8")
+
+    p_code = runCommand(p_deps, "8035")
+
+    p_output = capsys.readouterr()
+    assert p_code == 1
+    assert p_output.err.startswith("結果を書けない: FileExistsError: ")
+    assert len(p_output.err.splitlines()) == 1
+    assert p_output.out.splitlines() == ["成功1件、失敗0件"]
+    assert p_blocker.read_text(encoding="utf-8") == "ファイル"
+
+
+def test_004_AC_12_02_a_failure_while_writing_leaves_no_partial_files(
+    tmp_path, fakeClock, capsys, monkeypatch
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    failSecondWrite(monkeypatch, OSError("空きがない"))
+
+    p_code = runCommand(p_deps, "8035")
+
+    assert p_code == 1
+    assert capsys.readouterr().err == "結果を書けない: OSError: 空きがない\n"
+    assert listNames(p_deps.dataDir / "evaluate") == []
+    assert ("エラー", "結果の書き込み", "OSError: 空きがない") in readLog(
+        p_deps.dataDir
+    )
+
+
+def test_004_AC_17_01_a_second_run_keeps_the_first_results(tmp_path, fakeClock):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    runCommand(p_deps, "8035")
+    p_first = readFiles(getFolder(tmp_path))
+
+    replaceRule(
+        p_deps.contextDir,
+        "standard: {discount_rate: 0.08",
+        "standard: {discount_rate: 0.09",
+    )
+    fakeClock.advance(60)
+    runCommand(p_deps, "8035")
+
+    assert listNames(p_deps.dataDir / "evaluate") == [FOLDER_NAME, "2026-12-22_100100"]
+    assert readFiles(getFolder(tmp_path)) == p_first
+    assert readFiles(getFolder(tmp_path, "2026-12-22_100100")) != p_first
+
+
+def test_004_AC_17_03_old_results_stay_while_old_logs_are_removed(tmp_path, fakeClock):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    p_oldRun = p_deps.dataDir / "evaluate" / "2026-01-05_090000"
+    p_oldRun.mkdir(parents=True)
+    (p_oldRun / "summary.md").write_text("古い結果", encoding="utf-8")
+    p_logDir = p_deps.dataDir / "logs"
+    p_logDir.mkdir()
+    # 9月22日は、その日の終わりから90日を超えている。9月23日はまだ。
+    for name in ("2026-09-22.log", "2026-09-23.log"):
+        (p_logDir / name).write_text("古いログ\n", encoding="utf-8")
+
+    p_code = runCommand(p_deps, "8035")
+
+    assert p_code == 0
+    assert (p_oldRun / "summary.md").read_text(encoding="utf-8") == "古い結果"
+    assert listNames(p_logDir) == ["2026-09-23.log", "2026-12-22.log"]
+
+
+@pytest.mark.parametrize("x_interrupt", [interruptEvaluation, interruptWriting])
+def test_004_AC_18_01_an_interrupted_run_leaves_only_the_earlier_results(
+    tmp_path, fakeClock, capsys, monkeypatch, x_interrupt
+):
+    p_deps = buildDeps(tmp_path, fakeClock, NINE_COMPANIES)
+    runCommand(p_deps, *NINE_COMPANIES)
+    p_before = readFiles(getFolder(tmp_path))
+    capsys.readouterr()
+    x_interrupt(monkeypatch)
+
+    p_code = runInterruptible(p_deps, *NINE_COMPANIES)
+
+    p_output = capsys.readouterr()
+    assert p_code == 1
+    assert p_output.err.splitlines() == ["中断しました"]
+    assert p_output.out == ""
+    assert listNames(p_deps.dataDir / "evaluate") == [FOLDER_NAME]
+    assert readFiles(getFolder(tmp_path)) == p_before
+    assert readLog(p_deps.dataDir)[-1] == ("注意", "評価の終了", "中断しました")
+
+
+def test_004_AC_18_02_a_finished_run_leaves_all_results_and_its_log(
+    tmp_path, fakeClock
+):
+    p_companies = {
+        "5803": ("架空電線1", "非鉄金属"),
+        "5802": ("架空電線2", "非鉄金属"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+
+    p_code = runCommand(p_deps, *p_companies)
+
+    p_folder = getFolder(tmp_path)
+    assert p_code == 0
+    assert listNames(p_deps.dataDir / "evaluate") == [FOLDER_NAME]
+    assert listNames(p_folder) == [
+        "company-5802.md",
+        "company-5803.md",
+        "comparison.md",
+        "summary.md",
+    ]
+    assert readLog(p_deps.dataDir) == [
+        ("情報", "評価の開始", "指定: 5803、5802"),
+        ("情報", "評価の終了", f"成功2件、失敗0件、結果のフォルダ: {p_folder}"),
+    ]
+
+
+def test_004_SPEC_38_each_failed_company_is_logged(tmp_path, fakeClock):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+
+    runCommand(p_deps, "9999", "8035")
+
+    assert readLog(p_deps.dataDir)[1] == ("エラー", "9999", "一覧にない")
+
+
+def test_004_SPEC_38_the_run_continues_when_the_log_cannot_be_written(
+    tmp_path, fakeClock, capsys, monkeypatch
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    # ログのフォルダと同じ名前のファイルがあるので、書けない。
+    (p_deps.dataDir / "logs").write_text("ファイル", encoding="utf-8")
+
+    def failRemove(x_evaluateDir):
+        raise PermissionError("使用中")
+
+    monkeypatch.setattr(output, "removeLeftovers", failRemove)
+
+    p_code = runCommand(p_deps, "8035")
+
+    p_output = capsys.readouterr()
+    assert p_code == 0
+    assert (getFolder(tmp_path) / "summary.md").is_file()
+    p_errors = p_output.err.splitlines()
+    assert p_errors
+    assert all(line.startswith("ログを書けない: ") for line in p_errors)
 
 
 def test_004_SPEC_29_nine_companies_finish_within_a_minute(tmp_path, fakeClock):
