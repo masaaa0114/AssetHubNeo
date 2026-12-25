@@ -1,6 +1,6 @@
-"""1社分の保存データを読み、年度ごとの項目と有利子負債を Figure で返す。
+"""1社分の保存データを読み、年度ごとの項目と行から取る値を Figure で返す。
 
-004-SPEC-02、06、07、11、26。
+004-SPEC-02、06、07、11、21、23、26。
 """
 
 import sqlite3
@@ -41,6 +41,20 @@ LEASE_LINE = "リース負債の行"
 LONG_TERM_LEASE = "1年超のリース"
 NO_LONG_TERM_LEASE = "長期のリース債務を確かめられない"
 NOT_SEPARATED = "まとめた行が流動と固定を分けていない"
+
+# 棚卸資産と支払利息（plan §1.5、spec 004-SPEC-21、23）。
+INVENTORY_ITEMS = ("finished_goods", "work_in_process", "raw_materials")
+INVENTORY_LINE = "棚卸資産の行"
+INVENTORY_NOTE = "棚卸資産の行を使った"
+INTEREST_NAME = "支払利息"
+INTEREST_LINE = "支払利息の行"
+# 営業活動の区分。小計の前の区分を含む。
+OPERATING_SECTIONS = (
+    "jppfs_cor:NetCashProvidedByUsedInOperatingActivities",
+    "jppfs_cor:SubtotalOpeCF",
+    "jpigp_cor:NetCashProvidedByUsedInOperatingActivitiesIFRS",
+    "jpigp_cor:SubtotalOpeCFIFRS",
+)
 
 
 class CompanyFailure(Exception):
@@ -140,6 +154,59 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
     if not includesLease(p_longLines):
         p_parts.append(longTermLeasePart(x_saved, x_year))
     return addParts(p_parts)
+
+
+def inventories(x_saved: SavedCompany, x_year: int) -> figures.Figure:
+    """3科目の合計。そろわない年度は、3科目を全部含む行の値。"""
+    p_total = addParts([itemPart(x_saved, x_year, item) for item in INVENTORY_ITEMS])
+    if p_total.status == figures.HAS_VALUE:
+        return p_total
+    p_row = next(
+        (
+            row
+            for row in listBalanceLines(x_saved, x_year)
+            if set(INVENTORY_ITEMS) <= set(row.merged_items)
+        ),
+        None,
+    )
+    if p_row is None:
+        return p_total
+    p_line = linePart(x_saved, x_year, p_row, INVENTORY_LINE)
+    if p_line.status != figures.HAS_VALUE:
+        return p_line
+    return replace(p_line, notes=(INVENTORY_NOTE,))
+
+
+def interestExpense(x_saved: SavedCompany, x_year: int) -> figures.Figure:
+    """損益計算書の値。なければ営業活動の区分の「支払利息」の行の大きさ。"""
+    p_item = itemPart(x_saved, x_year, "interest_expense")
+    p_year = x_saved.years.get(x_year)
+    if p_item.status == figures.HAS_VALUE or p_year is None:
+        return p_item
+    # 同じ要素名の行は、区分が2つあっても1つにする。
+    p_rows = {
+        row.concept: row
+        for row in p_year.rows.rows
+        if row.section in OPERATING_SECTIONS
+        and row.written != DASH
+        and row.row_name is not None
+        and items.normalizeName(row.row_name) == INTEREST_NAME
+    }
+    if not p_rows:
+        return p_item
+    return addParts(
+        [
+            linePart(x_saved, x_year, absoluteRow(row), INTEREST_LINE)
+            for row in p_rows.values()
+        ]
+    )
+
+
+def absoluteRow(x_row):
+    """符号を外した行。数値でない行はそのまま。"""
+    if x_row.value is None:
+        return x_row
+    return replace(x_row, value=abs(x_row.value))
 
 
 def addParts(x_parts: list[figures.Figure]) -> figures.Figure:
