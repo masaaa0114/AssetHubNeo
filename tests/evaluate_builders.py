@@ -90,6 +90,7 @@ RULE_LINES = {
     "BS-10": "{view: [安全, 堀], below: 0.80}",
     "BS-11": "{view: [安全, 配分]}",
     "BS-12": "{view: [堀, 配分], max_decreases: 1}",
+    "BS-13": "{view: [配分], min: 0.005}",
     "BS-14": "{view: [堀], roe_min: 0.15, debt_ratio_below: 0.80}",
     "PL-1": "{view: [堀], min: 0.40}",
     "PL-2": "{view: [堀], below: 0.30}",

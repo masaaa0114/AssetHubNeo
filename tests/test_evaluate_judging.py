@@ -19,7 +19,7 @@ PEER_CODE = "80020"
 OTHER_CODE = "80030"
 NOT_JUDGED_REASON = "同じ業種の指定がない"
 BS_IDS = ["BS-1", "BS-2", "BS-3", "BS-5", "BS-6"]
-BS_IDS += ["BS-9", "BS-10", "BS-11", "BS-12", "BS-14"]
+BS_IDS += ["BS-9", "BS-10", "BS-11", "BS-12", "BS-13", "BS-14"]
 PL_IDS = ["PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "PL-7", "PL-8"]
 RULE_IDS = [*BS_IDS, *PL_IDS, "CF-1", "CF-2", "CF-3", "CF-4"]
 # 10年で見る項目。CF-4 は年度末ごとの株価が要るので、別に確かめる。
@@ -1714,3 +1714,228 @@ def test_004_SPEC_08_one_year_end_has_no_growth_of_market_cap(tmp_path):
     assert p_result.status == item_result.MISSING
     assert p_result.mark is None
     assert p_result.reasons == ("年度末が2つ未満",)
+
+
+BUYBACK_LABEL = "自己株式の取得による支出"
+# 年度末の時価総額は、外の株数 1億株×1,000円で 1,000億円。
+BUYBACK_VALUES = {"shares_issued": 110_000_000, "treasury_share_count": 10_000_000}
+
+
+def judgeBuybacks(
+    x_dataDir, x_buybacks, x_years=LONG_YEARS, x_changes=None, **x_columns
+):
+    """自己株式の取得の支出が x_buybacks の会社の BS-13。年度末の終値は毎年 1,000円。
+
+    None の取得額は、書類に記載がない。x_columns で株数の列を差し替える。
+    """
+    p_count = len(x_years)
+    p_columns = {key: [value] * p_count for key, value in BUYBACK_VALUES.items()}
+    p_columns.update(x_columns)
+    p_columns["share_buybacks"] = [
+        -amount if isinstance(amount, int) else amount for amount in x_buybacks
+    ]
+    p_prices = [builders.buildPrice(date(year + 1, 3, 31)) for year in x_years]
+    p_years = buildColumns(x_years, **p_columns)
+    return judge(x_dataDir, p_years, x_changes, x_prices=p_prices)["BS-13"]
+
+
+@pytest.mark.parametrize(
+    ("x_largest", "x_mark"),
+    [(5 * OKU, "○"), (490_000_000, "×")],
+    ids=["exactly-half-percent", "below"],
+)
+def test_004_AC_22_20_one_year_of_half_percent_of_market_cap(
+    tmp_path, x_largest, x_mark
+):
+    p_result = judgeBuybacks(
+        tmp_path,
+        [OKU] * 4 + [x_largest] + [OKU] * 5,
+        shares_issued=[100_000_000] * 10,
+        treasury_share_count=[0] * 10,
+    )
+
+    assert p_result.mark == x_mark
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.gaps == ()
+    assert p_result.usedYears == LONG_YEARS
+    assert p_result.view == ("配分",)
+    assert p_result.label == "自己株式"
+    assert p_result.inputs == (BUYBACK_LABEL, "年度末の時価総額")
+    p_ratios, p_amounts = p_result.series
+    assert (p_ratios.label, p_ratios.unit) == (
+        "自己株式の取得÷年度末の時価総額",
+        figures.PERCENT,
+    )
+    assert (p_amounts.label, p_amounts.unit) == ("自己株式の取得", figures.YEN)
+    assert listValues(p_ratios)[4] == Decimal(x_largest) / (1000 * OKU)
+    assert listValues(p_amounts)[4] == x_largest
+
+
+def test_004_AC_22_22_treasury_shares_are_taken_from_the_market_cap(tmp_path):
+    p_result = judgeBuybacks(tmp_path, [0] * 9 + [5 * OKU])
+
+    assert p_result.mark == "○"
+
+
+def test_004_AC_22_25_met_year_passes_even_with_unknown_years(tmp_path):
+    p_result = judgeBuybacks(tmp_path, [0] * 6 + [10 * OKU] + [None] * 3)
+
+    assert p_result.mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.gaps == ()
+    assert p_result.usedYears == LONG_YEARS[:7]
+
+
+def test_004_AC_22_26_unknown_years_without_a_met_year_are_missing(tmp_path):
+    p_result = judgeBuybacks(tmp_path, [OKU] * 7 + [None] * 3)
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [
+        (BUYBACK_LABEL, year) for year in (2023, 2024, 2025)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_largest", "x_mark", "x_status"),
+    [
+        (5 * OKU, "○", item_result.HAS_VALUE),
+        (OKU, None, item_result.MISSING),
+    ],
+    ids=["met", "not-met"],
+)
+def test_004_AC_22_27_only_three_saved_years(tmp_path, x_largest, x_mark, x_status):
+    p_result = judgeBuybacks(tmp_path, [OKU, x_largest, OKU], LONG_YEARS[-3:])
+
+    assert p_result.mark == x_mark
+    assert p_result.status == x_status
+    p_unknownYears = [] if x_mark else list(LONG_YEARS[:7])
+    assert sorted({gap.year for gap in p_result.gaps}) == p_unknownYears
+
+
+def test_004_AC_22_28_zero_buyback_without_treasury_count_is_known(tmp_path):
+    p_treasury = [10_000_000] * 10
+    p_treasury[1] = None
+    p_buybacks = [OKU] * 10
+    p_buybacks[1] = 0
+
+    p_result = judgeBuybacks(tmp_path, p_buybacks, treasury_share_count=p_treasury)
+
+    assert p_result.mark == "×"
+    assert p_result.status == item_result.HAS_VALUE
+
+
+def test_004_AC_22_29_shares_issued_are_used_without_treasury_count(tmp_path):
+    # 株価×発行済株式数は 1,100億円。その 0.5% ちょうど。
+    p_treasury = [10_000_000] * 10
+    p_treasury[1] = None
+    p_buybacks = [OKU] * 10
+    p_buybacks[1] = 550_000_000
+
+    p_result = judgeBuybacks(tmp_path, p_buybacks, treasury_share_count=p_treasury)
+
+    assert p_result.mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+
+
+def test_004_AC_22_30_below_the_line_without_treasury_count_is_unknown(tmp_path):
+    p_treasury = [10_000_000] * 10
+    p_treasury[1] = None
+    p_buybacks = [OKU] * 10
+    p_buybacks[1] = 539_000_000
+
+    p_result = judgeBuybacks(tmp_path, p_buybacks, treasury_share_count=p_treasury)
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("自己株式数", 2017)]
+
+
+BUYBACK_REVIEW = item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある")
+
+
+@pytest.mark.parametrize(
+    ("x_first", "x_second", "x_status", "x_mark"),
+    [
+        (BUYBACK_REVIEW, OKU, item_result.NEEDS_REVIEW, None),
+        (BUYBACK_REVIEW, None, item_result.MISSING, None),
+        (BUYBACK_REVIEW, 5 * OKU, item_result.HAS_VALUE, "○"),
+    ],
+    ids=["only-needs-review", "with-missing", "with-a-met-year"],
+)
+def test_004_SPEC_22_years_that_need_review(
+    tmp_path, x_first, x_second, x_status, x_mark
+):
+    p_result = judgeBuybacks(tmp_path, [x_first, x_second] + [OKU] * 8)
+
+    assert p_result.status == x_status
+    assert p_result.mark == x_mark
+
+
+def test_004_SPEC_22_year_without_market_cap_is_unknown(tmp_path):
+    # 2017年度は発行済株式数もないので、どちらの時価総額も出せない。
+    p_issued = [110_000_000] * 10
+    p_issued[1] = None
+
+    p_result = judgeBuybacks(tmp_path, [OKU] * 10, shares_issued=p_issued)
+
+    assert p_result.status == item_result.MISSING
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("発行済株式数", 2017)]
+
+
+def test_004_SPEC_22_line_and_years_come_from_the_rules(tmp_path):
+    # 10年より前の年度の取得は数えない。8年にすると 2017年度も数えない。
+    p_years = (2015, *LONG_YEARS)
+    p_buybacks = [50 * OKU, 0, 6 * OKU] + [OKU] * 8
+    p_changes = {"long_years": 8, "BS-13": "{view: [配分], min: 0.001}"}
+    p_tenDir = tmp_path / "ten"
+    p_eightDir = tmp_path / "eight"
+    p_tenDir.mkdir()
+    p_eightDir.mkdir()
+
+    p_ten = judgeBuybacks(p_tenDir, p_buybacks, p_years)
+    p_eight = judgeBuybacks(p_eightDir, p_buybacks, p_years, {"long_years": 8})
+    p_low = judgeBuybacks(tmp_path, p_buybacks, p_years, p_changes)
+
+    assert p_ten.mark == "○"
+    assert p_ten.usedYears == LONG_YEARS
+    assert p_eight.mark == "×"
+    # 線を 0.1% にすると、毎年の 1億円でも満たす。
+    assert p_low.mark == "○"
+
+
+@pytest.mark.parametrize(
+    ("x_changes", "x_ruleId"),
+    [
+        ({"long_years": "十"}, "common.long_years"),
+        ({"min_long_years": "五"}, "common.min_long_years"),
+        ({"BS-13": "{view: [配分]}"}, "BS-13"),
+    ],
+)
+def test_004_SPEC_22_unreadable_rule_stops_the_judgement(
+    tmp_path, x_changes, x_ruleId
+):
+    p_result = judgeBuybacks(tmp_path, [5 * OKU] * 10, x_changes=x_changes)
+
+    assert p_result.status == figures.UNREADABLE_RULE
+    assert p_result.mark is None
+    assert p_result.reasons == (
+        f"ルールを読み取れない（context/rules-params.yaml、{x_ruleId}）",
+    )
+
+
+def test_004_SPEC_22_undecided_line_shows_only_numbers(tmp_path):
+    p_changes = {"BS-13": "{view: [配分], min: 未定}"}
+
+    p_result = judgeBuybacks(tmp_path, [5 * OKU] * 10, x_changes=p_changes)
+
+    assert p_result.status == figures.UNDECIDED
+    assert p_result.mark is None
+    assert len(p_result.series[0].points) == 10
+
+
+def test_004_SPEC_22_no_year_is_not_judged(tmp_path):
+    p_result = judgeBuybacks(tmp_path, [5 * OKU] * 10, x_changes={"long_years": 0})
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
