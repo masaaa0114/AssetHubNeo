@@ -1,17 +1,41 @@
-"""同じ業種の会社の比較（004-SPEC-30）。
+"""同じ業種の会社の比較（004-SPEC-30〜33）。
 
 計算の入口 compareSector は、有効桁34の設定の中で動かす。
 """
 
+from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from operator import gt, lt
 
-from assethub.evaluate import evaluation, figures, indicators, rules, saved, valuation
+from assethub.evaluate import (
+    evaluation,
+    figures,
+    indicators,
+    judging,
+    rules,
+    saved,
+    valuation,
+)
 
 # 値のある会社が2社未満の列。
 NOTHING_TO_COMPARE = "比べる相手がない"
+
+# 印（004-SPEC-32、33）。
+DIFFERENT_STANDARD = "会計基準が違う"
+DIFFERENT_MONTH = "決算月が違う"
+STALE_PRICE = "株価の日付が古い"
+NOT_COMPARABLE = "そのまま比べられない"
+
+# 「〇年の値がない」ときに、直近の少ない年数の平均で代える状態（004-SPEC-31）。
+LACKING_STATUSES = (figures.MISSING, figures.NEEDS_REVIEW)
+
+# 列ごとの、読めないと順位を止める番号（spec §3「読めないときに止まる範囲」）。
+AVERAGE_RULES = ("common.judge_years",)
+LOSS_RULES = ("common.long_years", "common.min_long_years")
+GROWTH_RULES = (*LOSS_RULES, "common.average_years")
+DISCOUNT_RULES = ("B-501", "bond_yield", *GROWTH_RULES)
 
 
 @dataclass(frozen=True)
@@ -45,23 +69,48 @@ class ColumnRule:
     label: str
     unit: str
     calculate: Callable[[evaluation.Evaluation, rules.Rules], figures.Figure]
+    ruleIds: tuple[str, ...] = ()
     # 値が better(a, b) を満たす a が、b より上位。
     better: Callable[[Decimal, Decimal], bool] = gt
+    # 会計基準が違う会社の値は、そのまま比べられない。
+    dependsOnStandard: bool = False
 
 
 def averageRecentYears(x_function):
-    """直近の年度ごとの x_function の平均を出す式。"""
+    """直近の年度ごとの x_function の平均を出す式。
+
+    値がそろわなければ、比較の表に限り、少ない年数の平均で代える。
+    """
 
     def calculate(x_evaluation, x_rules):
         p_saved = x_evaluation.saved
-        p_count = x_rules.get("common.judge_years").values["judge_years"]
-        p_points = [
-            x_function(p_saved, year)
-            for year in indicators.listRecentYears(p_saved, p_count)
-        ]
-        if not p_points:
+
+        def averageOver(x_count):
+            return figures.average(
+                [
+                    x_function(p_saved, year)
+                    for year in indicators.listRecentYears(p_saved, x_count)
+                ]
+            )
+
+        p_judgeYears = x_rules.get("common.judge_years").values["judge_years"]
+        if not p_judgeYears:
             return figures.Figure(None, figures.MISSING, "年度がない")
-        return figures.average(p_points)
+        p_average = averageOver(p_judgeYears)
+        if p_average.status not in LACKING_STATUSES:
+            return p_average
+        p_fallback = x_rules.get("common.fallback_years")
+        if isinstance(p_fallback, rules.RuleProblem):
+            return figures.Figure(
+                None, figures.UNREADABLE_RULE, figures.unreadableText(p_fallback)
+            )
+        p_years = p_fallback.values["fallback_years"]
+        p_short = averageOver(p_years)
+        if p_short.status == figures.HAS_VALUE:
+            return replace(p_short, notes=(*p_short.notes, f"{p_years}年の値"))
+        if p_short.status in LACKING_STATUSES:
+            return replace(p_short, reason=f"{p_years}年分の値がない")
+        return p_short
 
     return calculate
 
@@ -107,17 +156,43 @@ def priceDiscount(x_evaluation, x_rules):
 
 # spec §3「比較の項目」の順。
 COLUMN_RULES = (
-    ColumnRule("ROE", figures.PERCENT, averageRecentYears(indicators.returnOnEquity)),
-    ColumnRule("粗利率", figures.PERCENT, averageRecentYears(indicators.grossMargin)),
     ColumnRule(
-        "営業利益率", figures.PERCENT, averageRecentYears(indicators.operatingMargin)
+        "ROE",
+        figures.PERCENT,
+        averageRecentYears(indicators.returnOnEquity),
+        AVERAGE_RULES,
+        dependsOnStandard=True,
     ),
-    ColumnRule("純利益率", figures.PERCENT, averageRecentYears(indicators.netMargin)),
-    ColumnRule("負債の重さ", figures.PERCENT, debtBurden, lt),
-    ColumnRule("利益の伸び", figures.PERCENT, profitGrowth),
-    ColumnRule("利益の安定", figures.COUNT, countLossYears, lt),
-    ColumnRule("現金を生む力", figures.PERCENT, averageRecentYears(cashGeneration)),
-    ColumnRule("割安度", figures.PERCENT, priceDiscount),
+    ColumnRule(
+        "粗利率",
+        figures.PERCENT,
+        averageRecentYears(indicators.grossMargin),
+        AVERAGE_RULES,
+        dependsOnStandard=True,
+    ),
+    ColumnRule(
+        "営業利益率",
+        figures.PERCENT,
+        averageRecentYears(indicators.operatingMargin),
+        AVERAGE_RULES,
+        dependsOnStandard=True,
+    ),
+    ColumnRule(
+        "純利益率",
+        figures.PERCENT,
+        averageRecentYears(indicators.netMargin),
+        AVERAGE_RULES,
+    ),
+    ColumnRule("負債の重さ", figures.PERCENT, debtBurden, better=lt),
+    ColumnRule("利益の伸び", figures.PERCENT, profitGrowth, GROWTH_RULES),
+    ColumnRule("利益の安定", figures.COUNT, countLossYears, LOSS_RULES, better=lt),
+    ColumnRule(
+        "現金を生む力",
+        figures.PERCENT,
+        averageRecentYears(cashGeneration),
+        AVERAGE_RULES,
+    ),
+    ColumnRule("割安度", figures.PERCENT, priceDiscount, DISCOUNT_RULES),
 )
 
 
@@ -125,28 +200,54 @@ def buildColumn(
     x_rule: ColumnRule,
     x_evaluations: tuple[evaluation.Evaluation, ...],
     x_rules: rules.Rules,
+    x_stopReasons: tuple[str, ...],
+    x_marks: dict[str, tuple[str, ...]],
 ) -> ComparisonColumn:
-    """値のある会社だけで、順位、中央値、差を出す。"""
+    """値のある会社だけで、順位、中央値、差を出す。
+
+    x_stopReasons は全部の列の順位を止める理由、x_marks は会社の印。
+    """
+    p_ruleReasons = judging.listProblemTexts(
+        tuple(x_rules.get(ruleId) for ruleId in x_rule.ruleIds)
+    )
+    # 列の番号が読めないと、値も計算できない。
+    p_unreadable = figures.Figure(
+        None, figures.UNREADABLE_RULE, "、".join(p_ruleReasons)
+    )
     p_values = {
-        each.saved.company.code: x_rule.calculate(each, x_rules)
+        each.saved.company.code: p_unreadable
+        if p_ruleReasons
+        else x_rule.calculate(each, x_rules)
         for each in x_evaluations
     }
+    p_columnMarks = {
+        code: (NOT_COMPARABLE,)
+        for code, marks in x_marks.items()
+        if x_rule.dependsOnStandard and DIFFERENT_STANDARD in marks
+    }
+
+    def buildUnranked(x_status, x_reason):
+        return ComparisonColumn(
+            x_rule.label,
+            x_rule.unit,
+            p_values,
+            ranks={},
+            median=figures.Figure(None, x_status, x_reason),
+            differences={},
+            marks=p_columnMarks,
+            problem=x_reason,
+        )
+
+    p_reasons = figures.joinUnique((x_stopReasons, p_ruleReasons))
+    if p_reasons:
+        return buildUnranked(figures.UNREADABLE_RULE, "、".join(p_reasons))
     p_numbers = {
         code: figure.value
         for code, figure in p_values.items()
         if figure.status == figures.HAS_VALUE
     }
     if len(p_numbers) < 2:
-        p_none = figures.Figure(None, figures.UNCOMPUTABLE, NOTHING_TO_COMPARE)
-        return ComparisonColumn(
-            x_rule.label,
-            x_rule.unit,
-            p_values,
-            ranks={},
-            median=p_none,
-            differences={},
-            problem=NOTHING_TO_COMPARE,
-        )
+        return buildUnranked(figures.UNCOMPUTABLE, NOTHING_TO_COMPARE)
     p_median = figures.median(p_numbers.values())
     return ComparisonColumn(
         x_rule.label,
@@ -162,7 +263,59 @@ def buildColumn(
             code: figures.Figure(value - p_median, figures.HAS_VALUE)
             for code, value in p_numbers.items()
         },
+        marks=p_columnMarks,
     )
+
+
+def findMinority(x_values: dict) -> set[str]:
+    """数が多い方と違う値の会社。多い方が決まらなければ全社（004-SPEC-32）。"""
+    p_counts = Counter(x_values.values())
+    if len(p_counts) < 2:
+        return set()
+    p_most = max(p_counts.values())
+    p_majority = [value for value, count in p_counts.items() if count == p_most]
+    if len(p_majority) > 1:
+        return set(x_values)
+    return {code for code, value in x_values.items() if value != p_majority[0]}
+
+
+def markCompanies(
+    x_evaluations: tuple[evaluation.Evaluation, ...],
+) -> dict[str, tuple[str, ...]]:
+    """会計基準、決算月、株価の日付の印。印のある会社だけ。"""
+    p_companies = {each.saved.company.code: each.saved for each in x_evaluations}
+    p_standards = findMinority(
+        {
+            code: company.years[company.latestYear].rows.standard
+            for code, company in p_companies.items()
+        }
+    )
+    p_months = findMinority(
+        {code: company.latestPeriodEnd.month for code, company in p_companies.items()}
+    )
+    p_newestDay = max(
+        company.latestPrice.trade_date for company in p_companies.values()
+    )
+    p_marks = {}
+    for code, company in p_companies.items():
+        p_day = company.latestPrice.trade_date
+        p_found = (
+            (code in p_standards, DIFFERENT_STANDARD),
+            (code in p_months, DIFFERENT_MONTH),
+            (p_day < p_newestDay, f"{STALE_PRICE}（{p_day:%Y-%m-%d}）"),
+        )
+        p_texts = tuple(text for isFound, text in p_found if isFound)
+        if p_texts:
+            p_marks[code] = p_texts
+    return p_marks
+
+
+def listSectorStopReasons(x_rules: rules.Rules) -> tuple[str, ...]:
+    """全部の列の順位を止める理由（対象外の業種の一覧、比較のルールの版）。"""
+    p_reasons = judging.listProblemTexts((x_rules.get("B-306"),))
+    if x_rules.versions[rules.COMPARISON_FILE] is None:
+        p_reasons += (f"{rules.VERSION_UNREADABLE}（context/{rules.COMPARISON_FILE}）",)
+    return p_reasons
 
 
 def compareSector(
@@ -170,9 +323,21 @@ def compareSector(
     x_dropped: dict[str, str],
     x_rules: rules.Rules,
 ) -> SectorComparison:
-    """x_evaluations は、同じ業種の2社以上。"""
+    """x_evaluations は、同じ業種の2社以上。対象外の業種では呼ばない。
+
+    x_dropped は、この業種で外した会社の {証券コード: 理由}。
+    """
+    p_stopReasons = listSectorStopReasons(x_rules)
+    p_marks = markCompanies(x_evaluations)
     with figures.exactContext():
         p_columns = tuple(
-            buildColumn(rule, x_evaluations, x_rules) for rule in COLUMN_RULES
+            buildColumn(rule, x_evaluations, x_rules, p_stopReasons, p_marks)
+            for rule in COLUMN_RULES
         )
-    return SectorComparison(x_evaluations[0].saved.company.sector33, p_columns)
+    return SectorComparison(
+        x_evaluations[0].saved.company.sector33,
+        p_columns,
+        marks=p_marks,
+        included=tuple(each.saved.company.code for each in x_evaluations),
+        dropped=dict(x_dropped),
+    )
