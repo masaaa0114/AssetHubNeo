@@ -1,10 +1,11 @@
-"""28項目の判定（004-SPEC-07、09、10、21、26）。今あるのは年度ごとの項目（BS-2 を除く）。
+"""28項目の判定（004-SPEC-07、09、10、21、26、27）。今あるのは年度ごとの項目。
 
 計算は figures.exactContext の中で呼ぶ。
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from operator import add, ge, gt, le, lt
 
 from assethub.data.items import ITEMS
@@ -70,6 +71,17 @@ class YearlyRule:
     inputs: tuple[str, ...]
     # 最初が主な値。
     measures: tuple[Measure, ...]
+    # 比べる目安を、ルールの値でなく同じ業種の中央値にする（BS-2）。
+    usesPeerMedian: bool = False
+
+
+@dataclass(frozen=True)
+class PeerMedian:
+    """同じ業種の、ある年度の売上債権÷売上高の中央値。"""
+
+    median: Decimal
+    # その年度に値がある会社の証券コード。
+    codes: frozenset[str]
 
 
 def listLabels(*x_items: str) -> tuple[str, ...]:
@@ -87,6 +99,50 @@ def cashToDebt(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
         x_saved.item(x_year, "securities"),
     )
     return figures.ratio(p_cash, p_debt, x_year)
+
+
+def receivablesRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """売上債権÷売上高。"""
+    return indicators.itemRatio(x_saved, x_year, "trade_receivables", "net_sales")
+
+
+def peerMedians(
+    x_companies: tuple[saved.SavedCompany, ...], x_rules: rules.Rules
+) -> dict[int, PeerMedian] | None:
+    """年度ごとの中央値（004-SPEC-27）。2社未満なら None。
+
+    x_companies は、同じ業種で評価できた会社（自社を含み、対象外を除く）。
+    """
+    if len(x_companies) < 2:
+        return None
+    p_judgeYears = x_rules.get("common.judge_years")
+    if isinstance(p_judgeYears, rules.RuleProblem):
+        # 年度ごとの判定は、どれも「ルールを読み取れない」で止まる。
+        return {}
+    p_count = p_judgeYears.values["judge_years"]
+    # どれかの会社の直近の年度に入る年度。値は、その範囲の外の会社のものも使う。
+    p_years = sorted(
+        {
+            year
+            for company in x_companies
+            for year in indicators.listRecentYears(company, p_count)
+        }
+    )
+    p_medians = {}
+    for year in p_years:
+        p_ratios = {
+            company.company.code: receivablesRatio(company, year)
+            for company in x_companies
+        }
+        p_values = {
+            code: figure.value
+            for code, figure in p_ratios.items()
+            if figure.status == figures.HAS_VALUE
+        }
+        if p_values:
+            p_median = figures.median(p_values.values())
+            p_medians[year] = PeerMedian(p_median, frozenset(p_values))
+    return p_medians
 
 
 def capexRatio(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
@@ -137,6 +193,13 @@ YEARLY_RULES = (
         "現金と有利子負債",
         (*listLabels("cash_and_deposits", "securities"), "有利子負債"),
         (Measure("現金と有利子負債", figures.TIMES, cashToDebt, "min"),),
+    ),
+    YearlyRule(
+        "BS-2",
+        "売掛金の比率",
+        listLabels("trade_receivables", "net_sales"),
+        (Measure("売掛金の比率", figures.PERCENT, receivablesRatio, "max"),),
+        usesPeerMedian=True,
     ),
     YearlyRule(
         "BS-5",
@@ -233,14 +296,21 @@ YEARLY_RULES = (
 
 
 def judgeCompany(
-    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_peerMedians
+    x_saved: saved.SavedCompany,
+    x_rules: rules.Rules,
+    x_peerMedians: dict[int, PeerMedian] | None,
 ) -> tuple[Judgement, ...]:
-    """番号順の判定。x_peerMedians は同じ業種の中央値（BS-2 で使う）。"""
-    return tuple(judgeYearly(x_saved, x_rules, rule) for rule in YEARLY_RULES)
+    """番号順の判定。x_peerMedians は peerMedians の戻り値（BS-2 で使う）。"""
+    return tuple(
+        judgeYearly(x_saved, x_rules, rule, x_peerMedians) for rule in YEARLY_RULES
+    )
 
 
 def judgeYearly(
-    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: YearlyRule
+    x_saved: saved.SavedCompany,
+    x_rules: rules.Rules,
+    x_rule: YearlyRule,
+    x_peerMedians: dict[int, PeerMedian] | None,
 ) -> Judgement:
     p_entry = x_rules.get(x_rule.rule_id)
     p_yearEntries = {key: x_rules.get(f"common.{key}") for key in YEAR_KEYS}
@@ -275,7 +345,55 @@ def judgeYearly(
         return replace(p_judgement, status=figures.UNDECIDED)
     p_passYears = p_yearEntries["pass_years"].values["pass_years"]
     p_borderYears = p_yearEntries["border_years"].values["border_years"]
-    return countYears(p_judgement, x_rule, p_entry, p_passYears, p_borderYears)
+    p_thresholds = [p_entry.values] * len(p_judgement.usedYears)
+    p_lacking = []
+    if x_rule.usesPeerMedian:
+        if x_peerMedians is None:
+            return replace(
+                p_judgement,
+                status=figures.NOT_JUDGED,
+                reasons=("同じ業種の指定がない",),
+                view=p_entry.view,
+            )
+        # 値のある会社がない年度は、自社にも値がないので目安を使わない。
+        p_thresholds = [
+            {"max": x_peerMedians[year].median} if year in x_peerMedians else {}
+            for year in p_judgement.usedYears
+        ]
+        p_lacking = listYearsWithoutPeers(x_saved, p_judgement, x_peerMedians)
+    return countYears(
+        p_judgement,
+        x_rule,
+        p_entry.view,
+        p_thresholds,
+        p_lacking,
+        p_passYears,
+        p_borderYears,
+    )
+
+
+def listYearsWithoutPeers(
+    x_saved: saved.SavedCompany,
+    x_judgement: Judgement,
+    x_peerMedians: dict[int, PeerMedian],
+) -> list[figures.Figure]:
+    """値のある会社が自社だけの年度の、「データ不足」の値（004-SPEC-27）。"""
+    p_label = f"同じ業種の会社の{x_judgement.label}"
+    p_figures = []
+    for year in x_judgement.usedYears:
+        p_peer = x_peerMedians.get(year)
+        if p_peer is None or p_peer.codes != {x_saved.company.code}:
+            continue
+        p_reason = f"{year}年度は値のある会社が自社だけ"
+        p_gap = figures.Gap(
+            p_label,
+            year,
+            x_saved.years[year].rows.period_end,
+            figures.MISSING,
+            p_reason,
+        )
+        p_figures.append(figures.Figure(None, figures.MISSING, p_reason, (p_gap,)))
+    return p_figures
 
 
 def listCheckedYears(
@@ -290,24 +408,30 @@ def listCheckedYears(
     return list(zip(*p_columns, strict=True))
 
 
-def isMet(x_figure: figures.Figure, x_key: str, x_entry: rules.RuleValues) -> bool:
+def isMet(x_figure: figures.Figure, x_key: str, x_thresholds: dict) -> bool:
     if x_figure == DEBT_FREE:
         return True
     if x_figure.status != figures.HAS_VALUE:
         return False
-    return COMPARATORS[x_key](x_figure.value, x_entry.values[x_key])
+    return COMPARATORS[x_key](x_figure.value, x_thresholds[x_key])
 
 
 def countYears(
     x_judgement: Judgement,
     x_rule: YearlyRule,
-    x_entry: rules.RuleValues,
+    x_view: tuple[str, ...],
+    x_thresholds: list[dict],
+    x_lacking: list[figures.Figure],
     x_passYears: int,
     x_borderYears: int,
 ) -> Judgement:
-    """満たす年を数える。値がない年があれば、○△×を付けない。"""
+    """満たす年を数える。値がない年があれば、○△×を付けない。
+
+    x_thresholds は年度ごとの目安。x_lacking は、比べる相手が足りない年度。
+    """
     p_years = listCheckedYears(x_rule, x_judgement.series)
     p_figures = [figure for year in p_years for _, figure in year]
+    p_figures += x_lacking
     p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
     p_judgement = replace(
         x_judgement,
@@ -315,17 +439,18 @@ def countYears(
         reasons=figures.joinUnique(
             [figure.reason]
             for figure in p_figures
-            if figure.status == figures.UNCOMPUTABLE
+            if figure.status == figures.UNCOMPUTABLE or figure in x_lacking
         ),
         notes=p_notes,
         gaps=p_gaps,
-        view=x_entry.view,
+        view=x_view,
     )
     for status in (figures.MISSING, figures.NEEDS_REVIEW):
         if any(figure.status == status for figure in p_figures):
             return replace(p_judgement, status=status)
     p_metCount = sum(
-        all(isMet(figure, key, x_entry) for key, figure in year) for year in p_years
+        all(isMet(figure, key, thresholds) for key, figure in year)
+        for year, thresholds in zip(p_years, x_thresholds, strict=True)
     )
     if p_metCount >= x_passYears:
         p_mark = PASSED
