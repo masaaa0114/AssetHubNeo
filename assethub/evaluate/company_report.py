@@ -147,9 +147,8 @@ def buildCompetitors(
     ]
     p_title = ["## 5. 競合他社との比較"]
     if len(p_peers) < 2:
-        p_sectors = [each.saved.company.sector33 for each in x_run.evaluations]
-        p_losing = run.listSectorsLosingPeers(p_sectors, x_run.failures)
-        return [p_title, [PEERS_FAILED if p_sector in p_losing else NO_PEERS]]
+        p_isLost = p_sector in x_run.sectorsLosingPeers()
+        return [p_title, [PEERS_FAILED if p_isLost else NO_PEERS]]
     p_rows = [
         (
             each.saved.company.name,

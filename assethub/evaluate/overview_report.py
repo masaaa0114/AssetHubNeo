@@ -139,18 +139,13 @@ def buildComparison(x_run: run.EvaluateRun) -> str:
     p_blocks = [["# 比較"]]
     if not x_run.comparisons:
         p_note = company_report.NO_PEERS
-        if listSectorsLosingPeers(x_run):
+        if x_run.sectorsLosingPeers():
             p_note = company_report.PEERS_FAILED
         p_blocks.append([p_note])
     for sector in x_run.comparisons:
         p_blocks += buildSector(sector, p_names)
     p_blocks += buildUncompared(x_run, p_names)
     return markdown.joinBlocks(p_blocks)
-
-
-def listSectorsLosingPeers(x_run: run.EvaluateRun) -> frozenset[str]:
-    p_sectors = [each.saved.company.sector33 for each in x_run.evaluations]
-    return run.listSectorsLosingPeers(p_sectors, x_run.failures)
 
 
 def buildSector(
@@ -220,7 +215,7 @@ def buildUncompared(
         for sector in x_run.comparisons
         for code in (*sector.included, *sector.dropped)
     }
-    p_losing = listSectorsLosingPeers(x_run)
+    p_losing = x_run.sectorsLosingPeers()
     p_reasons = {}
     for each in x_run.evaluations:
         p_reason = NO_SAME_SECTOR

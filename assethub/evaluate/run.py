@@ -35,6 +35,10 @@ class EvaluateRun:
     folder: Path | None = None
     writeError: str | None = None
 
+    def sectorsLosingPeers(self) -> frozenset[str]:
+        p_sectors = [each.saved.company.sector33 for each in self.evaluations]
+        return listSectorsLosingPeers(p_sectors, self.failures)
+
 
 def listSectorsLosingPeers(
     x_sectors: list[str | None], x_failures: tuple[FailedCompany, ...]
