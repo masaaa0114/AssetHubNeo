@@ -112,17 +112,42 @@ RULE_LINES = {
 }
 
 
-# spec §3 の対象外の業種と合格ライン。
+# spec §3 の価格の式の、欄ごとの値。
+SCENARIO_LINES = {
+    "conservative": (
+        "{discount_rate: 0.10, bond_spread: 0.04, growth_cap: 0.10, "
+        "terminal_growth: 0.00}"
+    ),
+    "standard": (
+        "{discount_rate: 0.08, bond_spread: 0.02, growth_cap: 0.10, "
+        "terminal_growth: 0.02}"
+    ),
+}
+
+
+def buildPriceRule(x_baseYears=5, x_forecastYears=10, x_conservative=None):
+    """B-501 の1行。x_conservative は保守的の欄に書く文字。"""
+    p_conservative = x_conservative or SCENARIO_LINES["conservative"]
+    return (
+        f"{{base_years: {x_baseYears}, forecast_years: {x_forecastYears}, "
+        f"conservative: {p_conservative}, standard: {SCENARIO_LINES['standard']}, "
+        "tentative_ratio: 0.75, main_ratio: 0.67}"
+    )
+
+
+# spec §3 の対象外の業種、合格ライン、価格の式、長期国債利回り（未入力）。
 SECTION_LINES = {
     "excluded_sectors": "{names: [銀行業, 保険業]}",
     "B-310": "{pass_rate: 0.70, min_judged: 6}",
+    "B-501": buildPriceRule(),
+    "bond_yield": "{value: , date: }",
 }
 
 
 def buildRules(x_contextDir, x_changes=None, x_documentVersion="1.0"):
-    """財務の判定が使うルールのファイルを書いて読んだ Rules。
+    """財務の判定と価格が使うルールのファイルを書いて読んだ Rules。
 
-    x_changes は {年数のキー、番号、excluded_sectors、B-310: 書く文字}。
+    x_changes は {年数のキー、番号、SECTION_LINES のキー: 書く文字}。
     x_documentVersion は buffett-analysis.md の版。None なら版を書かない。
     """
     p_changes = x_changes or {}
