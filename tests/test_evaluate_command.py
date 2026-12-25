@@ -765,3 +765,51 @@ def test_004_SPEC_29_run_holds_the_results_and_the_failed_companies():
 
     assert p_run.failures == (p_failure,)
     assert (p_run.folder, p_run.writeError) == (None, None)
+
+
+def listHeadingsWithYears(x_report):
+    """年数が入る見出し（コロンより前）と、28項目の表の推移の列名。"""
+    p_item6 = getChapter(x_report, 6)
+    p_prefixes = ("- ROE の", "- 直近", "- g1", "- g2")
+    p_labels = [
+        line.split("：")[0]
+        for line in x_report.splitlines()
+        if line.startswith(p_prefixes) and not line.startswith("- 直近の年の値")
+    ]
+    return [*p_labels, getRow(p_item6, "ID")[3]]
+
+
+def test_004_AC_12_01_headings_take_the_years_from_the_rules(tmp_path):
+    p_changes = {
+        "judge_years": 3,
+        "pass_years": 3,
+        "border_years": 2,
+        "long_years": 8,
+        "B-501": builders.buildPriceRule(x_baseYears=4, x_forecastYears=7),
+    }
+
+    _, p_report = buildReport(tmp_path, x_ruleChanges=p_changes)
+
+    assert listHeadingsWithYears(p_report) == [
+        "- ROE の8年平均",
+        "- ROE の8年最低",
+        "- 直近4年の平均",
+        "- g1（最初の7年の成長率）",
+        "- g2（7年より先の成長率）",
+        "推移（直近3年）",
+    ]
+
+
+def test_004_AC_12_01_headings_leave_out_the_years_of_unreadable_rules(tmp_path):
+    p_changes = {"judge_years": "x", "long_years": "x", "B-501": "{}"}
+
+    _, p_report = buildReport(tmp_path, x_ruleChanges=p_changes)
+
+    assert listHeadingsWithYears(p_report) == [
+        "- ROE の長期平均",
+        "- ROE の長期最低",
+        "- 直近の平均",
+        "- g1（予測期間の成長率）",
+        "- g2（予測期間より先の成長率）",
+        "推移（直近）",
+    ]
