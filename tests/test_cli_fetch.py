@@ -3782,3 +3782,24 @@ def test_003_SPEC_18_year_that_failed_to_save_is_not_listed(
         "2026-03-31"
     ]
     assert p_sections["失敗"][2].startswith("| 1301 | 保存 | 2025-03-31 |")
+
+
+def test_003_SPEC_18_readme_explains_which_changes_are_targets():
+    # 003-AC-16-03 で人が一覧を見るときの説明。
+    p_readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    p_row = next(line for line in p_readme.splitlines() if line.startswith("| 対象 |"))
+    # 借入の5項目は、いつも「対象」。
+    for name in (
+        "短期借入金",
+        "1年内返済予定の長期借入金",
+        "長期借入金",
+        "コマーシャル・ペーパー",
+        "リース債務",
+    ):
+        assert name in p_row
+    # ほかは、疑う行がある「データ不足」が「対象」。理由の文には依らない。
+    assert "疑う行" in p_row
+    assert "足す行の一部がない項目も含む" in p_row
+    assert "0と確かめられず" not in p_row
+    # 002 の確認で確かめられない項目は「対象外」。
+    assert "区分の合計が合わない" in p_row
