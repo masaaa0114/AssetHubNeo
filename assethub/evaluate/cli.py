@@ -1,0 +1,34 @@
+"""`python -m assethub evaluate ...` の書き方の確認、画面の表示、終了コード。"""
+
+import sys
+from pathlib import Path
+
+from assethub.clock import SystemClock
+from assethub.evaluate import run, service
+
+# context/ と data/ はリポジトリの直下（どこから実行しても同じ場所）。
+ROOT = Path(__file__).resolve().parents[2]
+COMMAND_LINE = "python -m assethub evaluate <証券コード>..."
+USAGE = f"使い方: {COMMAND_LINE}"
+
+
+def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
+    """`evaluate` より後ろの語を受け取り、終了コードを返す。"""
+    if not x_argv or any(code.startswith("-") for code in x_argv):
+        # 書き方の誤りは、何も読まず、何も作らない（004-SPEC-01）。
+        print(USAGE, file=sys.stderr)
+        return 2
+    p_deps = buildDeps() if x_deps is None else x_deps
+    return showResult(service.runEvaluate(p_deps, x_argv))
+
+
+def buildDeps() -> service.Deps:
+    """本物の時計と場所。設定と `.env` は読まない。"""
+    return service.Deps(ROOT / "data", ROOT / "context", SystemClock())
+
+
+def showResult(x_run: run.EvaluateRun) -> int:
+    """成否の件数と結果のフォルダを表示する（004-SPEC-29）。"""
+    print(f"成功{len(x_run.evaluations)}件、失敗{len(x_run.failures)}件")
+    print(f"結果のフォルダ: {x_run.folder}")
+    return 1 if x_run.rules.problems else 0

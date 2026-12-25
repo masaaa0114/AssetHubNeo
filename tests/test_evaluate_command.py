@@ -1562,7 +1562,9 @@ def test_004_SPEC_30_sectors_of_two_companies_are_compared_without_excluded_ones
         "8035": ("架空装置", "電気機器"),
         "5802": ("架空電線2", "非鉄金属"),
     }
-    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+    # 投資CF がないので、比較の「現金を生む力」がデータ不足になる。
+    p_changes = {2025: {"investing_cf": item_result.notWritten()}}
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies, x_changes=p_changes)
 
     runCommand(p_deps, *p_companies)
 

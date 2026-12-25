@@ -3,15 +3,24 @@
 import sys
 
 from assethub.data import cli, service
+from assethub.evaluate import cli as evaluate_cli
+from assethub.evaluate import service as evaluate_service
+
+COMMANDS = {"data": cli, "evaluate": evaluate_cli}
+USAGE = f"{cli.USAGE}\n        {evaluate_cli.COMMAND_LINE}"
 
 
-def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
+def main(
+    x_argv: list[str],
+    x_deps: service.Deps | evaluate_service.Deps | None = None,
+) -> int:
     """終了コードを返す。"""
-    if x_argv[:1] != ["data"]:
-        print(cli.USAGE, file=sys.stderr)
+    p_command = COMMANDS.get(x_argv[0]) if x_argv else None
+    if p_command is None:
+        print(USAGE, file=sys.stderr)
         return 2
     try:
-        return cli.main(x_argv[1:], x_deps)
+        return p_command.main(x_argv[1:], x_deps)
     except Exception as p_err:  # noqa: BLE001 予想外の例外も1行にする（plan §1.9）
         # ここに来るのは鍵を読む前の失敗で、伏せる値が分からないので種類だけ出す。
         print(f"予想外のエラー: {type(p_err).__name__}", file=sys.stderr)
