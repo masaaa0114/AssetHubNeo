@@ -291,16 +291,14 @@ def uncoveredBondParts(
     """社債を含むまとめた行が片方の区分だけの年度の、もう片方の区分の社債の行。
 
     保存した社債の値は流動と固定の和のことがあるので、行の金額を使う。
-    どのまとめた行も社債を含まない年度は、保存した社債が「データ不足」のときの固定負債の
-    行だけを足す（値があれば、全体は uncoveredParts が保存した値を、長期の分は
-    longTermBondParts が固定負債の行を足す）。
+    どのまとめた行も社債を含まない年度は、保存した社債が「データ不足」のときだけ、
+    その区分の社債の行を足す（値があれば、全体は uncoveredParts が保存した値を、
+    長期の分は longTermBondParts が固定負債の行を足す）。
     """
     p_sideLines = (
         listLongLines(x_merged) if x_isNoncurrent else listCurrentLines(x_merged)
     )
-    p_isSavedMissing = (
-        x_isNoncurrent and x_saved.item(x_year, "bonds").status == figures.MISSING
-    )
+    p_isSavedMissing = x_saved.item(x_year, "bonds").status == figures.MISSING
     if includesBonds(p_sideLines) or not (includesBonds(x_merged) or p_isSavedMissing):
         return []
     return bondLineParts(x_saved, x_year, x_isNoncurrent)
