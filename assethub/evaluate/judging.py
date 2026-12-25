@@ -848,6 +848,8 @@ def judgeCompany(
             reasons=p_reasons,
             notes=(),
             gaps=(),
+            peerYears=(),
+            buybackYears=(),
         )
         for judgement in p_judgements
     )
