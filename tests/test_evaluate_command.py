@@ -544,6 +544,45 @@ def test_004_AC_16_01_the_years_that_passed_the_buyback_rule_are_traced(tmp_path
     assert listRows(p_reasons, "BS-13")[0][2] == p_reason
 
 
+@pytest.mark.parametrize(
+    ("x_sector", "x_ruleChanges", "x_reason"),
+    [
+        ("銀行業", {}, "-"),
+        (
+            "卸売業",
+            {"excluded_sectors": "{names: 銀行業}"},
+            "ルールを読み取れない（context/rules-params.yaml、B-306）",
+        ),
+    ],
+    ids=["excluded", "unreadable"],
+)
+def test_004_AC_08_01_grounds_of_a_stopped_judgement_are_not_written(
+    tmp_path, x_sector, x_ruleChanges, x_reason
+):
+    p_companies = {
+        "80010": ("架空商事", x_sector),
+        "80020": ("架空物産", x_sector),
+    }
+    # BS-13 の目安を満たす取得と、BS-2 の中央値が出る売上債権を持たせる。
+    p_changes = {year: {"trade_receivables": 100 * OKU} for year in YEARS}
+    p_changes[2025]["share_buybacks"] = -6 * OKU
+    saveReportCompanies(tmp_path, p_companies, p_changes)
+    p_rules = builders.buildReportRules(tmp_path, x_ruleChanges)
+    p_run = builders.buildRun(tmp_path, p_rules, tuple(p_companies))
+    p_saved = tuple(each.saved for each in p_run.evaluations)
+    p_evaluations = service.evaluateCompanies(p_saved, (), p_rules)
+    p_run = replace(p_run, evaluations=p_evaluations)
+
+    p_report = company_report.buildCompanyReport(p_run, p_run.evaluations[0])
+
+    p_item6 = getChapter(p_report, 6)
+    p_reasons = getSection(p_report, "### 判定ごとの理由")
+    for judgement in p_run.evaluations[0].judgements:
+        assert getRow(p_item6, judgement.rule_id)[5] == x_reason
+        assert listRows(p_reasons, judgement.rule_id)[0][2] == x_reason
+    assert "中央値" not in getRow(p_item6, "BS-2")[3]
+
+
 def test_004_AC_16_02_a_missing_judgement_shows_the_item_and_the_year(tmp_path):
     _, p_report = buildReport(tmp_path)
 
