@@ -233,6 +233,24 @@ def test_003_SPEC_14_keeps_the_002_reason_when_a_section_cannot_be_checked(
     assert p_result.basis == []
 
 
+@pytest.mark.parametrize("x_checked", [0, 1])
+@pytest.mark.parametrize(
+    ("x_item", "x_standard"),
+    [("bonds", "日本基準"), ("bonds", "IFRS"), ("lease_obligations", "IFRS")],
+)
+def test_003_AC_10_01_keeps_the_002_reason_with_a_doubt_only_below_a_subtotal(
+    x_item, x_standard, x_checked
+):
+    # 003-SPEC-14。片方の区分は合計の行がなく、もう片方は「小計」の下にだけ疑う行。
+    p_total = itemMap().sections(x_item, x_standard)[x_checked]
+    p_rows = buildSection(p_total, 100, {SUBTOTAL: 100}, row_name="小計")
+    p_rows += buildSection(SUBTOTAL, 100, {OTHER: 100}, row_name="借入金等")
+    p_result = deriveRows(*p_rows, x_standard=x_standard)[x_item]
+    assert (p_result.value, p_result.status) == (None, "データ不足")
+    assert p_result.reason == "書類に記載がない"
+    assert p_result.basis == []
+
+
 OTHER_AMOUNT = "別の表の金額"
 # 条件B の別の表の行を置く区分。どの区分にあるかは問わない。
 CASH_FLOW = f"{builders.COMPANY_PREFIX}:CashFlow"
