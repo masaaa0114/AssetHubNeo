@@ -9,6 +9,7 @@ from assethub.evaluate import (
     markdown,
     rules,
     run,
+    valuation,
 )
 
 NO_PEERS = "該当なし（同じ業種の指定がない）"
@@ -209,24 +210,27 @@ def describeDollarTest(x_judgement: judging.Judgement) -> str:
     return f"{p_text}（{len(x_judgement.usedYears)}年）"
 
 
+def buildMultipleRow(
+    x_label: str, x_multiple: valuation.Multiple, x_unit: str
+) -> tuple[str, str, str | None]:
+    """指標、今の値、過去の水準との差（差を持たない指標は None）。"""
+    p_difference = None
+    if x_multiple.difference is not None:
+        p_difference = formatCell(
+            x_multiple.difference, x_unit, markdown.formatDifference
+        )
+    return x_label, formatCell(x_multiple.current, x_unit), p_difference
+
+
 def buildMultiples(x_evaluation: evaluation.Evaluation) -> list[list[str]]:
     """倍率と利回り（番号43、44）。"""
     p_valuation = x_evaluation.valuation
     p_multiples = p_valuation.multiples
     p_rows = [
-        (
-            label,
-            formatCell(multiple.current, unit),
-            None
-            if multiple.difference is None
-            else formatCell(multiple.difference, unit, markdown.formatDifference),
-        )
-        for label, multiple, unit in (
-            ("PER", p_multiples.per, figures.TIMES),
-            ("PBR", p_multiples.pbr, figures.TIMES),
-            ("FCF利回り", p_multiples.fcfYield, figures.PERCENT),
-            ("OE利回り", p_multiples.oeYield, figures.PERCENT),
-        )
+        buildMultipleRow("PER", p_multiples.per, figures.TIMES),
+        buildMultipleRow("PBR", p_multiples.pbr, figures.TIMES),
+        buildMultipleRow("FCF利回り", p_multiples.fcfYield, figures.PERCENT),
+        buildMultipleRow("OE利回り", p_multiples.oeYield, figures.PERCENT),
     ]
     p_bondYield = formatCell(p_valuation.rates.bondYield, figures.PERCENT)
     p_spread = formatCell(
