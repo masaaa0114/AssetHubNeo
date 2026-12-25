@@ -11,7 +11,7 @@ from assethub import db
 from assethub.clock import JST
 from assethub.data import extract, item_result, store
 from assethub.data.items import ITEMS
-from assethub.evaluate import figures, rules, saved
+from assethub.evaluate import figures, rules, saved, shares
 from tests import evaluate_builders as builders
 
 PERIOD_END = date(2026, 3, 31)
@@ -1161,3 +1161,233 @@ def test_004_SPEC_23_row_values_of_a_year_that_is_not_saved_are_missing(
     assert (p_figure.value, p_figure.status) == (None, "データ不足")
     assert p_figure.reason == "この年度の保存がない"
     assert {gap.year for gap in p_figure.gaps} == {2024}
+
+
+# ここから分割と株数（004-T-07）。
+
+SPLIT_SIX = "0.1666666666666667"
+LATEST_DAY = date(2026, 12, 24)
+NO_FACTOR_REASON = "株価の調整係数がない"
+
+
+def makePrices(x_factors):
+    """{取引日: 調整係数}。最新の取引日は、指定がなければ係数1で足す。"""
+    p_factors = {LATEST_DAY: "1", **x_factors}
+    return [
+        builders.buildPrice(day, x_factor=p_factors[day]) for day in sorted(p_factors)
+    ]
+
+
+def loadShares(x_dataDir, x_factors, x_issued=1000, x_treasury=0):
+    p_values = {"shares_issued": x_issued, "treasury_share_count": x_treasury}
+    saveListedCompany(x_dataDir, {PERIOD_END: p_values}, makePrices(x_factors))
+    return loadSaved(x_dataDir)
+
+
+def loadEps(x_dataDir, x_factors):
+    """2023〜2025年度の1株あたり利益が600。提出日は各年の6月25日。"""
+    p_years = {date(year, 3, 31): {"eps": Decimal(600)} for year in (2024, 2025, 2026)}
+    saveListedCompany(x_dataDir, p_years, makePrices(x_factors))
+    return loadSaved(x_dataDir)
+
+
+def test_004_AC_11_01_split_just_before_the_period_end_multiplies_the_shares(dataDir):
+    p_factors = {
+        date(2026, 3, 27): "1",
+        date(2026, 3, 30): SPLIT_SIX,
+        date(2026, 3, 31): "1",
+    }
+    p_company = loadShares(dataDir, p_factors, x_issued=295_863_421)
+
+    p_splits = shares.listSplits(p_company)
+    p_figure = shares.sharesIssued(p_company, 2025, LATEST_DAY)
+
+    assert p_splits == [shares.Split(date(2026, 3, 30), Decimal(6))]
+    assert (p_figure.value, p_figure.status) == (Decimal(1_775_180_526), "値あり")
+
+
+def test_004_AC_11_02_split_already_in_the_year_end_count_is_not_multiplied(dataDir):
+    p_factors = {
+        date(2025, 3, 28): SPLIT_SIX,
+        date(2026, 3, 30): "1",
+        date(2026, 3, 31): "1",
+    }
+    p_company = loadShares(dataDir, p_factors)
+
+    p_figure = shares.sharesIssued(p_company, 2025, LATEST_DAY)
+
+    assert p_figure.value == Decimal(1000)
+
+
+@pytest.mark.parametrize(
+    "x_exDate, x_expected",
+    [(date(2026, 3, 30), 2000), (date(2026, 3, 27), 1000)],
+)
+def test_004_SPEC_12_second_trading_day_from_the_period_end_is_the_first_applied(
+    dataDir, x_exDate, x_expected
+):
+    p_factors = dict.fromkeys(
+        (date(2026, 3, 27), date(2026, 3, 30), date(2026, 3, 31), date(2026, 4, 1)),
+        "1",
+    )
+    p_factors[x_exDate] = "0.5"
+    p_company = loadShares(dataDir, p_factors)
+
+    p_figure = shares.sharesIssued(p_company, 2025, LATEST_DAY)
+
+    assert p_figure.value == Decimal(x_expected)
+
+
+def test_004_SPEC_12_every_split_is_applied_when_no_price_is_before_the_period_end(
+    dataDir,
+):
+    p_company = loadShares(dataDir, {date(2026, 4, 1): "0.5"})
+
+    p_figure = shares.sharesIssued(p_company, 2025, LATEST_DAY)
+
+    assert p_figure.value == Decimal(2000)
+
+
+def test_004_SPEC_12_split_after_the_compared_day_is_not_applied(dataDir):
+    p_factors = {date(2026, 6, 1): "0.5", date(2026, 6, 2): "0.5"}
+    p_company = loadShares(dataDir, p_factors)
+
+    p_figure = shares.sharesIssued(p_company, 2025, date(2026, 6, 1))
+
+    assert p_figure.value == Decimal(2000)
+
+
+@pytest.mark.parametrize(
+    "x_factor, x_multiplier, x_expected",
+    [
+        ("0.3333333333333333", "3", 3_000_000),
+        ("0.9090909090909091", "1.1", 1_100_000),
+        ("2", "0.5", 500_000),
+        # 1÷0.7＝1.428571…を、小数第6位で四捨五入する。
+        ("0.7", "1.42857", 1_428_570),
+    ],
+)
+def test_004_SPEC_12_multiplier_is_rounded_at_the_sixth_decimal_place(
+    dataDir, x_factor, x_multiplier, x_expected
+):
+    p_company = loadShares(dataDir, {date(2026, 6, 1): x_factor}, x_issued=1_000_000)
+
+    p_splits = shares.listSplits(p_company)
+    p_figure = shares.sharesIssued(p_company, 2025, LATEST_DAY)
+
+    assert [split.factor for split in p_splits] == [Decimal(x_multiplier)]
+    assert p_figure.value == Decimal(x_expected)
+
+
+def test_004_SPEC_12_outstanding_shares_drop_fractions_before_subtracting(dataDir):
+    p_company = loadShares(
+        dataDir, {date(2026, 6, 1): "2"}, x_issued=1001, x_treasury=3
+    )
+
+    p_figure = shares.sharesOutstanding(p_company, 2025, LATEST_DAY)
+
+    # 500.5 は 500、1.5 は 1。
+    assert (p_figure.value, p_figure.status) == (Decimal(499), "値あり")
+
+
+@pytest.mark.parametrize("x_function", ["sharesIssued", "sharesOutstanding"])
+def test_004_SPEC_12_shares_of_a_year_that_is_not_saved_are_missing(
+    dataDir, x_function
+):
+    p_company = loadShares(dataDir, {})
+
+    p_figure = getattr(shares, x_function)(p_company, 2024, LATEST_DAY)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert p_figure.reason == "この年度の保存がない"
+
+
+def test_004_SPEC_12_outstanding_shares_need_the_treasury_count(dataDir):
+    p_values = {"shares_issued": 1000}
+    saveListedCompany(dataDir, {PERIOD_END: p_values})
+
+    p_figure = shares.sharesOutstanding(loadSaved(dataDir), 2025, LATEST_DAY)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert [gap.label for gap in p_figure.gaps] == [ITEMS["treasury_share_count"].label]
+
+
+def test_004_AC_11_03_eps_of_every_year_is_on_the_basis_after_the_splits(dataDir):
+    # 2025年度の提出の前の分割（2025年度の値には反映済み）と、後の分割。
+    p_factors = {date(2025, 9, 29): "0.5", date(2026, 9, 29): "0.5"}
+    p_company = loadEps(dataDir, p_factors)
+
+    p_values = [
+        shares.adjustedEps(p_company, year).value for year in (2023, 2024, 2025)
+    ]
+
+    assert p_values == [Decimal(150), Decimal(150), Decimal(300)]
+
+
+def test_004_AC_11_03_split_on_the_submission_day_does_not_divide_eps(dataDir):
+    p_company = loadEps(dataDir, {date(2026, 6, 25): "0.5"})
+
+    p_figure = shares.adjustedEps(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (Decimal(600), "値あり")
+
+
+@pytest.mark.parametrize("x_missingDay", [date(2026, 3, 30), LATEST_DAY])
+def test_004_SPEC_12_missing_factor_in_the_period_makes_shares_missing(
+    dataDir, x_missingDay
+):
+    p_factors = {
+        date(2026, 3, 27): "1",
+        date(2026, 3, 30): "1",
+        date(2026, 3, 31): "1",
+    }
+    p_factors[x_missingDay] = None
+    p_company = loadShares(dataDir, p_factors)
+
+    p_figures = [
+        shares.sharesIssued(p_company, 2025, LATEST_DAY),
+        shares.sharesOutstanding(p_company, 2025, LATEST_DAY),
+    ]
+
+    for figure in p_figures:
+        assert (figure.value, figure.status) == (None, "データ不足")
+        assert figure.reason == NO_FACTOR_REASON
+        assert [(gap.year, gap.reason) for gap in figure.gaps] == [
+            (2025, NO_FACTOR_REASON)
+        ]
+
+
+@pytest.mark.parametrize("x_missingDay", [date(2026, 3, 27), date(2026, 6, 2)])
+def test_004_SPEC_12_missing_factor_outside_the_period_does_not_block_shares(
+    dataDir, x_missingDay
+):
+    p_factors = dict.fromkeys(
+        (date(2026, 3, 27), date(2026, 3, 30), date(2026, 3, 31), date(2026, 6, 2)),
+        "1",
+    )
+    p_factors[x_missingDay] = None
+    p_company = loadShares(dataDir, p_factors)
+
+    p_figure = shares.sharesOutstanding(p_company, 2025, date(2026, 6, 1))
+
+    assert (p_figure.value, p_figure.status) == (Decimal(1000), "値あり")
+
+
+def test_004_SPEC_12_missing_factor_after_the_submission_makes_eps_missing(dataDir):
+    p_company = loadEps(dataDir, {date(2026, 6, 26): None})
+
+    p_figure = shares.adjustedEps(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (None, "データ不足")
+    assert p_figure.reason == NO_FACTOR_REASON
+    assert shares.listSplits(p_company) == []
+
+
+def test_004_SPEC_12_missing_factor_up_to_the_submission_day_does_not_block_eps(
+    dataDir,
+):
+    p_company = loadEps(dataDir, {date(2026, 6, 25): None})
+
+    p_figure = shares.adjustedEps(p_company, 2025)
+
+    assert (p_figure.value, p_figure.status) == (Decimal(600), "値あり")
