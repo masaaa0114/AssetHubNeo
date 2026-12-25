@@ -27,13 +27,14 @@ CURRENT_BORROWINGS = (
     "short_term_borrowings",
     "current_portion_of_long_term_borrowings",
 )
-LONG_TERM_ITEMS = ("long_term_borrowings", "bonds")
+LONG_TERM_BORROWINGS = "long_term_borrowings"
 # 借入の4科目と社債。
 BORROWINGS = (
     "short_term_borrowings",
     "commercial_papers",
     "current_portion_of_long_term_borrowings",
-    *LONG_TERM_ITEMS,
+    LONG_TERM_BORROWINGS,
+    "bonds",
 )
 LEASE = "lease_obligations"
 # 対応表の社債の parts は流動、固定の順。固定負債の行が始まる位置。
@@ -144,7 +145,7 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
     """長期の有利子負債。流動と固定が1行にまとまった年度は「データ不足」。"""
     p_merged = listMergedLines(x_saved, x_year)
     if not p_merged:
-        p_parts = [itemPart(x_saved, x_year, "long_term_borrowings")]
+        p_parts = [itemPart(x_saved, x_year, LONG_TERM_BORROWINGS)]
         p_parts += longTermBondParts(x_saved, x_year)
         return addParts(p_parts + [longTermLeasePart(x_saved, x_year)])
     p_longLines = listLongLines(p_merged)
@@ -157,7 +158,7 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
             NOT_SEPARATED,
         )
     p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_longLines]
-    p_parts += uncoveredParts(x_saved, x_year, p_merged, ("long_term_borrowings",))
+    p_parts += uncoveredParts(x_saved, x_year, p_merged, (LONG_TERM_BORROWINGS,))
     p_parts += uncoveredBondParts(x_saved, x_year, p_merged, x_isNoncurrent=True)
     # まとめた行が社債を含まない年度。保存した値が「データ不足」なら足さない。
     if (
@@ -290,18 +291,17 @@ def uncoveredBondParts(
     """社債を含むまとめた行が片方の区分だけの年度の、もう片方の区分の社債の行。
 
     保存した社債の値は流動と固定の和のことがあるので、行の金額を使う。
-    どのまとめた行も社債を含まない年度は、uncoveredParts が保存した値を足す。
+    どのまとめた行も社債を含まない年度は、ここでは何も足さない（全体は uncoveredParts
+    が保存した値を、長期の分は longTermBondParts が固定負債の行を足す）。
     """
     p_sideLines = (
         listLongLines(x_merged) if x_isNoncurrent else listCurrentLines(x_merged)
     )
     if not includesBonds(x_merged) or includesBonds(p_sideLines):
         return []
-    p_start = NONCURRENT_BOND_START.get(x_saved.years[x_year].rows.standard)
-    p_slots = slice(p_start, None) if x_isNoncurrent else slice(0, p_start)
     return [
         linePart(x_saved, x_year, row, BOND_LINE)
-        for row in listPartLines(x_saved, x_year, "bonds", p_slots)
+        for row in listBondLines(x_saved, x_year, x_isNoncurrent)
     ]
 
 
@@ -310,27 +310,38 @@ def longTermBondParts(x_saved: SavedCompany, x_year: int) -> list[figures.Figure
     p_bonds = itemPart(x_saved, x_year, "bonds")
     if p_bonds.status != figures.HAS_VALUE or p_bonds.value == 0:
         return [p_bonds]
-    p_rows = x_saved.years[x_year].rows
-    p_start = NONCURRENT_BOND_START.get(p_rows.standard)
-    p_noncurrent = listPartLines(x_saved, x_year, "bonds", slice(p_start, None))
+    p_noncurrent = listBondLines(x_saved, x_year, x_isNoncurrent=True)
     if p_noncurrent:
         return [linePart(x_saved, x_year, row, BOND_LINE) for row in p_noncurrent]
-    p_undivided = ITEM_MAP.concepts("bonds", p_rows.standard, p_rows.consolidated)
-    p_current = listPartLines(x_saved, x_year, "bonds", slice(0, p_start))
-    # 流動の行だけで保存した値になるときは、固定負債の社債はない。
-    if not any(
-        row.concept in p_undivided for row in listBalanceLines(x_saved, x_year)
-    ) and p_bonds.value == sum(row.value or 0 for row in p_current):
+    if isCurrentBondsOnly(x_saved, x_year, p_bonds.value):
         return []
     return [
         buildNoValue(
             "固定負債の社債",
             x_year,
-            p_rows.period_end,
+            x_saved.years[x_year].rows.period_end,
             figures.MISSING,
             NO_NONCURRENT_BOND,
         )
     ]
+
+
+def isCurrentBondsOnly(x_saved: SavedCompany, x_year: int, x_total: Decimal) -> bool:
+    """流動の社債の行だけで、保存した社債の値 x_total になるか。"""
+    p_rows = x_saved.years[x_year].rows
+    # 流動と固定を分けない行があれば、固定の分が含まれるかもしれない。
+    p_undivided = ITEM_MAP.concepts("bonds", p_rows.standard, p_rows.consolidated)
+    if any(row.concept in p_undivided for row in listBalanceLines(x_saved, x_year)):
+        return False
+    p_current = listBondLines(x_saved, x_year, x_isNoncurrent=False)
+    return x_total == sum(row.value or 0 for row in p_current)
+
+
+def listBondLines(x_saved: SavedCompany, x_year: int, x_isNoncurrent: bool) -> list:
+    """固定負債（x_isNoncurrent が False なら流動負債）の社債の行。"""
+    p_start = NONCURRENT_BOND_START.get(x_saved.years[x_year].rows.standard)
+    p_slots = slice(p_start, None) if x_isNoncurrent else slice(0, p_start)
+    return listPartLines(x_saved, x_year, "bonds", p_slots)
 
 
 def includesBonds(x_lines: list) -> bool:
