@@ -1385,6 +1385,119 @@ def test_004_AC_25_01_missing_bonds_with_a_row_not_a_number_need_review(
         assert (p_total.value, p_total.status) == (None, "要確認")
 
 
+# ここから保存の社債がデータ不足の年度の流動負債の社債の行
+# （004-F-13、amendments の 004-SPEC-11）。
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept", "x_leaseConcepts"),
+    [
+        ("IFRS", "jpigp_cor:BondsPayableCLIFRS", (CURRENT_LEASE, NONCURRENT_LEASE)),
+        ("日本基準", "jppfs_cor:CurrentPortionOfBonds", JAPANESE_LEASES),
+        ("日本基準", "jppfs_cor:CurrentPortionOfConvertibleBonds", JAPANESE_LEASES),
+        (
+            "日本基準",
+            "jppfs_cor:CurrentPortionOfBondsWithSubscriptionRightsToShares",
+            JAPANESE_LEASES,
+        ),
+    ],
+)
+def test_004_AC_25_01_current_bond_row_is_added_when_saved_bonds_are_missing(
+    dataDir, x_standard, x_concept, x_leaseConcepts
+):
+    # まとめた行はあるが、どれも社債を含まない年度。
+    p_values = {"long_term_borrowings": 300, "bonds": item_result.notWritten()}
+    p_rows = [
+        makeRow(CURRENT_CONCEPT, 200, "流動の借入金", CURRENT_MERGED[1:]),
+        makeRow(x_concept, 40, "流動の社債"),
+        makeRow(x_leaseConcepts[0], 10, "流動のリース負債"),
+        makeRow(x_leaseConcepts[1], 20, "固定のリース負債"),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, x_standard)
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, Decimal(570))
+    assert [
+        (item, amount)
+        for item, rowName, amount, _ in listSources(p_total)
+        if rowName == "流動の社債"
+    ] == [("社債の行", 40)]
+    assert (p_long.status, p_long.value) == (figures.HAS_VALUE, Decimal(320))
+
+
+@pytest.mark.parametrize(
+    "x_currentMerged",
+    [CURRENT_MERGED, (*CURRENT_MERGED, "long_term_borrowings")],
+    ids=["流動のまとめた行", "流動と固定が1行"],
+)
+def test_004_AC_25_01_missing_bonds_in_a_current_merged_line_are_not_added_twice(
+    dataDir, x_currentMerged
+):
+    # 流動のまとめた行が社債を含む年度。流動の社債の行は足さない。
+    p_values = {"long_term_borrowings": 0, "bonds": item_result.notWritten()}
+    p_rows = [
+        makeRow(CURRENT_CONCEPT, 200, "社債及び借入金", x_currentMerged),
+        makeRow("jpigp_cor:BondsPayableCLIFRS", 40, "流動の社債"),
+        *makeLeaseRows(10, 20),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.status, p_total.value) == (figures.HAS_VALUE, Decimal(230))
+
+
+@pytest.mark.parametrize(
+    ("x_mergedRows", "x_values", "x_gap"),
+    [
+        # まとめた行がない年度は、社債の値がないので全体を出さない。
+        (
+            [],
+            DEBT_VALUES | {"bonds": item_result.notWritten()},
+            ITEMS["bonds"].label,
+        ),
+        # まとめた行がある年度でも、リース債務を確かめられなければ全体を出さない。
+        (
+            [makeRow(CURRENT_CONCEPT, 200, "流動の借入金", CURRENT_MERGED[1:])],
+            {"long_term_borrowings": 300, "bonds": item_result.notWritten()},
+            ITEMS["lease_obligations"].label,
+        ),
+    ],
+    ids=["まとめた行なし", "リース債務なし"],
+)
+def test_004_AC_25_01_current_bond_row_does_not_fill_other_missing_values(
+    dataDir, x_mergedRows, x_values, x_gap
+):
+    p_row = makeRow("jpigp_cor:BondsPayableCLIFRS", 40, "流動の社債")
+    p_company = loadYear(dataDir, x_values, [*x_mergedRows, p_row], "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.value, p_total.status) == (None, "データ不足")
+    assert [gap.label for gap in p_total.gaps] == [x_gap]
+
+
+def test_004_AC_25_01_missing_bonds_with_a_current_row_not_a_number_need_review(
+    dataDir,
+):
+    p_values = {
+        "long_term_borrowings": 300,
+        "bonds": item_result.notWritten(),
+        "lease_obligations": 0,
+    }
+    p_rows = [
+        makeRow(CURRENT_CONCEPT, 200, "流動の借入金", CURRENT_MERGED[1:]),
+        makeRow("jpigp_cor:BondsPayableCLIFRS", None, "流動の社債", written="※1"),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert (p_total.value, p_total.status) == (None, "要確認")
+
+
 # ここから棚卸資産と支払利息（004-T-06）。
 
 INVENTORY_ITEMS = ("finished_goods", "work_in_process", "raw_materials")
