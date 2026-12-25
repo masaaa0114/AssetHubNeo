@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ from assethub.evaluate import (
     comparison,
     figures,
     markdown,
+    output,
     overview_report,
     rules,
     run,
@@ -1153,3 +1155,116 @@ def test_004_AC_12_01_headings_leave_out_the_years_of_unreadable_rules(tmp_path)
         "- g2（予測期間より先の成長率）",
         "推移（直近）",
     ]
+
+
+STARTED_AT = datetime(2026, 12, 25, 10, 15, 30, tzinfo=JST)
+RUN_NAME = "2026-12-25_101530"
+RUN_FILES = {"summary.md": "一覧\n", "comparison.md": "比較\n"}
+
+
+def listNames(x_dir):
+    return sorted(path.name for path in x_dir.iterdir())
+
+
+def readFiles(x_dir):
+    return {path.name: path.read_bytes() for path in x_dir.iterdir()}
+
+
+def test_004_SPEC_29_files_are_written_into_a_folder_named_by_the_time(tmp_path):
+    p_evaluateDir = tmp_path / "data" / "evaluate"
+
+    p_folder = output.writeRun(p_evaluateDir, STARTED_AT, RUN_FILES)
+
+    assert p_folder == p_evaluateDir / RUN_NAME
+    assert listNames(p_evaluateDir) == [RUN_NAME]
+    assert {
+        path.name: path.read_text(encoding="utf-8") for path in p_folder.iterdir()
+    } == RUN_FILES
+
+
+def test_004_AC_17_02_runs_in_the_same_second_are_kept_separately(tmp_path):
+    p_first = output.writeRun(tmp_path, STARTED_AT, {"summary.md": "1回目"})
+    p_before = readFiles(p_first)
+
+    p_second = output.writeRun(tmp_path, STARTED_AT, {"summary.md": "2回目"})
+    p_third = output.writeRun(tmp_path, STARTED_AT, {"summary.md": "3回目"})
+
+    assert [p_first.name, p_second.name, p_third.name] == [
+        RUN_NAME,
+        f"{RUN_NAME}-2",
+        f"{RUN_NAME}-3",
+    ]
+    assert listNames(tmp_path) == [RUN_NAME, f"{RUN_NAME}-2", f"{RUN_NAME}-3"]
+    assert readFiles(p_first) == p_before
+    assert (p_second / "summary.md").read_text(encoding="utf-8") == "2回目"
+
+
+def test_004_SPEC_37_files_are_written_into_a_temporary_folder(tmp_path, monkeypatch):
+    p_writeText = Path.write_text
+    p_writtenInto = []
+
+    def recordText(self, *x_args, **x_kwargs):
+        p_writtenInto.append((self.parent.parent, self.parent.name[:5]))
+        return p_writeText(self, *x_args, **x_kwargs)
+
+    monkeypatch.setattr(Path, "write_text", recordText)
+
+    output.writeRun(tmp_path, STARTED_AT, RUN_FILES)
+
+    assert p_writtenInto == [(tmp_path, ".tmp-")] * len(RUN_FILES)
+
+
+@pytest.mark.parametrize("x_error", [OSError, KeyboardInterrupt])
+def test_004_SPEC_37_failed_write_leaves_only_the_earlier_runs(
+    tmp_path, monkeypatch, x_error
+):
+    p_first = output.writeRun(tmp_path, STARTED_AT, RUN_FILES)
+    p_before = readFiles(p_first)
+    p_writeText = Path.write_text
+
+    def failOnSecondFile(self, *x_args, **x_kwargs):
+        if self.name == "comparison.md":
+            raise x_error
+        return p_writeText(self, *x_args, **x_kwargs)
+
+    monkeypatch.setattr(Path, "write_text", failOnSecondFile)
+
+    with pytest.raises(x_error):
+        output.writeRun(tmp_path, STARTED_AT, RUN_FILES)
+
+    assert listNames(tmp_path) == [RUN_NAME]
+    assert readFiles(p_first) == p_before
+
+
+def test_004_SPEC_29_failed_rename_removes_the_temporary_folder(tmp_path, monkeypatch):
+    def failRename(self, x_target):
+        raise PermissionError("rename")
+
+    monkeypatch.setattr(Path, "rename", failRename)
+
+    with pytest.raises(OSError):
+        output.writeRun(tmp_path, STARTED_AT, RUN_FILES)
+
+    assert listNames(tmp_path) == []
+
+
+def test_004_SPEC_37_only_leftover_temporary_folders_are_removed(tmp_path):
+    p_run = output.writeRun(tmp_path, STARTED_AT, RUN_FILES)
+    p_before = readFiles(p_run)
+    for name in (".tmp-abc", ".tmp-def", "notes"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "summary.md").write_text("書きかけ", encoding="utf-8")
+    (tmp_path / ".tmp-file").write_text("ファイル", encoding="utf-8")
+
+    output.removeLeftovers(tmp_path)
+
+    assert listNames(tmp_path) == [".tmp-file", RUN_NAME, "notes"]
+    assert readFiles(p_run) == p_before
+
+
+def test_004_SPEC_37_nothing_to_remove_before_the_first_run(tmp_path):
+    p_evaluateDir = tmp_path / "evaluate"
+
+    output.removeLeftovers(p_evaluateDir)
+
+    assert not p_evaluateDir.exists()
