@@ -1,4 +1,7 @@
-"""1社分の保存データを読み、年度ごとの項目を Figure で返す（004-SPEC-02、06、07）。"""
+"""1社分の保存データを読み、年度ごとの項目と有利子負債を Figure で返す。
+
+004-SPEC-02、06、07、11、26。
+"""
 
 import sqlite3
 from dataclasses import dataclass, replace
@@ -63,12 +66,13 @@ class SavedCompany:
     def item(self, x_year: int, x_item: str) -> figures.Figure:
         """45項目の1つ。値がなければ、状態と理由と足りない項目を持つ。"""
         p_year = self.years.get(x_year)
+        p_label = ITEMS[x_item].label
         if p_year is None:
-            return buildNoValue(x_item, x_year, None, figures.MISSING, YEAR_NOT_SAVED)
+            return buildNoValue(p_label, x_year, None, figures.MISSING, YEAR_NOT_SAVED)
         p_result = p_year.items[x_item]
         if p_result.status != figures.HAS_VALUE:
             return buildNoValue(
-                x_item,
+                p_label,
                 x_year,
                 p_year.rows.period_end,
                 p_result.status,
@@ -94,8 +98,9 @@ class SavedCompany:
         )
 
 
-def buildNoValue(x_item, x_year, x_periodEnd, x_status, x_reason):
-    p_gap = figures.Gap(ITEMS[x_item].label, x_year, x_periodEnd, x_status, x_reason)
+def buildNoValue(x_label, x_year, x_periodEnd, x_status, x_reason):
+    """値がない Figure。足りないものの名前と年度を Gap に持つ。"""
+    p_gap = figures.Gap(x_label, x_year, x_periodEnd, x_status, x_reason)
     return figures.Figure(None, x_status, x_reason, gaps=(p_gap,))
 
 
@@ -123,11 +128,13 @@ def longTermDebt(x_saved: SavedCompany, x_year: int) -> figures.Figure:
         row for row in p_merged if "long_term_borrowings" in row.merged_items
     ]
     if any(set(row.merged_items) & set(CURRENT_BORROWINGS) for row in p_longLines):
-        p_periodEnd = x_saved.years[x_year].rows.period_end
-        p_gap = figures.Gap(
-            "長期の有利子負債", x_year, p_periodEnd, figures.MISSING, NOT_SEPARATED
+        return buildNoValue(
+            "長期の有利子負債",
+            x_year,
+            x_saved.years[x_year].rows.period_end,
+            figures.MISSING,
+            NOT_SEPARATED,
         )
-        return figures.Figure(None, figures.MISSING, NOT_SEPARATED, gaps=(p_gap,))
     p_parts = [linePart(x_saved, x_year, row, MERGED_LINE) for row in p_longLines]
     p_parts += uncoveredParts(x_saved, x_year, p_merged, LONG_TERM_ITEMS)
     if not includesLease(p_longLines):
@@ -195,19 +202,20 @@ def itemPart(x_saved: SavedCompany, x_year: int, x_item: str) -> figures.Figure:
     return replace(p_figure, sources=(p_source,))
 
 
-def linePart(x_saved, x_year, x_row, x_item) -> figures.Figure:
+def linePart(x_saved, x_year, x_row, x_label) -> figures.Figure:
     """書類の1行の値と、その出どころ。数値でない行は「要確認」。"""
     # 値のない行は、明細表の「－」（0）か、数値として読めない行。
     if x_row.value is None and x_row.written != DASH:
-        p_reason = f"数値として読めない：{x_row.written}"
-        p_periodEnd = x_saved.years[x_year].rows.period_end
-        p_gap = figures.Gap(
-            x_row.row_name, x_year, p_periodEnd, figures.NEEDS_REVIEW, p_reason
+        return buildNoValue(
+            x_row.row_name,
+            x_year,
+            x_saved.years[x_year].rows.period_end,
+            figures.NEEDS_REVIEW,
+            f"数値として読めない：{x_row.written}",
         )
-        return figures.Figure(None, figures.NEEDS_REVIEW, p_reason, gaps=(p_gap,))
     p_amount = Decimal(x_row.value or 0)
     p_source = figures.RowSource(
-        x_item,
+        x_label,
         x_row.row_name,
         p_amount,
         x_row.doc_id,
@@ -250,14 +258,13 @@ def longTermLeasePart(x_saved: SavedCompany, x_year: int) -> figures.Figure:
     p_lease = itemPart(x_saved, x_year, LEASE)
     if p_year is None or p_lease.value == 0:
         return p_lease
-    p_gap = figures.Gap(
+    return buildNoValue(
         "長期のリース債務",
         x_year,
         p_year.rows.period_end,
         figures.MISSING,
         NO_LONG_TERM_LEASE,
     )
-    return figures.Figure(None, figures.MISSING, NO_LONG_TERM_LEASE, gaps=(p_gap,))
 
 
 def isLongTermLeaseSchedule(x_row) -> bool:
