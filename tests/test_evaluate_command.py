@@ -1,16 +1,22 @@
-"""004: 表示の丸め、表、実行の結果の形、会社ごとの文書（004-SPEC-19、29）。"""
+"""004: 表示の丸め、表、実行の結果の形、会社ごとの文書、命令（004-SPEC-01、19、29）。"""
 
+import socket
+import sqlite3
+import time
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from assethub import __main__ as entry
+from assethub import config
 from assethub.clock import JST
 from assethub.data import item_result
 from assethub.data.items import ITEMS
 from assethub.evaluate import (
+    cli,
     company_report,
     comparison,
     figures,
@@ -19,6 +25,8 @@ from assethub.evaluate import (
     overview_report,
     rules,
     run,
+    saved,
+    service,
     valuation,
 )
 from tests import evaluate_builders as builders
@@ -1268,3 +1276,465 @@ def test_004_SPEC_37_nothing_to_remove_before_the_first_run(tmp_path):
     output.removeLeftovers(p_evaluateDir)
 
     assert not p_evaluateDir.exists()
+
+
+# 004-AC-01-01 の9社。
+NINE_COMPANIES = {
+    "8035": ("架空装置", "電気機器"),
+    "5803": ("架空電線1", "非鉄金属"),
+    "5802": ("架空電線2", "非鉄金属"),
+    "5801": ("架空電線3", "非鉄金属"),
+    "5016": ("架空金属4", "非鉄金属"),
+    "8316": ("架空銀行", "銀行業"),
+    "9433": ("架空通信", "情報・通信業"),
+    "8136": ("架空雑貨", "卸売業"),
+    "7202": ("架空自動車", "輸送用機器"),
+}
+ONE_COMPANY = {"8035": ("架空装置", "電気機器")}
+# fakeClock の時刻の実行のフォルダ。
+FOLDER_NAME = "2026-12-22_100000"
+USAGE_LINE = "python -m assethub evaluate <証券コード>..."
+
+
+def buildContext(x_contextDir, x_ruleChanges=None):
+    x_contextDir.mkdir()
+    builders.buildReportRules(x_contextDir, x_ruleChanges)
+
+
+def buildDeps(x_root, x_clock, x_companies, x_ruleChanges=None, x_changes=None):
+    """x_root の下に保存データとルールを作った service.Deps。"""
+    saveReportCompanies(x_root / "data", x_companies, x_changes)
+    buildContext(x_root / "context", x_ruleChanges)
+    return service.Deps(x_root / "data", x_root / "context", x_clock)
+
+
+def runCommand(x_deps, *x_codes):
+    return entry.main(["evaluate", *x_codes], x_deps)
+
+
+def getFolder(x_root, x_name=FOLDER_NAME):
+    return x_root / "data" / "evaluate" / x_name
+
+
+def readText(x_folder, x_name):
+    return (x_folder / x_name).read_text(encoding="utf-8")
+
+
+def listSummaryCodes(x_summary):
+    """会社の一覧の表の、証券コードの欄。"""
+    p_section = getSection(x_summary, "## 会社の一覧")
+    p_rows = [line for line in p_section.splitlines() if line.startswith("| ")]
+    # 見出しの行と区切りの行を除く。
+    return [line.split(" | ")[0].removeprefix("| ") for line in p_rows[2:]]
+
+
+def listTree(x_root):
+    return sorted(str(path.relative_to(x_root)) for path in x_root.rglob("*"))
+
+
+def replaceRule(x_contextDir, x_old, x_new):
+    p_path = x_contextDir / rules.PARAMS_FILE
+    p_text = p_path.read_text(encoding="utf-8")
+    assert p_text.count(x_old) == 1
+    p_path.write_text(p_text.replace(x_old, x_new), encoding="utf-8")
+
+
+def test_004_AC_01_01_nine_companies_get_reports_and_the_summary(
+    tmp_path, fakeClock, capsys
+):
+    p_deps = buildDeps(tmp_path, fakeClock, NINE_COMPANIES)
+
+    p_code = runCommand(p_deps, *NINE_COMPANIES)
+
+    p_folder = getFolder(tmp_path)
+    assert p_code == 0
+    assert listNames(tmp_path / "data" / "evaluate") == [FOLDER_NAME]
+    assert listNames(p_folder) == sorted(
+        [
+            "summary.md",
+            "comparison.md",
+            *(f"company-{code}.md" for code in NINE_COMPANIES),
+        ]
+    )
+    p_output = capsys.readouterr()
+    assert p_output.out.splitlines() == [
+        "成功9件、失敗0件",
+        f"結果のフォルダ: {p_folder}",
+    ]
+    assert p_output.err == ""
+    p_summary = readText(p_folder, "summary.md")
+    assert listSummaryCodes(p_summary) == list(NINE_COMPANIES)
+
+
+def test_004_AC_12_01_the_command_writes_items_5_6_and_8_of_nine_companies(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, NINE_COMPANIES)
+
+    runCommand(p_deps, *NINE_COMPANIES)
+
+    p_folder = getFolder(tmp_path)
+    assert len(listSummaryCodes(readText(p_folder, "summary.md"))) == 9
+    for code, (_, sector) in NINE_COMPANIES.items():
+        p_report = readText(p_folder, f"company-{code}.md")
+        assert "| PL-1 |" in getChapter(p_report, 6)
+        assert "- 適正価格：" in getChapter(p_report, 8)
+        assert (NO_PEERS in getChapter(p_report, 5)) == (sector != "非鉄金属")
+
+
+def test_004_AC_01_02_a_run_needs_no_network_and_no_keys(
+    tmp_path, fakeClock, monkeypatch
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    for name in ("JQUANTS_API_KEY", "EDINET_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    p_calls = []
+
+    def failNetwork(*x_args, **x_kwargs):
+        p_calls.append(x_args)
+        raise OSError("通信できない")
+
+    monkeypatch.setattr(socket, "getaddrinfo", failNetwork)
+    monkeypatch.setattr(socket.socket, "connect", failNetwork)
+    monkeypatch.setattr(socket.socket, "connect_ex", failNetwork)
+
+    p_code = runCommand(p_deps, "8035")
+
+    assert p_code == 0
+    assert p_calls == []
+    assert (getFolder(tmp_path) / "company-8035.md").is_file()
+
+
+def test_004_AC_01_03_one_company_gets_its_report_and_a_one_line_summary(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+
+    p_code = runCommand(p_deps, "8035")
+
+    p_folder = getFolder(tmp_path)
+    assert p_code == 0
+    assert listNames(p_folder) == ["company-8035.md", "comparison.md", "summary.md"]
+    assert listSummaryCodes(readText(p_folder, "summary.md")) == ["8035"]
+
+
+def test_004_AC_31_01_a_repeated_code_is_evaluated_once(tmp_path, fakeClock, capsys):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+
+    p_code = runCommand(p_deps, "8035", "8035")
+
+    p_folder = getFolder(tmp_path)
+    assert p_code == 0
+    assert "成功1件、失敗0件" in capsys.readouterr().out.splitlines()
+    p_summary = readText(p_folder, "summary.md")
+    assert listSummaryCodes(p_summary) == ["8035"]
+    assert "- 指定した証券コード：8035" in p_summary.splitlines()
+    # 同じ会社の2行を、同じ業種の2社と数えない。
+    assert NO_PEERS in readText(p_folder, "comparison.md")
+
+
+@pytest.mark.parametrize("x_codes", [(), ("--all",), ("8035", "-v")])
+def test_004_AC_31_02_wrong_arguments_show_the_usage_and_create_nothing(
+    tmp_path, fakeClock, capsys, x_codes
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    p_before = listTree(tmp_path)
+
+    p_code = runCommand(p_deps, *x_codes)
+
+    p_output = capsys.readouterr()
+    assert p_code == 2
+    assert p_output.err.splitlines() == [f"使い方: {USAGE_LINE}"]
+    assert p_output.out == ""
+    assert listTree(tmp_path) == p_before
+
+
+def test_004_SPEC_01_wrong_arguments_do_not_build_the_dependencies(monkeypatch):
+    def failBuild():
+        raise AssertionError("書き方の誤りでは、何も用意しない")
+
+    monkeypatch.setattr(cli, "buildDeps", failBuild)
+
+    assert entry.main(["evaluate"]) == 2
+
+
+@pytest.mark.parametrize("x_argv", [[], ["unknown"]])
+def test_004_SPEC_01_the_usage_of_the_program_lists_evaluate(capsys, x_argv):
+    p_code = entry.main(x_argv)
+
+    p_error = capsys.readouterr().err
+    assert p_code == 2
+    assert "python -m assethub data list" in p_error
+    assert USAGE_LINE in p_error
+
+
+def test_004_SPEC_29_unreadable_rule_ends_with_code_1_and_writes_the_results(
+    tmp_path, fakeClock, capsys
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY, x_ruleChanges={"B-501": "{}"})
+
+    p_code = runCommand(p_deps, "8035")
+
+    assert p_code == 1
+    assert "成功1件、失敗0件" in capsys.readouterr().out.splitlines()
+    assert (getFolder(tmp_path) / "company-8035.md").is_file()
+
+
+def test_004_AC_03_01_a_changed_discount_rate_is_used_by_the_next_run(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+
+    runCommand(p_deps, "8035")
+    replaceRule(
+        p_deps.contextDir,
+        "standard: {discount_rate: 0.08",
+        "standard: {discount_rate: 0.09",
+    )
+    runCommand(p_deps, "8035")
+
+    p_prices = []
+    for name in (FOLDER_NAME, f"{FOLDER_NAME}-2"):
+        p_row = getRow(readText(getFolder(tmp_path, name), "summary.md"), "8035")
+        p_prices.append(p_row[11:14])
+    # 適正価格と打診買い価格が変わり、保守的な側の本命価格は変わらない。
+    assert p_prices == [
+        ["1,558円", "1,168円", "737円"],
+        ["1,357円", "1,017円", "737円"],
+    ]
+
+
+def test_004_AC_03_03_the_rate_written_in_the_text_rule_is_not_used(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    p_path = p_deps.contextDir / rules.BUFFETT_FILE
+    p_text = p_path.read_text(encoding="utf-8")
+    p_path.write_text(f"{p_text}### 8-1\n| 割引率 r | 15% | 15% |\n", encoding="utf-8")
+
+    p_code = runCommand(p_deps, "8035")
+
+    assert p_code == 0
+    p_row = getRow(readText(getFolder(tmp_path), "summary.md"), "8035")
+    assert p_row[11:14] == ["1,558円", "1,168円", "737円"]
+
+
+def test_004_AC_22_21_a_changed_threshold_is_used_by_the_next_run(tmp_path, fakeClock):
+    # 営業CF÷当期純利益は毎年 0.95。
+    p_changes = {year: {"operating_cf": 95 * OKU} for year in YEARS}
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY, x_changes=p_changes)
+
+    runCommand(p_deps, "8035")
+    replaceRule(p_deps.contextDir, "min: 0.9}", "min: 1.0}")
+    runCommand(p_deps, "8035")
+
+    p_marks = []
+    for name in (FOLDER_NAME, f"{FOLDER_NAME}-2"):
+        p_report = readText(getFolder(tmp_path, name), "company-8035.md")
+        p_marks.append(getRow(getChapter(p_report, 6), "CF-3")[4])
+    assert p_marks == ["○", "×"]
+
+
+def test_004_AC_13_02_companies_of_different_sectors_are_not_ranked(
+    tmp_path, fakeClock
+):
+    p_companies = {
+        "5803": ("架空電線1", "非鉄金属"),
+        "8035": ("架空装置", "電気機器"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+
+    runCommand(p_deps, *p_companies)
+
+    p_comparison = readText(getFolder(tmp_path), "comparison.md")
+    assert NO_PEERS in p_comparison.splitlines()
+    assert "順位" not in p_comparison
+    assert "中央値" not in p_comparison
+
+
+def test_004_SPEC_30_sectors_of_two_companies_are_compared_without_excluded_ones(
+    tmp_path, fakeClock
+):
+    p_companies = {
+        "8316": ("架空銀行", "銀行業"),
+        "5803": ("架空電線1", "非鉄金属"),
+        "8306": ("架空信託", "銀行業"),
+        "8035": ("架空装置", "電気機器"),
+        "5802": ("架空電線2", "非鉄金属"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+
+    runCommand(p_deps, *p_companies)
+
+    p_comparison = readText(getFolder(tmp_path), "comparison.md")
+    p_sectors = [line for line in p_comparison.splitlines() if line.startswith("## ")]
+    assert p_sectors == ["## 非鉄金属", UNRANKED_TITLE]
+    p_included = getSection(p_comparison, "### 比較に入れた会社")
+    assert [len(listRows(p_included, code)) for code in ("5803", "5802")] == [1, 1]
+    # 付記A と同じく、会社ごとの文書も自社の業種の比較を使う。
+    p_report = readText(getFolder(tmp_path), "company-5803.md")
+    assert "比較：" in getSection(p_report, APPENDIX_A)
+
+
+def test_004_SPEC_27_receivables_are_compared_with_the_median_of_the_sector(
+    tmp_path, fakeClock
+):
+    p_companies = {
+        "5803": ("架空電線1", "非鉄金属"),
+        "5802": ("架空電線2", "非鉄金属"),
+        "9433": ("架空通信", "情報・通信業"),
+    }
+    p_low = {"trade_receivables": 100 * OKU}
+    p_deps = buildDeps(
+        tmp_path, fakeClock, p_companies, x_changes=dict.fromkeys(YEARS, p_low)
+    )
+    p_high = {**REPORT_VALUES, "trade_receivables": 200 * OKU}
+    with builders.openSavedDb(p_deps.dataDir) as p_conn:
+        for year in YEARS:
+            builders.saveYear(p_conn, "5802", date(year + 1, 3, 31), p_high)
+
+    runCommand(p_deps, *p_companies)
+
+    p_marks = []
+    for code in p_companies:
+        p_report = readText(getFolder(tmp_path), f"company-{code}.md")
+        p_marks.append(getRow(getChapter(p_report, 6), "BS-2")[4])
+    assert p_marks == ["○", "×", figures.NOT_JUDGED]
+
+
+def test_004_SPEC_01_all_companies_are_read_in_one_read_only_transaction(
+    tmp_path, fakeClock, monkeypatch
+):
+    p_companies = {
+        "5803": ("架空電線1", "非鉄金属"),
+        "8035": ("架空装置", "電気機器"),
+    }
+    p_deps = buildDeps(tmp_path, fakeClock, p_companies)
+    p_loadCompany = saved.loadCompany
+    p_reads = []
+
+    def recordRead(x_conn, x_companies, x_code):
+        with pytest.raises(sqlite3.OperationalError):
+            x_conn.execute("DELETE FROM company")
+        p_reads.append((x_conn, x_conn.in_transaction))
+        return p_loadCompany(x_conn, x_companies, x_code)
+
+    monkeypatch.setattr(saved, "loadCompany", recordRead)
+
+    runCommand(p_deps, *p_companies)
+
+    assert [isInTransaction for _, isInTransaction in p_reads] == [True, True]
+    assert p_reads[0][0] is p_reads[1][0]
+    # 読み終えたら閉じる。
+    with pytest.raises(sqlite3.ProgrammingError):
+        p_reads[0][0].execute("SELECT 1")
+
+
+def test_004_SPEC_01_the_saved_data_is_not_changed(tmp_path, fakeClock):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    p_dbPath = p_deps.dataDir / "assethub.db"
+    p_before = p_dbPath.read_bytes()
+
+    runCommand(p_deps, "8035")
+
+    assert p_dbPath.read_bytes() == p_before
+    assert listNames(p_deps.dataDir) == ["assethub.db", "evaluate"]
+
+
+def test_004_SPEC_01_the_env_file_is_not_read(tmp_path, fakeClock, monkeypatch, capsys):
+    saveReportCompanies(tmp_path / "data", ONE_COMPANY)
+    buildContext(tmp_path / "context")
+    p_secrets = ("fake-jquants-value", "fake-edinet-value")
+    (tmp_path / ".env").write_text(
+        f"JQUANTS_API_KEY={p_secrets[0]}\nEDINET_API_KEY={p_secrets[1]}\n",
+        encoding="utf-8",
+    )
+
+    def failLoad(*x_args, **x_kwargs):
+        raise AssertionError("設定を読んではいけない")
+
+    monkeypatch.setattr(config, "load_settings", failLoad)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "SystemClock", lambda: fakeClock)
+
+    p_code = entry.main(["evaluate", "8035"])
+
+    assert p_code == 0
+    p_output = capsys.readouterr()
+    p_texts = [p_output.out, p_output.err]
+    p_texts += [
+        path.read_text(encoding="utf-8")
+        for path in (tmp_path / "data").rglob("*")
+        if path.suffix in (".md", ".log")
+    ]
+    for secret in p_secrets:
+        assert all(secret not in text for text in p_texts)
+
+
+def test_004_SPEC_33_two_runs_of_the_same_data_write_the_same_documents(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, NINE_COMPANIES)
+
+    runCommand(p_deps, *NINE_COMPANIES)
+    runCommand(p_deps, *NINE_COMPANIES)
+
+    p_first = readFiles(getFolder(tmp_path))
+    assert len(p_first) == 11
+    assert readFiles(getFolder(tmp_path, f"{FOLDER_NAME}-2")) == p_first
+
+
+def test_004_SPEC_37_leftover_temporary_folders_are_removed_by_a_run(
+    tmp_path, fakeClock
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+    p_leftover = p_deps.dataDir / "evaluate" / ".tmp-old"
+    p_leftover.mkdir(parents=True)
+
+    runCommand(p_deps, "8035")
+
+    assert listNames(p_deps.dataDir / "evaluate") == [FOLDER_NAME]
+
+
+def test_004_SPEC_37_run_continues_when_a_leftover_folder_cannot_be_removed(
+    tmp_path, fakeClock, monkeypatch
+):
+    p_deps = buildDeps(tmp_path, fakeClock, ONE_COMPANY)
+
+    def failRemove(x_evaluateDir):
+        raise PermissionError("使用中")
+
+    monkeypatch.setattr(output, "removeLeftovers", failRemove)
+
+    p_code = runCommand(p_deps, "8035")
+
+    assert p_code == 0
+    assert (getFolder(tmp_path) / "summary.md").is_file()
+    p_log = readText(p_deps.dataDir / "logs", "2026-12-22.log")
+    assert "\t注意\t" in p_log
+    assert "PermissionError" in p_log
+
+
+def test_004_SPEC_29_nine_companies_finish_within_a_minute(tmp_path, fakeClock):
+    """NFR-01。9社×10年度×2,442取引日。"""
+    p_days = []
+    p_day = date(2026, 12, 24)
+    while len(p_days) < 2442:
+        if p_day.weekday() < 5:
+            p_days.append(p_day)
+        p_day -= timedelta(days=1)
+    p_prices = [builders.buildPrice(day) for day in reversed(p_days)]
+    with builders.openSavedDb(tmp_path / "data") as p_conn:
+        for code, (name, sector) in NINE_COMPANIES.items():
+            builders.saveCompany(p_conn, code, name, sector)
+            for year in YEARS:
+                builders.saveYear(p_conn, code, date(year + 1, 3, 31), REPORT_VALUES)
+            builders.savePrices(p_conn, code, p_prices)
+    buildContext(tmp_path / "context")
+    p_deps = service.Deps(tmp_path / "data", tmp_path / "context", fakeClock)
+
+    p_startedAt = time.perf_counter()
+    p_code = runCommand(p_deps, *NINE_COMPANIES)
+
+    assert p_code == 0
+    assert time.perf_counter() - p_startedAt < 60
