@@ -29,8 +29,6 @@ COMPARATORS = {
 YEAR_KEYS = ("judge_years", "pass_years", "border_years")
 # 10年で見る項目が使う、年数のルール。
 LONG_KEYS = ("long_years", "min_long_years")
-# PL-7 が比べる、最初と後の平均の年数。spec の式の値で、common.average_years ではない。
-PROFIT_AVERAGE_YEARS = 3
 # 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
 DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
@@ -240,15 +238,17 @@ def judgeDecreases(x_values: dict, x_ruleValues: dict, x_common: dict):
 
 
 def judgeProfitTrend(x_values: dict, x_ruleValues: dict, x_common: dict):
-    """赤字の年度がなく、後の3年の平均が最初の3年の平均より大きい（PL-7）。"""
+    """赤字の年度がなく、後の平均が最初の平均より大きい（PL-7）。
+
+    平均の年数は common.average_years。
+    """
+    p_averageYears = x_common["average_years"]
     # 年度の数が平均の年数以下だと、2つの組が同じになる。
-    if len(x_values) <= PROFIT_AVERAGE_YEARS:
+    if len(x_values) <= p_averageYears:
         return figures.Figure(None, figures.MISSING, "中央の年度の差が0以下"), False
     p_profits = [x_values[year][0] for year in sorted(x_values)]
     # 同じ年数の平均どうしは、合計で比べられる。
-    p_isGrown = sum(p_profits[-PROFIT_AVERAGE_YEARS:]) > sum(
-        p_profits[:PROFIT_AVERAGE_YEARS]
-    )
+    p_isGrown = sum(p_profits[-p_averageYears:]) > sum(p_profits[:p_averageYears])
     return None, min(p_profits) >= 0 and p_isGrown
 
 
@@ -396,6 +396,7 @@ LONG_RULES = (
         listLabels("net_income"),
         (Measure("当期純利益", figures.YEN, netIncome),),
         judgeProfitTrend,
+        commonKeys=("average_years",),
         shownMeasures=(Measure("1株あたり利益", figures.PRICE, shares.adjustedEps),),
     ),
 )
