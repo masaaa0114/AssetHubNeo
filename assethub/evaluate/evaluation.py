@@ -59,17 +59,24 @@ def evaluateCompany(
             valuation=valuation.valueCompany(x_saved, x_rules),
             isExcluded=p_stop is not None and p_stop[0] == figures.EXCLUDED,
             usedYears=p_usedYears,
-            derivedValues=tuple(
-                figures.Series(
-                    label,
-                    figures.YEN,
-                    tuple((year, calculate(x_saved, year)) for year in p_usedYears),
-                )
-                for label, calculate in DERIVED_VALUES
-            ),
+            derivedValues=buildDerivedValues(x_saved, p_usedYears),
             yearEnds=tuple(shares.listYearEnds(x_saved, p_usedYears)),
             splits=tuple(shares.listSplits(x_saved)),
         )
+
+
+def buildDerivedValues(
+    x_saved: saved.SavedCompany, x_years: tuple[int, ...]
+) -> tuple[figures.Series, ...]:
+    """DERIVED_VALUES の順の、年度ごとの値。"""
+    return tuple(
+        figures.Series(
+            label,
+            figures.YEN,
+            tuple((year, calculate(x_saved, year)) for year in x_years),
+        )
+        for label, calculate in DERIVED_VALUES
+    )
 
 
 def listUsedYears(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> tuple[int, ...]:
