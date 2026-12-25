@@ -39,6 +39,8 @@ YEAR_KEYS = ("judge_years", "pass_years", "border_years")
 HELD = "あり"
 # 10年で見る項目が使う、年数のルール。
 LONG_KEYS = ("long_years", "min_long_years")
+# 比べる相手がない年度の理由（BS-2）。
+ONLY_OWN = "値のある会社が自社だけ"
 # 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
 DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
@@ -1261,9 +1263,9 @@ def listYearsWithoutPeers(
     p_figures = []
     for year in x_judgement.usedYears:
         p_peer = x_peerMedians.get(year)
-        if p_peer is None or p_peer.codes != {x_saved.company.code}:
+        if p_peer is None or not isOnlyOwn(p_peer, x_saved):
             continue
-        p_reason = f"{year}年度は値のある会社が自社だけ"
+        p_reason = f"{year}年度は{ONLY_OWN}"
         p_gap = figures.Gap(
             p_label,
             year,
@@ -1286,15 +1288,20 @@ def listPeerYears(
         p_peer = x_peerMedians.get(year)
         if p_peer is None:
             p_reason = "値のある会社がない"
-        elif p_peer.codes == {x_saved.company.code}:
-            p_reason = "値のある会社が自社だけ"
+        elif isOnlyOwn(p_peer, x_saved):
+            p_reason = ONLY_OWN
         else:
             p_median = figures.Figure(p_peer.median, figures.HAS_VALUE)
             p_peerYears.append(PeerYear(year, p_median, p_peer.codes))
             continue
-        p_gap = figures.Figure(None, figures.MISSING, p_reason)
-        p_peerYears.append(PeerYear(year, p_gap))
+        p_noMedian = figures.Figure(None, figures.MISSING, p_reason)
+        p_peerYears.append(PeerYear(year, p_noMedian))
     return tuple(p_peerYears)
+
+
+def isOnlyOwn(x_peer: PeerMedian, x_saved: saved.SavedCompany) -> bool:
+    """その年度に値のある会社が、自社だけか（004-SPEC-27）。"""
+    return x_peer.codes == {x_saved.company.code}
 
 
 def listCheckedYears(
