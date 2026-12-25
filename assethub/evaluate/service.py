@@ -54,9 +54,7 @@ def runEvaluate(x_deps: Deps, x_codes: list[str]) -> run.EvaluateRun:
         rules=rules.readRules(x_deps.contextDir),
     )
     try:
-        p_companies, p_failures = loadCompanies(
-            x_deps.dataDir / "assethub.db", p_codes
-        )
+        p_companies, p_failures = loadCompanies(x_deps.dataDir / "assethub.db", p_codes)
     except sqlite3.Error:
         p_failures = tuple(
             run.FailedCompany(code, None, None, (NOT_OPENED,)) for code in p_codes
