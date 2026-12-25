@@ -99,7 +99,9 @@ RULE_LINES = {
     "PL-7": "{view: [堀]}",
     "PL-8": "{view: [配分], loss_share: 0.10, max_count: 2}",
     "CF-1": "{view: [堀], above: 0}",
+    "CF-2": "{view: [堀], below: 0.50}",
     "CF-3": "{view: [安全], min: 0.9}",
+    "CF-4": "{view: [配分], min: 1.0}",
 }
 
 

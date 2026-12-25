@@ -21,9 +21,9 @@ NOT_JUDGED_REASON = "同じ業種の指定がない"
 BS_IDS = ["BS-1", "BS-2", "BS-3", "BS-5", "BS-6"]
 BS_IDS += ["BS-9", "BS-10", "BS-11", "BS-12", "BS-14"]
 PL_IDS = ["PL-1", "PL-2", "PL-4", "PL-5", "PL-6", "PL-7", "PL-8"]
-RULE_IDS = [*BS_IDS, *PL_IDS, "CF-1", "CF-3"]
-# 10年で見る項目。
-LONG_IDS = ("BS-3", "BS-6", "BS-12", "PL-7")
+RULE_IDS = [*BS_IDS, *PL_IDS, "CF-1", "CF-2", "CF-3", "CF-4"]
+# 10年で見る項目。CF-4 は年度末ごとの株価が要るので、別に確かめる。
+LONG_IDS = ("BS-3", "BS-6", "BS-12", "PL-7", "CF-2")
 LONG_YEARS = tuple(range(2016, 2026))
 INVENTORY_NOTE = "棚卸資産の行を使った"
 OKU = 100_000_000
@@ -159,7 +159,11 @@ def test_004_SPEC_09_judgements_are_listed_in_rule_order(tmp_path):
         ("純利益・EPSの推移", "×", item_result.HAS_VALUE, ("堀",)),
         ("特別損益の頻度", "○", item_result.HAS_VALUE, ("配分",)),
         ("オーナー・アーニングス", "○", item_result.HAS_VALUE, ("堀",)),
+        # 設備投資 200 は、当期純利益 250 の半分以上。
+        ("設備投資比率", "×", item_result.HAS_VALUE, ("堀",)),
         ("利益の現金化", "○", item_result.HAS_VALUE, ("安全",)),
+        # 株数を書いていないので、時価総額を出せる年度末がない。
+        ("1ドル・テスト", None, item_result.MISSING, ("配分",)),
     ]
 
 
@@ -171,7 +175,7 @@ def test_004_SPEC_09_judgement_keeps_the_recent_series_and_inputs(tmp_path):
     p_results = {
         key: value
         for key, value in p_judgements.items()
-        if key not in (*LONG_IDS, "BS-11")
+        if key not in (*LONG_IDS, "BS-11", "CF-4")
     }
 
     assert [result.inputs for result in p_results.values()] == [
@@ -327,7 +331,7 @@ def test_004_SPEC_07_years_that_are_not_saved_are_missing(tmp_path):
     # BS-11 は直近の年だけを見る。
     assert p_results.pop("BS-11").mark == "○"
     # 10年で見る項目は、値のある年度の数で決まる。
-    for ruleId in LONG_IDS:
+    for ruleId in (*LONG_IDS, "CF-4"):
         assert p_results.pop(ruleId).status == item_result.MISSING
     for result in p_results.values():
         assert result.status == item_result.MISSING
@@ -1479,3 +1483,234 @@ def test_004_SPEC_08_no_recent_year_is_not_judged_as_passing(tmp_path):
     for ruleId in ("PL-8", "CF-1"):
         assert p_results[ruleId].status == item_result.MISSING
         assert p_results[ruleId].mark is None
+
+
+def buildCapex(x_capexes, x_netIncomes=None):
+    """設備投資の支出が x_capexes、当期純利益が x_netIncomes（省くと毎年 100）の会社。"""
+    return buildColumns(
+        capex=[None if capex is None else -capex for capex in x_capexes],
+        net_income=x_netIncomes or [100] * len(LONG_YEARS),
+    )
+
+
+@pytest.mark.parametrize(
+    ("x_lastCapex", "x_mark"), [(140, "×"), (139, "○")], ids=["half", "below-half"]
+)
+def test_004_SPEC_08_capex_total_against_net_income_total(
+    tmp_path, x_lastCapex, x_mark
+):
+    # 年度ごとでは半分を超える年があっても、合計どうしで比べる。
+    p_years = buildCapex([40] * 9 + [x_lastCapex])
+
+    p_result = judge(tmp_path, p_years)["CF-2"]
+
+    assert p_result.mark == x_mark
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.result.value == Decimal(360 + x_lastCapex) / 1000
+    assert p_result.resultLabel == "設備投資の合計÷当期純利益の合計"
+    assert p_result.resultUnit == figures.PERCENT
+    assert p_result.inputs == ("有形固定資産の取得による支出", "当期純利益")
+    assert [(series.label, series.unit) for series in p_result.series] == [
+        ("設備投資", figures.YEN),
+        ("当期純利益", figures.YEN),
+    ]
+    assert p_result.usedYears == LONG_YEARS
+    assert p_result.notes == ()
+
+
+def test_004_SPEC_08_capex_totals_use_years_with_both_values(tmp_path):
+    # 2016年度は当期純利益がないので、設備投資 1000 も足さない。
+    p_years = buildCapex([1000] + [40] * 9, [None] + [100] * 9)
+
+    p_result = judge(tmp_path, p_years)["CF-2"]
+
+    assert p_result.mark == "○"
+    assert p_result.result.value == Decimal("0.4")
+    assert p_result.usedYears == LONG_YEARS[1:]
+    assert p_result.notes == ("9年で計算",)
+
+
+def test_004_AC_33_03_capex_of_only_two_years_is_missing(tmp_path):
+    p_result = judge(tmp_path, buildCapex([None] * 8 + [10, 10]))["CF-2"]
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert p_result.reasons == ("値のある年度が5未満",)
+    assert [gap.year for gap in p_result.gaps] == list(LONG_YEARS[:8])
+
+
+@pytest.mark.parametrize("x_netIncome", [0, -100])
+def test_004_SPEC_10_net_income_total_not_positive_fails_capex_rule(
+    tmp_path, x_netIncome
+):
+    p_years = buildCapex([10] * 10, [x_netIncome] * 10)
+
+    p_result = judge(tmp_path, p_years)["CF-2"]
+
+    assert p_result.mark == "×"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.reasons == ("分母が0以下",)
+
+
+def buildDollar(x_closes, x_years, **x_columns):
+    """(年度の値, 株価)。外の株数は 100 株で、年度末の終値が x_closes の会社。
+
+    内部留保は毎年 10000（当期純利益 11000、配当 1000）。x_columns で項目を差し替える。
+    """
+    p_count = len(x_years)
+    p_columns = {
+        "shares_issued": [110] * p_count,
+        "treasury_share_count": [10] * p_count,
+        "net_income": [11000] * p_count,
+        "dividends_paid": [-1000] * p_count,
+        **x_columns,
+    }
+    p_prices = [
+        builders.buildPrice(date(year + 1, 3, 31), str(close))
+        for year, close in zip(x_years, x_closes, strict=True)
+    ]
+    return buildColumns(x_years, **p_columns), p_prices
+
+
+def judgeDollar(x_dataDir, x_closes, x_years=YEARS, x_changes=None, **x_columns):
+    p_years, p_prices = buildDollar(x_closes, x_years, **x_columns)
+    return judge(x_dataDir, p_years, x_changes, x_prices=p_prices)["CF-4"]
+
+
+@pytest.mark.parametrize(
+    ("x_lastClose", "x_ratio", "x_mark"),
+    [(1400, "1", "○"), (1396, "0.99", "×")],
+    ids=["exactly-one", "below-one"],
+)
+def test_004_AC_22_18_market_cap_growth_against_retained_earnings(
+    tmp_path, x_lastClose, x_ratio, x_mark
+):
+    # 内部留保は最も古い年度末の後の4年で 40000。
+    p_result = judgeDollar(tmp_path, [1000, 1100, 900, 1200, x_lastClose])
+
+    assert p_result.mark == x_mark
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.result.value == Decimal(x_ratio)
+    assert p_result.resultLabel == "時価総額の増加÷内部留保の合計"
+    assert p_result.resultUnit == figures.TIMES
+    assert p_result.inputs == ("年度末の時価総額", "当期純利益", "配当金の支払額")
+    p_marketCaps, p_retained = p_result.series
+    assert (p_marketCaps.label, p_marketCaps.unit) == ("年度末の時価総額", figures.YEN)
+    assert (p_retained.label, p_retained.unit) == ("内部留保", figures.YEN)
+    assert listValues(p_marketCaps)[-1] == x_lastClose * 100
+    assert listValues(p_retained)[-1] == 10000
+    assert p_result.usedYears == YEARS
+    assert p_result.notes == ("5年で計算",)
+
+
+def test_004_AC_22_19_market_cap_of_four_years_is_missing(tmp_path):
+    p_result = judgeDollar(tmp_path, [1000, 1100, 1200, 2000], YEARS[1:])
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert p_result.reasons == ("値のある年度が5未満",)
+
+
+def test_004_AC_22_23_years_without_treasury_share_count_are_not_used(tmp_path):
+    # 2019、2021年度は時価総額を出せないが、内部留保は9年分を足して 90000。
+    p_treasury = [10] * 10
+    p_treasury[3] = p_treasury[5] = None
+    p_closes = [1000] * 9 + [1900]
+
+    p_result = judgeDollar(
+        tmp_path, p_closes, LONG_YEARS, treasury_share_count=p_treasury
+    )
+
+    assert p_result.mark == "○"
+    assert p_result.result.value == 1
+    assert p_result.usedYears == (2016, 2017, 2018, 2020, 2022, 2023, 2024, 2025)
+    assert p_result.notes == ("8年で計算",)
+
+
+def test_004_SPEC_08_retained_earnings_of_the_oldest_year_are_not_needed(tmp_path):
+    p_result = judgeDollar(
+        tmp_path,
+        [1000, 1100, 900, 1200, 1400],
+        net_income=[None, *[11000] * 4],
+        dividends_paid=[None, *[-1000] * 4],
+    )
+
+    assert p_result.mark == "○"
+    assert p_result.gaps == ()
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_value", "x_status", "x_label"),
+    [
+        ("net_income", None, item_result.MISSING, "当期純利益"),
+        ("dividends_paid", None, item_result.MISSING, "配当金の支払額"),
+        (
+            "dividends_paid",
+            item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある"),
+            item_result.NEEDS_REVIEW,
+            "配当金の支払額",
+        ),
+    ],
+    ids=["net-income", "dividends", "needs-review"],
+)
+def test_004_SPEC_08_retained_earnings_between_the_year_ends_are_needed(
+    tmp_path, x_item, x_value, x_status, x_label
+):
+    # 2019年度は時価総額を出せないが、間の年度なので内部留保は要る。
+    p_treasury = [10] * 10
+    p_treasury[3] = None
+    p_values = [11000] * 10 if x_item == "net_income" else [-1000] * 10
+    p_values[3] = x_value
+
+    p_result = judgeDollar(
+        tmp_path,
+        [1000] * 9 + [2000],
+        LONG_YEARS,
+        treasury_share_count=p_treasury,
+        **{x_item: p_values},
+    )
+
+    assert p_result.status == x_status
+    assert p_result.mark is None
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [(x_label, 2019)]
+
+
+@pytest.mark.parametrize("x_dividends", [11000, 12000], ids=["zero", "negative"])
+def test_004_SPEC_10_retained_earnings_total_not_positive_fails(tmp_path, x_dividends):
+    p_result = judgeDollar(
+        tmp_path, [1000, 1100, 900, 1200, 9000], dividends_paid=[-x_dividends] * 5
+    )
+
+    assert p_result.mark == "×"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.reasons == ("分母が0以下",)
+
+
+@pytest.mark.parametrize(
+    ("x_ruleId", "x_line"),
+    [
+        ("CF-2", "{view: [堀], below: 0.90}"),
+        ("CF-4", "{view: [配分], min: 1.1}"),
+    ],
+)
+def test_004_SPEC_08_lines_of_the_total_rules_come_from_the_rules(
+    tmp_path, x_ruleId, x_line
+):
+    p_years, p_prices = buildDollar(
+        [1000, 1100, 900, 1200, 1400], YEARS, capex=[-8800] * 5
+    )
+
+    p_result = judge(tmp_path, p_years, {x_ruleId: x_line}, x_prices=p_prices)
+
+    # 既定の線では CF-2 は ×（0.8）、CF-4 は ○（1.0）。
+    assert p_result[x_ruleId].mark == ("○" if x_ruleId == "CF-2" else "×")
+
+
+def test_004_SPEC_08_one_year_end_has_no_growth_of_market_cap(tmp_path):
+    p_changes = {"min_long_years": 1}
+
+    p_result = judgeDollar(tmp_path, [1000], (YEAR,), p_changes)
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert p_result.reasons == ("年度末が2つ未満",)
