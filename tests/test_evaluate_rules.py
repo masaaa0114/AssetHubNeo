@@ -524,15 +524,25 @@ def test_004_SPEC_05_unknown_items_are_listed_and_the_rest_is_used(tmp_path):
     assert "mid" not in p_rules.get("B-501").values
 
 
-@pytest.mark.parametrize(
-    "x_value", ["低い", '"0.02"', "2e-2", "-0.01", "未定", "[0.02]"]
-)
+@pytest.mark.parametrize("x_value", ["低い", '"0.02"', "2e-2", "未定", "[0.02]"])
 def test_004_AC_29_04_bond_yield_that_is_not_a_number_is_B_501(tmp_path, x_value):
     p_text = changeText("{value: ,", "{value: " + x_value + ",")
 
     p_rules = readText(tmp_path, p_text)
 
     assertStopped(p_rules, ["bond_yield"], "B-501")
+    assert p_rules.isBondYieldMissing is False
+
+
+# 004-SPEC-18 の補足（amendments.md）。マイナスの利回りも数値として使う。
+@pytest.mark.parametrize("x_value", ["-0.001", "-0.01", "-1"])
+def test_004_AC_29_04_negative_bond_yield_is_a_number(tmp_path, x_value):
+    p_text = changeText("{value: ,", "{value: " + x_value + ",")
+
+    p_rules = readText(tmp_path, p_text)
+
+    assert p_rules.problems == ()
+    assert p_rules.get("bond_yield").values == {"value": Decimal(x_value)}
     assert p_rules.isBondYieldMissing is False
 
 
