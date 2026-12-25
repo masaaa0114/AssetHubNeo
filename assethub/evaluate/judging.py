@@ -1,7 +1,7 @@
 """28項目の判定（004-SPEC-07〜10、21、23、26〜28）。
 
-今あるのは、直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、PL-7、
-直近の年を見る BS-11。
+今あるのは、直近の年数を数える項目、10年で見る BS-3、BS-6、BS-12、PL-7、CF-2、
+CF-4、直近の年を見る BS-11。
 計算は figures.exactContext の中で呼ぶ。
 """
 
@@ -295,10 +295,7 @@ def judgeCapexTotal(x_values: dict, x_extras: dict, x_ruleValues: dict, x_common
         for column in zip(*x_values.values(), strict=True)
     ]
     p_ratio = figures.ratio(*p_totals)
-    p_isPassed = (
-        p_ratio.status == figures.HAS_VALUE and p_ratio.value < x_ruleValues["below"]
-    )
-    return p_ratio, p_isPassed
+    return p_ratio, isMet(p_ratio, "below", x_ruleValues)
 
 
 def judgeMarketCapGrowth(
@@ -316,10 +313,7 @@ def judgeMarketCapGrowth(
         figures.Figure(p_increase, figures.HAS_VALUE),
         figures.Figure(p_retained, figures.HAS_VALUE),
     )
-    p_isPassed = (
-        p_ratio.status == figures.HAS_VALUE and p_ratio.value >= x_ruleValues["min"]
-    )
-    return p_ratio, p_isPassed
+    return p_ratio, isMet(p_ratio, "min", x_ruleValues)
 
 
 def judgeInventoryGrowth(
@@ -711,8 +705,11 @@ def judgeLong(
         p_extraGaps, _ = figures.joinGapsAndNotes(p_extraFigures)
         return replace(p_judgement, status=p_extraStatus, gaps=p_extraGaps)
     p_values, p_extraValues = (
-        {year: tuple(figure.value for figure in found) for year, found in by.items()}
-        for by in (p_used, p_extras)
+        {
+            year: tuple(figure.value for figure in found)
+            for year, found in byYear.items()
+        }
+        for byYear in (p_used, p_extras)
     )
     p_result, p_isPassed = x_rule.judge(
         p_values, p_extraValues, p_entry.values, p_common
