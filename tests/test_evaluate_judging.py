@@ -95,18 +95,26 @@ def buildYears(x_changesByYear=None, x_years=YEARS, x_values=VALUES):
     return p_years
 
 
-def judge(x_dataDir, x_valuesByYear, x_changes=None, x_rowsByYear=None, x_prices=None):
+def judge(
+    x_dataDir,
+    x_valuesByYear,
+    x_changes=None,
+    x_rowsByYear=None,
+    x_prices=None,
+    x_sector="卸売業",
+    x_documentVersion="1.0",
+):
     """保存して judgeCompany を呼び、{番号: Judgement} を返す。"""
     p_rowsByYear = x_rowsByYear or {}
     p_prices = x_prices or [builders.buildPrice(date(2026, 3, 31))]
     with builders.openSavedDb(x_dataDir) as p_conn:
-        builders.saveCompany(p_conn, CODE)
+        builders.saveCompany(p_conn, CODE, x_sector=x_sector)
         for year, values in x_valuesByYear.items():
             p_periodEnd = date(year + 1, 3, 31)
             p_rows = p_rowsByYear.get(year, ())
             builders.saveYear(p_conn, CODE, p_periodEnd, values, p_rows)
         builders.savePrices(p_conn, CODE, p_prices)
-    p_rules = builders.buildRules(x_dataDir, x_changes)
+    p_rules = builders.buildRules(x_dataDir, x_changes, x_documentVersion)
     with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
         p_saved = saved.loadCompany(p_conn, store.load_companies(p_conn), CODE)
     with figures.exactContext():
@@ -2197,3 +2205,338 @@ def test_004_SPEC_25_one_year_has_no_growth_of_profit(tmp_path):
     p_result = p_results["CF-6"]
     assert p_result.status == item_result.MISSING
     assert p_result.reasons == ("年度が2つ未満",)
+
+
+# 28項目のどれにも使う数字がある値。
+FULL_VALUES = {**NUMBER_VALUES, **BUYBACK_VALUES}
+# 直近5年を数える項目（同じ業種の指定が要る BS-2 を除く）と、10年で見る項目。
+FIVE_YEAR_IDS = ("BS-1", "BS-5", "BS-9", "BS-10", "BS-14", "PL-1", "PL-2")
+FIVE_YEAR_IDS += ("PL-4", "PL-5", "PL-6", "PL-8", "CF-1", "CF-3")
+TEN_YEAR_IDS = (*LONG_IDS, "CF-4")
+LACKING = (item_result.MISSING, item_result.NEEDS_REVIEW)
+
+
+def judgeFull(x_dataDir, x_years=LONG_YEARS, **x_options):
+    """FULL_VALUES で、年度末の終値が毎年 1,000円の会社の判定。"""
+    p_years = buildYears(x_years=x_years, x_values=FULL_VALUES)
+    p_prices = [builders.buildPrice(date(year + 1, 3, 31)) for year in x_years]
+    return judge(x_dataDir, p_years, x_prices=p_prices, **x_options)
+
+
+def judgeAll(x_dataDir, x_judgements, x_changes=None, x_documentVersion="1.0"):
+    """judgeTotal の結果。"""
+    p_rules = builders.buildRules(x_dataDir, x_changes, x_documentVersion)
+    with figures.exactContext():
+        return judging.judgeTotal(tuple(x_judgements), p_rules)
+
+
+def buildMarked(x_bsMarks, x_plcfMarks, x_safetyIds=()):
+    """BS と PL・CF の番号順に印を付けた28項目。印の文字がない項目は印なし。"""
+    p_judgements = []
+    for ids, marks in ((BS_IDS, x_bsMarks), (RULE_IDS[14:], x_plcfMarks)):
+        for index, ruleId in enumerate(ids):
+            p_mark = marks[index] if index < len(marks) else None
+            p_status = figures.NOT_JUDGED if p_mark is None else item_result.HAS_VALUE
+            p_view = ("安全",) if ruleId in x_safetyIds else ("堀",)
+            p_judgements.append(
+                judging.Judgement(ruleId, ruleId, p_mark, p_status, view=p_view)
+            )
+    return p_judgements
+
+
+def countJudged(x_total):
+    return (
+        x_total.bsPassed,
+        x_total.bsJudged,
+        x_total.plcfPassed,
+        x_total.plcfJudged,
+    )
+
+
+def test_004_AC_04_01_rule_without_its_value_stops_only_that_item(tmp_path):
+    p_changes = {"PL-1": "{view: [堀]}"}
+
+    p_results = judgeFull(tmp_path, x_changes=p_changes)
+
+    p_result = p_results["PL-1"]
+    assert p_result.status == figures.UNREADABLE_RULE
+    assert p_result.mark is None
+    assert p_result.reasons == (
+        "ルールを読み取れない（context/rules-params.yaml、PL-1）",
+    )
+    assert p_results["PL-2"].mark == "○"
+    assert [
+        ruleId
+        for ruleId, result in p_results.items()
+        if result.status == figures.UNREADABLE_RULE
+    ] == ["PL-1"]
+
+
+def test_004_AC_05_01_undecided_value_counts_as_neither(tmp_path):
+    p_decided = judgeAll(tmp_path, judgeFull(tmp_path).values())
+    p_dir = tmp_path / "undecided"
+    p_dir.mkdir()
+    p_changes = {"PL-1": "{view: [堀], min: 未定}"}
+
+    p_results = judgeFull(p_dir, x_changes=p_changes)
+    p_total = judgeAll(p_dir, p_results.values(), p_changes)
+
+    assert p_results["PL-1"].status == figures.UNDECIDED
+    assert p_results["PL-1"].mark is None
+    assert p_total.plcfPassed == p_decided.plcfPassed - 1
+    assert p_total.plcfJudged == p_decided.plcfJudged - 1
+
+
+def test_004_AC_06_01_all_items_have_a_value_or_a_status(tmp_path):
+    p_results = judgeFull(tmp_path)
+
+    assert list(p_results) == RULE_IDS
+    for result in p_results.values():
+        assert result.status
+        assert (result.mark is not None) == (result.status == item_result.HAS_VALUE)
+        for series in result.series:
+            assert tuple(year for year, _ in series.points[-5:]) == YEARS
+
+
+def test_004_AC_06_02_three_years_are_not_filled_up(tmp_path):
+    p_saved = YEARS[-3:]
+
+    p_results = judgeFull(tmp_path, x_years=p_saved)
+
+    for ruleId in (*FIVE_YEAR_IDS, *TEN_YEAR_IDS):
+        assert p_results[ruleId].status == item_result.MISSING
+        assert p_results[ruleId].mark is None
+    for result in p_results.values():
+        for series in result.series:
+            for year, figure in series.points:
+                if year not in p_saved:
+                    assert figure.value is None
+                    assert figure.status == item_result.MISSING
+
+
+def test_004_AC_07_04_complete_values_show_no_lacking_status(tmp_path):
+    p_results = judgeFull(tmp_path)
+
+    for result in p_results.values():
+        assert result.status not in LACKING
+        assert result.gaps == ()
+        for series in result.series:
+            assert [f for _, f in series.points if f.status in LACKING] == []
+    assert judgeAll(tmp_path, p_results.values()).missingCount == 0
+
+
+@pytest.mark.parametrize(
+    "x_sector",
+    ["銀行業", "保険業"],
+    ids=["004-AC-08-01-bank", "004-AC-08-02-insurance"],
+)
+def test_004_AC_08_01_and_004_AC_08_02_excluded_sector_is_not_judged(
+    tmp_path, x_sector
+):
+    p_results = judgeFull(tmp_path, x_sector=x_sector)
+    p_total = judgeAll(tmp_path, p_results.values())
+
+    for result in p_results.values():
+        assert result.status == figures.EXCLUDED
+        assert result.mark is None
+        assert result.result is None
+        assert result.reasons == ()
+        assert result.gaps == ()
+    # 保存した数字の表は出す。
+    assert listValues(p_results["PL-1"].series[0]) == [Decimal("0.5")] * 5
+    assert p_total.status == "対象外"
+    assert countJudged(p_total) == (0, 0, 0, 0)
+    assert p_total.failedSafety == ()
+    assert p_total.excludedCount == 28
+    assert p_total.missingCount == 0
+
+
+def test_004_AC_08_03_other_financing_business_is_judged(tmp_path):
+    p_otherDir = tmp_path / "other"
+    p_otherDir.mkdir()
+    p_usual = judgeFull(tmp_path)
+
+    p_results = judgeFull(p_otherDir, x_sector="その他金融業")
+
+    assert [(r.rule_id, r.mark, r.status) for r in p_results.values()] == [
+        (r.rule_id, r.mark, r.status) for r in p_usual.values()
+    ]
+    assert p_results["PL-1"].mark == "○"
+
+
+def test_004_AC_09_01_eighty_percent_without_safety_failure_is_met(tmp_path):
+    p_marks = "○" * 8 + "×" * 2
+
+    p_total = judgeAll(tmp_path, buildMarked(p_marks, p_marks))
+
+    assert p_total.status == "満たす"
+    assert countJudged(p_total) == (8, 10, 8, 10)
+    assert p_total.failedSafety == ()
+
+
+def test_004_AC_09_02_one_safety_failure_is_not_met(tmp_path):
+    p_marks = "○" * 8 + "×" * 2
+
+    p_total = judgeAll(tmp_path, buildMarked(p_marks, p_marks, ("BS-10",)))
+
+    assert p_total.status == "満たさない"
+    assert p_total.failedSafety == ("BS-10",)
+
+
+@pytest.mark.parametrize(
+    ("x_marks", "x_status"),
+    [
+        ("○" * 7 + "×" * 3, "満たす"),
+        ("○" * 7 + "△" * 3, "満たす"),
+        ("○" * 9 + "×" * 4, "満たさない"),
+    ],
+    ids=["seventy", "triangle-is-not-passed", "below-seventy"],
+)
+def test_004_AC_09_03_pass_rate_of_exactly_seventy_percent(tmp_path, x_marks, x_status):
+    p_full = "○" * 14
+
+    assert judgeAll(tmp_path, buildMarked(x_marks, p_full)).status == x_status
+    assert judgeAll(tmp_path, buildMarked(p_full, x_marks)).status == x_status
+
+
+@pytest.mark.parametrize(
+    ("x_bsMarks", "x_plcfMarks", "x_status"),
+    [
+        ("○" * 6, "○" * 11, "満たす"),
+        ("○" * 4 + "×" * 2, "○" * 11, "満たさない"),
+        ("○" * 5, "○" * 11, "判定できない"),
+        ("○" * 11, "○" * 5, "判定できない"),
+    ],
+    ids=["six", "six-judged-by-rate", "five-bs", "five-plcf"],
+)
+def test_004_AC_09_04_six_judged_items_are_needed_in_each_table(
+    tmp_path, x_bsMarks, x_plcfMarks, x_status
+):
+    p_total = judgeAll(tmp_path, buildMarked(x_bsMarks, x_plcfMarks))
+
+    assert p_total.status == x_status
+
+
+def test_004_AC_23_02_very_bad_values_are_not_counted_in_the_total(tmp_path):
+    p_bad = {
+        "current_assets": 1,
+        "intangible_assets": 1_000_000,
+        "rd_expenses": 100_000,
+    }
+    p_changesByYear = {year: p_bad for year in LONG_YEARS}
+    p_results = judgeNumbers(tmp_path, p_changesByYear)
+
+    p_total = judgeAll(tmp_path, p_results.values())
+
+    p_others = [r for r in p_results.values() if r.rule_id not in NUMBER_IDS]
+    assert countJudged(p_total) == countJudged(judgeAll(tmp_path, p_others))
+    assert p_total.bsJudged + p_total.plcfJudged == sum(
+        r.mark is not None for r in p_others
+    )
+
+
+def test_004_AC_24_02_five_years_are_judged(tmp_path):
+    p_results = judgeFull(tmp_path, x_years=YEARS)
+
+    for ruleId in FIVE_YEAR_IDS:
+        assert p_results[ruleId].status == item_result.HAS_VALUE
+        assert p_results[ruleId].mark is not None
+    for ruleId in TEN_YEAR_IDS:
+        assert p_results[ruleId].status == item_result.HAS_VALUE
+        assert p_results[ruleId].mark is not None
+        assert "5年で計算" in p_results[ruleId].notes
+
+
+def test_004_AC_24_03_three_years_like_5016_are_missing(tmp_path):
+    p_results = judgeFull(tmp_path, x_years=YEARS[-3:], x_sector="非鉄金属")
+    p_total = judgeAll(tmp_path, p_results.values())
+
+    p_lacking = (*FIVE_YEAR_IDS, *TEN_YEAR_IDS)
+    assert [p_results[ruleId].status for ruleId in p_lacking] == (
+        [item_result.MISSING] * len(p_lacking)
+    )
+    assert p_total.status == "判定できない"
+    assert p_total.missingCount == sum(
+        r.status == item_result.MISSING for r in p_results.values()
+    )
+
+
+def test_004_SPEC_14_counts_of_each_view_and_status(tmp_path):
+    p_judgements = [
+        judging.Judgement("BS-1", "a", "○", item_result.HAS_VALUE, view=("安全", "堀")),
+        judging.Judgement("BS-6", "b", "○", item_result.HAS_VALUE, view=("配分",)),
+        judging.Judgement("BS-9", "c", "△", item_result.HAS_VALUE, view=("安全",)),
+        judging.Judgement("PL-1", "d", "○", item_result.HAS_VALUE, view=("堀",)),
+        judging.Judgement("PL-2", "e", None, item_result.MISSING, view=("堀",)),
+    ]
+
+    p_total = judgeAll(tmp_path, p_judgements)
+
+    assert p_total.bsViewPassed == {"堀": 1, "安全": 1, "配分": 1}
+    assert p_total.failedSafety == ()
+    assert (p_total.missingCount, p_total.excludedCount) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("x_line", "x_marks", "x_status"),
+    [
+        ("{pass_rate: 0.80, min_judged: 6}", "○" * 7 + "×" * 3, "満たさない"),
+        ("{pass_rate: 0.70, min_judged: 7}", "○" * 6, "判定できない"),
+        # 下限が0でも、印の付いた項目がなければ判定できない。
+        ("{pass_rate: 0.70, min_judged: 0}", "", "判定できない"),
+    ],
+    ids=["pass-rate", "min-judged", "nothing-judged"],
+)
+def test_004_SPEC_14_the_line_comes_from_the_rules(tmp_path, x_line, x_marks, x_status):
+    p_total = judgeAll(tmp_path, buildMarked(x_marks, x_marks), {"B-310": x_line})
+
+    assert p_total.status == x_status
+
+
+def test_004_SPEC_06_unreadable_total_line_stops_only_the_total(tmp_path):
+    p_changes = {"B-310": "{pass_rate: 七割, min_judged: 6}"}
+    p_results = judgeFull(tmp_path, x_changes=p_changes)
+
+    p_total = judgeAll(tmp_path, p_results.values(), p_changes)
+
+    assert p_results["PL-1"].mark == "○"
+    assert p_total.status == figures.UNREADABLE_RULE
+    assert p_total.plcfJudged > 0
+
+
+@pytest.mark.parametrize(
+    ("x_options", "x_reason"),
+    [
+        (
+            {"x_changes": {"excluded_sectors": "{names: 銀行業}"}},
+            "ルールを読み取れない（context/rules-params.yaml、B-306）",
+        ),
+        (
+            {"x_documentVersion": None},
+            "版を読み取れない（context/buffett-analysis.md）",
+        ),
+    ],
+    ids=["excluded-sectors", "document-version"],
+)
+def test_004_SPEC_13_unreadable_rules_stop_the_financial_judgement(
+    tmp_path, x_options, x_reason
+):
+    p_results = judgeFull(tmp_path, **x_options)
+    p_total = judgeAll(tmp_path, p_results.values(), **x_options)
+
+    for result in p_results.values():
+        assert result.status == figures.UNREADABLE_RULE
+        assert result.mark is None
+        assert result.result is None
+        assert result.reasons == (x_reason,)
+    assert listValues(p_results["PL-1"].series[0]) == [Decimal("0.5")] * 5
+    assert p_total.status == figures.UNREADABLE_RULE
+    assert countJudged(p_total) == (0, 0, 0, 0)
+
+
+def test_004_SPEC_13_excluded_sector_stays_excluded_without_the_document(tmp_path):
+    p_results = judgeFull(tmp_path, x_sector="銀行業", x_documentVersion=None)
+    p_total = judgeAll(tmp_path, p_results.values(), x_documentVersion=None)
+
+    assert {r.status for r in p_results.values()} == {figures.EXCLUDED}
+    assert p_total.status == "対象外"

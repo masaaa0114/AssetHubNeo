@@ -112,16 +112,31 @@ RULE_LINES = {
 }
 
 
-def buildRules(x_contextDir, x_changes=None):
-    """年数と判定のルールを書いた rules-params.yaml を読んだ Rules。
+# spec §3 の対象外の業種と合格ライン。
+SECTION_LINES = {
+    "excluded_sectors": "{names: [銀行業, 保険業]}",
+    "B-310": "{pass_rate: 0.70, min_judged: 6}",
+}
 
-    x_changes は {年数のキーか番号: 書く文字}。
+
+def buildRules(x_contextDir, x_changes=None, x_documentVersion="1.0"):
+    """財務の判定が使うルールのファイルを書いて読んだ Rules。
+
+    x_changes は {年数のキー、番号、excluded_sectors、B-310: 書く文字}。
+    x_documentVersion は buffett-analysis.md の版。None なら版を書かない。
     """
     p_changes = x_changes or {}
     p_common = {key: p_changes.get(key, value) for key, value in COMMON_RULES.items()}
     p_rules = {key: p_changes.get(key, value) for key, value in RULE_LINES.items()}
     p_lines = ["common:", *(f"  {key}: {value}" for key, value in p_common.items())]
     p_lines += ["rules:", *(f"  {key}: {value}" for key, value in p_rules.items())]
+    p_lines += [
+        f"{key}: {p_changes.get(key, value)}" for key, value in SECTION_LINES.items()
+    ]
+    p_header = [] if x_documentVersion is None else [f"version: {x_documentVersion}"]
+    (x_contextDir / rules.BUFFETT_FILE).write_text(
+        "\n".join(["---", *p_header, "---", ""]), encoding="utf-8"
+    )
     (x_contextDir / rules.PARAMS_FILE).write_text(
         "\n".join([*p_lines, ""]), encoding="utf-8"
     )
