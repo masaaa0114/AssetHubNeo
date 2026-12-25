@@ -705,6 +705,25 @@ def findLackingStatus(x_figures: list[figures.Figure]) -> str | None:
     )
 
 
+def buildLongSeries(
+    x_saved: saved.SavedCompany,
+    x_longYears: rules.RuleValues | rules.RuleProblem,
+    x_measures: tuple[Measure, ...],
+) -> tuple[figures.Series, ...]:
+    """直近の long_years 年度の推移。x_measures の順。"""
+    return tuple(
+        indicators.buildSeries(
+            x_saved,
+            x_longYears,
+            measure.label,
+            measure.unit,
+            measure.calculate,
+            "long_years",
+        )
+        for measure in x_measures
+    )
+
+
 def judgeLong(
     x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: LongRule
 ) -> Judgement:
@@ -713,20 +732,10 @@ def judgeLong(
     p_commonEntries = {
         key: x_rules.get(f"common.{key}") for key in (*LONG_KEYS, *x_rule.commonKeys)
     }
-    p_series = tuple(
-        indicators.buildSeries(
-            x_saved,
-            p_commonEntries["long_years"],
-            measure.label,
-            measure.unit,
-            measure.calculate,
-            "long_years",
-        )
-        for measure in (
-            *x_rule.measures,
-            *x_rule.extraMeasures,
-            *x_rule.shownMeasures,
-        )
+    p_series = buildLongSeries(
+        x_saved,
+        p_commonEntries["long_years"],
+        (*x_rule.measures, *x_rule.extraMeasures, *x_rule.shownMeasures),
     )
     p_extraStart = len(x_rule.measures)
     p_extraEnd = p_extraStart + len(x_rule.extraMeasures)
@@ -914,16 +923,8 @@ def judgeBuybacks(
         mark=None,
         status=figures.UNREADABLE_RULE,
         inputs=x_rule.inputs,
-        series=tuple(
-            indicators.buildSeries(
-                x_saved,
-                p_commonEntries["long_years"],
-                measure.label,
-                measure.unit,
-                measure.calculate,
-                "long_years",
-            )
-            for measure in x_rule.measures
+        series=buildLongSeries(
+            x_saved, p_commonEntries["long_years"], x_rule.measures
         ),
         reasons=p_problems,
     )
