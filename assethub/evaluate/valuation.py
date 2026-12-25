@@ -209,9 +209,9 @@ def findStopped(*x_figures) -> figures.Figure | None:
 def calculateSafetyMargin(x_standard, x_fair, x_close) -> figures.Figure:
     """今の株価が標準の価値より何割安いか。高ければマイナス。
 
-    基準オーナー収益が0以下で価格を出さないときは、安全域も出さない。
+    価格を「計算できない」にするときは、安全域も同じ理由で出さない。
     """
-    if x_fair.reason == NO_EARNINGS:
+    if x_fair.reason in (NO_EARNINGS, NO_VALUE):
         return x_fair
     return findStopped(x_standard) or figures.ratio(
         figures.combine(lambda x_value: x_value - x_close, x_standard), x_standard
