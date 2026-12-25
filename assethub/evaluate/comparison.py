@@ -86,24 +86,13 @@ def profitGrowth(x_evaluation, x_rules):
 
 def countLossYears(x_evaluation, x_rules):
     """直近の長い年数のうち、当期純利益が赤字の年度の数。"""
-    p_saved = x_evaluation.saved
-    p_longYears = x_rules.get("common.long_years").values["long_years"]
-    p_minYears = x_rules.get("common.min_long_years").values["min_long_years"]
-    p_profits = [
-        p_saved.item(year, "net_income")
-        for year in indicators.listRecentYears(p_saved, p_longYears)
-    ]
-    p_used = [
-        figure.value for figure in p_profits if figure.status == figures.HAS_VALUE
-    ]
     # 下限が0でも、値のある年度がなければ数えられない。
-    if len(p_used) < max(p_minYears, 1):
-        p_gaps, _ = figures.joinGapsAndNotes(p_profits)
-        return figures.Figure(
-            None, figures.MISSING, f"値のある年度が{p_minYears}未満", p_gaps
-        )
-    p_count = Decimal(sum(profit < 0 for profit in p_used))
-    p_notes = (f"{len(p_used)}年で計算",) if len(p_used) < p_longYears else ()
+    p_profits, p_notes, p_missing = valuation.collectLongProfits(
+        x_evaluation.saved, x_rules, x_leastYears=1
+    )
+    if p_missing is not None:
+        return p_missing
+    p_count = Decimal(sum(profit < 0 for profit in p_profits.values()))
     return figures.Figure(p_count, figures.HAS_VALUE, notes=p_notes)
 
 

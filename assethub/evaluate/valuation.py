@@ -413,28 +413,42 @@ def calculateProfitGrowth(
     x_saved: saved.SavedCompany, x_rules: rules.Rules
 ) -> figures.Figure:
     """当期純利益の年平均の伸び（004-SPEC-08）。"""
-    p_longYears, p_minYears, p_averageYears = (
+    p_averageYears = x_rules.get("common.average_years").values["average_years"]
+    p_profits, p_notes, p_missing = collectLongProfits(x_saved, x_rules)
+    if p_missing is not None:
+        return p_missing
+    return replace(figures.annualGrowth(p_profits, p_averageYears), notes=p_notes)
+
+
+def collectLongProfits(
+    x_saved: saved.SavedCompany, x_rules: rules.Rules, x_leastYears: int = 0
+) -> tuple[dict[int, Decimal], tuple[str, ...], figures.Figure | None]:
+    """直近の長い年数の当期純利益（004-SPEC-08）。
+
+    戻り値は ({年度: 値}, 「〇年で計算」の印, 足りないときの「データ不足」)。
+    値のある年度が min_long_years か x_leastYears に満たなければ、足りないとする。
+    """
+    p_longYears, p_minYears = (
         x_rules.get(f"common.{key}").values[key]
-        for key in ("long_years", "min_long_years", "average_years")
+        for key in ("long_years", "min_long_years")
     )
-    p_profits = {
+    p_figures = {
         year: x_saved.item(year, "net_income")
         for year in indicators.listRecentYears(x_saved, p_longYears)
     }
     p_used = {
         year: figure.value
-        for year, figure in p_profits.items()
+        for year, figure in p_figures.items()
         if figure.status == figures.HAS_VALUE
     }
-    if len(p_used) < p_minYears:
-        p_gaps, _ = figures.joinGapsAndNotes(tuple(p_profits.values()))
-        return figures.Figure(
+    p_notes = (f"{len(p_used)}年で計算",) if len(p_used) < p_longYears else ()
+    p_missing = None
+    if len(p_used) < max(p_minYears, x_leastYears):
+        p_gaps, _ = figures.joinGapsAndNotes(tuple(p_figures.values()))
+        p_missing = figures.Figure(
             None, figures.MISSING, f"値のある年度が{p_minYears}未満", p_gaps
         )
-    p_growth = figures.annualGrowth(p_used, p_averageYears)
-    if len(p_used) < p_longYears:
-        return replace(p_growth, notes=(f"{len(p_used)}年で計算",))
-    return p_growth
+    return p_used, p_notes, p_missing
 
 
 def businessValue(
