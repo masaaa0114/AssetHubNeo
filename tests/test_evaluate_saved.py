@@ -733,6 +733,130 @@ def test_004_SPEC_11_merged_lines_with_lease_do_not_add_lease_again(dataDir):
     assert saved.longTermDebt(p_company, 2025).value == Decimal(300)
 
 
+@pytest.mark.parametrize(
+    ("x_current", "x_noncurrent", "x_total", "x_long", "x_leaseRow"),
+    [
+        # 流動のまとめた行だけがリースを含む。固定のリース負債の行を足す。
+        (
+            (*CURRENT_MERGED, "lease_obligations"),
+            NONCURRENT_MERGED,
+            200 + 300 + 20,
+            300 + 20,
+            "固定のリース負債",
+        ),
+        # 固定のまとめた行だけがリースを含む。流動のリース負債の行を足す。
+        (
+            CURRENT_MERGED,
+            (*NONCURRENT_MERGED, "lease_obligations"),
+            200 + 300 + 10,
+            300,
+            "流動のリース負債",
+        ),
+    ],
+)
+def test_004_AC_25_01_lease_row_of_the_side_without_lease_is_added(
+    dataDir, x_current, x_noncurrent, x_total, x_long, x_leaseRow
+):
+    p_rows = [
+        makeRow(CURRENT_CONCEPT, 200, "流動", x_current),
+        makeRow(NONCURRENT_CONCEPT, 300, "固定", x_noncurrent),
+        *makeLeaseRows(10, 20),
+    ]
+    p_company = loadYear(dataDir, {"lease_obligations": 30}, p_rows, "IFRS")
+
+    p_total = saved.totalDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(x_total)
+    assert [source.row_name for source in p_total.sources] == [
+        "流動",
+        "固定",
+        x_leaseRow,
+    ]
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(x_long)
+
+
+@pytest.mark.parametrize(
+    ("x_standard", "x_concept"),
+    [
+        ("IFRS", "jpigp_cor:BondsPayableNCLIFRS"),
+        ("日本基準", "jppfs_cor:BondsPayable"),
+        ("日本基準", "jppfs_cor:ConvertibleBonds"),
+    ],
+)
+@pytest.mark.parametrize(
+    "x_savedBonds",
+    # まとめた行に隠れて決まらない値と、固定の行と同じ金額の値。
+    [item_result.notWritten(), makeItem(40, "社債の値")],
+)
+def test_004_AC_25_01_noncurrent_bond_row_is_added_once(
+    dataDir, x_standard, x_concept, x_savedBonds
+):
+    # まとめた行は流動だけで社債を含む。固定負債の社債は別の行。
+    p_values = {"long_term_borrowings": 300, "bonds": x_savedBonds}
+    p_rows = [
+        makeMergedRows(200)[0],
+        makeRow(x_concept, 40, "固定の社債"),
+        *makeLeaseRows(10, 20),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, x_standard)
+
+    p_total = saved.totalDebt(p_company, 2025)
+    p_long = saved.longTermDebt(p_company, 2025)
+
+    assert p_total.value == Decimal(200 + 300 + 40 + 10 + 20)
+    assert p_long.value == Decimal(300 + 40 + 20)
+    for figure in (p_total, p_long):
+        assert [
+            (item, amount)
+            for item, rowName, amount, _ in listSources(figure)
+            if rowName == "固定の社債"
+        ] == [("社債の行", 40)]
+
+
+def test_004_SPEC_11_noncurrent_bond_row_that_is_not_a_number_needs_review(dataDir):
+    p_rows = [
+        makeMergedRows()[0],
+        makeRow("jpigp_cor:BondsPayableNCLIFRS", None, "固定の社債", written="※1"),
+        *makeLeaseRows(),
+    ]
+    p_company = loadYear(dataDir, {"long_term_borrowings": 300}, p_rows, "IFRS")
+
+    for figure in (
+        saved.totalDebt(p_company, 2025),
+        saved.longTermDebt(p_company, 2025),
+    ):
+        assert (figure.value, figure.status) == (None, "要確認")
+
+
+def test_004_SPEC_11_bond_row_inside_a_noncurrent_merged_year_is_not_added(dataDir):
+    # 固定のまとめた行がある年度は、社債の行を足さない（二重にしない）。
+    p_rows = makeMergedRows(200, 300) + makeLeaseRows(10, 20)
+    p_rows += [makeRow("jpigp_cor:BondsPayableNCLIFRS", 40, "固定の社債")]
+    p_company = loadYear(dataDir, {"bonds": 40}, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(530)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(320)
+
+
+def test_004_SPEC_11_bonds_outside_a_current_merged_line_are_added_once(dataDir):
+    # 流動のまとめた行が社債を含まない年度は、保存した社債の値だけを足す。
+    p_values = {"long_term_borrowings": 300, "bonds": 40}
+    p_rows = [
+        makeRow(
+            "jpigp_cor:BorrowingsCLIFRS",
+            200,
+            "流動の借入金",
+            ("short_term_borrowings", "current_portion_of_long_term_borrowings"),
+        ),
+        makeRow("jpigp_cor:BondsPayableNCLIFRS", 40, "固定の社債"),
+        *makeLeaseRows(10, 20),
+    ]
+    p_company = loadYear(dataDir, p_values, p_rows, "IFRS")
+
+    assert saved.totalDebt(p_company, 2025).value == Decimal(570)
+    assert saved.longTermDebt(p_company, 2025).value == Decimal(360)
+
+
 def test_004_SPEC_26_one_merged_line_for_both_terms_has_no_long_term(dataDir):
     p_all = (*CURRENT_MERGED, "long_term_borrowings")
     p_rows = [makeRow("CombinedDebt", 500, "社債及び借入金", p_all)]
