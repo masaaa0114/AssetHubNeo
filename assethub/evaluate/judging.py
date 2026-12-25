@@ -510,7 +510,7 @@ def judgeLong(
         result=p_result,
         resultLabel=x_rule.resultLabel,
         resultUnit=x_rule.resultUnit,
-        # 伸びを出せないのは、3年の平均が0以下のとき（004-SPEC-10）。
+        # 伸びを出せないのは、最初か後の平均が0以下のとき（004-SPEC-10）。
         reasons=("分母が0以下",) if p_status == figures.UNCOMPUTABLE else (),
         notes=p_notes,
     )
