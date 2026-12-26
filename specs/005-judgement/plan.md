@@ -74,8 +74,26 @@
 
 - C と D の数は、経営者による分析の数字の行を省いた値です。5016 は書類が2年分だけです。
 - 保存する材料（DB）は5年分の全文です。省くのは作業ファイルだけで、省いた部分と年度を作業ファイルの冒頭に書きます。
-- 経営者による分析の表で、数字の欄が2つ以上ある行は作業ファイルから省き、「数字の行を省いた」と書く。constitution の「AI に財務の数字を読み取らせない」に合わせる。文の中の数字は残るので、指示でも禁じる。
 - `/judge-draft` は、会社ごとに別のサブエージェントに任せ、1社ずつ順に行う。ほかの会社の文章が混ざらず、1社の失敗が次に響かない。
+
+経営者による分析の表は、「数字の欄」が1つでもある行を作業ファイルから省き、「数字の行を省いた」と書きます [確定]（追加-02、追加-08）。constitution の「AI に財務の数字を読み取らせない」に合わせます。「数字の欄」は次の順で決めます（全角と半角をそろえ、空白を除いてから見る）。
+
+1. 欄に「。」があれば文とみなし、数字の欄に数えない。
+2. 欄から次を除く：年度・年月日・期（`2026年3月期`、`2025年度`、`第125期`、`2026/3`）、注の番号（`※1`、`注2`）、項目の番号（`①`、`(1)`、`1.`）。
+3. 数字が1つでも残れば数字の欄とする。符号（△、▲、+、−）、％、括弧、単位の有無や、単位が別の欄にあることは問わない。
+
+| 例 | 扱い |
+| --- | --- |
+| 「前期営業利益 \| 320,663 \| 百万円」「価格対応 \| +360」「USD/JPY \| 150.8円（152.5円）」「ベース経費 \| 2022年度実績比▲200億円」 | 省く |
+| 「2025年3月期 \| 2026年3月期 \| 比較増減」 | 残す（見出しだけで、金額がない） |
+| 「① 資産 \| …前連結会計年度末比2,223億円増加の…となりました。」 | 残す（文） |
+
+有価証券報告書42件で試すと、この章の2,749行を省き、数字を含んで残った表の行は67行で、期の見出し、「2022年度実績比横ばい」のように年度のほかに数字がない行、文だけでした。**表の外の文と、表の中の文にある数字は残ります。** ほかの部分（経営方針の目標、役員の報酬、大株主など）の表も省きません。これらは指示ファイルで書き写しを禁じます。
+
+指示ファイル（`judge-draft.md`）で、AI の文に書くことを禁じる数字は次のとおりです。
+
+- 財務と価格の数字（005-SPEC-10）。
+- 役員の報酬の総額と人数、役員の持株数、大株主の持株比率（005-REQ-31、amendments の 005-SPEC-10）。`finance.management` では、数字を使わず言葉で評価し、数字はプログラムが項目6の表に出すと書く。
 
 ### 1.6 定性評価ファイル
 
@@ -104,6 +122,16 @@
 5. 業種の結論を出す。その業種に失敗の会社が1社でもあれば「投資対象なし」は出さない。
 6. 全部の文書を文字で作り終えてから、`writeRun` で書く。
 
+失敗の会社は、004 の `loadCompanies` が返す理由で分けます。
+
+| 会社 | 区分 | `verdicts.json` と比較 |
+| --- | --- | --- |
+| 保存した財務か株価がない | 「判定できない（データ不足）」。`evaluation` は空で、レポートは作らない | 入れる。前の実行と比べる |
+| 一覧にない、思わぬ失敗 | なし。失敗として理由を出す | 入れない。比べず、理由を出す |
+| `C-201`、`C-203`、`rules-comparison.md` が読めないときの全社 | なし。「ルールを読み取れない」と出す | 入れない。比べず、理由を出す |
+
+ログ（005-SPEC-31）は、`service.py` が `run`、`save-draft`、`confirm` の分を、`fetching.py` が `judge fetch` の分を書きます。どれも始め、終わり、成功、会社ごとの失敗と理由を書き、始めに90日を超えたログを消します。`qualitative.py` はログを持たず、`service.runSaveDraft` と `runConfirm` が呼びます。書けないときは 004 の `SafeLog` が標準エラーに出して続けます。
+
 `list`、`draft`、`save-draft`、`confirm`、`run` は `config.py` を読み込まず、鍵も通信も持たない `Deps` を使います。鍵と通信を持つのは `judge fetch` だけです。
 
 ### 1.9 業種の名前 [確定]（追加-04）
@@ -121,20 +149,20 @@
 | `assethub/judge/sectors.py`（新規） | 33業種の名前、表記のそろえ方、業種の会社の一覧とその文書 | 005-SPEC-01、005-SPEC-02 |
 | `assethub/judge/extraction.py`（新規） | 1つの書類から、6つの文章と4つの数字を取り出す（通信もDBも使わない） | 005-SPEC-05、005-SPEC-06、005-SPEC-07 |
 | `assethub/judge/material_store.py`（新規） | 材料の表を作る、書く、訂正を重ねて読む | 005-SPEC-04、005-SPEC-05、005-SPEC-08 |
-| `assethub/judge/fetching.py`（新規） | 書類の選択、ダウンロード（002 の EDINET の取得処理を呼ぶ）、1社ずつの保存、結果の文書 | 005-SPEC-04、005-SPEC-05、005-SPEC-08、005-SPEC-31 |
+| `assethub/judge/fetching.py`（新規） | 書類の選択、ダウンロード（002 の EDINET の取得処理を呼ぶ）、1社ずつの保存、結果の文書、`judge fetch` のログ | 005-SPEC-04、005-SPEC-05、005-SPEC-08、005-SPEC-31 |
 | `assethub/judge/rules.py`（新規） | 7項目と B-507 の行の読み取り、止まる範囲 | 005-SPEC-18、005-SPEC-24 |
 | `assethub/judge/qualitative.py`（新規） | 定性評価の欄の定義、検査、読み書き、下書きの保存、確定 | 005-SPEC-11、005-SPEC-12、005-SPEC-13、005-SPEC-14、005-SPEC-15、005-SPEC-16、005-SPEC-17 |
-| `assethub/judge/drafting.py`（新規） | 上限の確認、材料の作業ファイル、空の下書き、参考の結果 | 005-SPEC-09 |
+| `assethub/judge/drafting.py`（新規） | 上限の確認、材料の作業ファイル（数字の行を省く。§1.5）、空の下書き、参考の結果 | 005-SPEC-09 |
 | `assethub/judge/criteria.py`（新規） | 買収基準の6つ | 005-SPEC-21 |
 | `assethub/judge/signals.py`（新規） | 決算の合図の5つ | 005-SPEC-22 |
 | `assethub/judge/verdict.py`（新規） | 区分、仮の結果、理由、優れている点と劣っている点、業種の結論 | 005-SPEC-19、005-SPEC-20、005-SPEC-23、005-SPEC-27、005-SPEC-28 |
 | `assethub/judge/history.py`（新規） | `verdicts.json` の読み書き、前の実行との比較 | 005-SPEC-30 |
 | `assethub/judge/company_report.py`（新規） | 会社のレポート（004 の `company_report` の部品を呼ぶ） | 005-SPEC-06、005-SPEC-07、005-SPEC-13、005-SPEC-16、005-SPEC-23、005-SPEC-24、005-SPEC-25、005-SPEC-26、005-SPEC-27 |
 | `assethub/judge/summary_report.py`（新規） | 全体の一覧 | 005-SPEC-03、005-SPEC-16、005-SPEC-20、005-SPEC-28、005-SPEC-29、005-SPEC-30 |
-| `assethub/judge/service.py`（新規） | `judge run` の流れ（§1.8）、ログ、中断の扱い | 005-SPEC-03、005-SPEC-17、005-SPEC-29、005-SPEC-31 |
+| `assethub/judge/service.py`（新規） | `judge run` の流れ（§1.8）、中断の扱い、`run`・`save-draft`・`confirm` のログ | 005-SPEC-03、005-SPEC-11、005-SPEC-14、005-SPEC-17、005-SPEC-29、005-SPEC-31 |
 | `assethub/evaluate/rules.py`、`company_report.py`、`output.py`（変える） | §1.7 の変更 | 005-SPEC-18、005-SPEC-25、005-SPEC-29 |
 | `context/rules-params.yaml`（変える） | spec §3 の7項目を足し、`version` を2にする。人が入れた値（`bond_yield` など）は変えない | 005-SPEC-18 |
-| `.claude/commands/judge-draft.md`（新規） | 下書きの指示。会社ごとのサブエージェント、読んでよいファイル、禁止、ウェブの文章にある指示に従わないこと、失敗しても次へ進むこと | 005-SPEC-10 |
+| `.claude/commands/judge-draft.md`（新規） | 下書きの指示。会社ごとのサブエージェント、読んでよいファイル、005-SPEC-10 の禁止、AI の文に書かない数字（§1.5。役員の報酬、持株、大株主を含む）、ウェブの文章にある指示に従わないこと、失敗しても次へ進むこと | 005-SPEC-10 |
 | `README.md`（変える） | 命令の順（list、fetch、下書き、confirm、run）、初めて使う前に保存データを手でコピーすること、手で直す場所、作り直すと未確定の直しが消えること、`#` の注記が残らないこと | 005-SPEC-10、005-SPEC-14 |
 | `tests/judge_builders.py`（新規） | 架空の書類、材料、定性評価ファイル、保存データを作る道具 | 005-SPEC-03、005-SPEC-05、005-SPEC-12 |
 | `tests/test_judge_*.py`（新規） | §4.1 のテスト | 005-SPEC-01〜005-SPEC-31 |
@@ -149,11 +177,24 @@
 | `judge.cli.main` | 関数 | `(x_argv: list[str], x_deps=None) -> int`（終了コード 0、1、2） | `__main__.py`、005-SPEC-02 |
 | `judge.service.Deps` | 型 | `dataDir: Path, contextDir: Path, clock: Clock`（鍵と通信を持たない） | fetch 以外の全命令 |
 | `judge.service.runJudge` | 関数 | `(x_deps, x_codes) -> JudgeRun` | 005-SPEC-03 |
-| `JudgeRun` | 型 | `evaluateRun, companies: tuple[JudgedCompany, ...], sectors, changes, judgeRules, folder, writeError` | 文書を作るファイル |
-| `JudgedCompany` | 型 | `evaluation, assessment, materials, criteria, signals, verdict, newPeriodMark, hasNewDraft` | 005-SPEC-19〜005-SPEC-27 |
-| `extraction.PARTS` | 定数 | 11個の保存の単位の名前（文章7、数字4）。spec の「役員の状況と報酬」だけを2つに分け、レポートと作業ファイルでは1つの部分として見せる | 005-SPEC-05〜005-SPEC-07 |
+| `judge.service.runSaveDraft`、`runConfirm` | 関数 | `(x_deps, x_code) -> tuple[FieldProblem, ...]`。ログを書き、`qualitative` の同じ仕事を呼ぶ | cli、005-SPEC-11、005-SPEC-14、005-SPEC-31 |
+| `JudgeRun` | 型 | `evaluateRun, companies: tuple[JudgedCompany, ...]（指定の順）, sectors: tuple[SectorOutcome, ...], history: HistoryResult, judgeRules, folder, writeError` | 文書を作るファイル |
+| `JudgedCompany` | 型 | `code, name, sector, evaluation（なければ None）, assessment, materials, criteria: tuple[Finding, ...], signals: tuple[Finding, ...], verdict（なければ None）, failureReasons, newPeriodMark, hasNewDraft`。空になる場合は §1.8 の表 | 005-SPEC-03、005-SPEC-19〜005-SPEC-27 |
+| `SectorOutcome` | 型 | `sector, targets: tuple[str, ...]（「投資対象」の証券コード。割安度の大きい順）, hasNoTargets: bool（「投資対象なし」を出すか）` | 005-SPEC-28 |
+| `HistoryResult` | 型 | `changes: tuple[VerdictChange, ...], newCodes（前の結果がない会社）, skipped（{証券コード: 比べない理由}）, unreadable（{フォルダ名: 理由}）` | 005-SPEC-30 |
+| `VerdictChange` | 型 | `code, before, after, beforeStartedAt, afterStartedAt, beforeRules, afterRules` | 005-SPEC-30 |
+| `criteria.judgeCriteria`、`signals.judgeSignals` | 関数 | `(x_evaluation, x_assessment, x_rules, x_judgeRules) -> tuple[Finding, ...]`（番号の順。基準6つ、合図5つ） | 005-SPEC-21、005-SPEC-22 |
+| `verdict.concludeSectors` | 関数 | `(x_companies) -> tuple[SectorOutcome, ...]` | 005-SPEC-28 |
+| `history.compareWithPrevious` | 関数 | `(x_runsDir, x_startedAt, x_versions, x_companies) -> HistoryResult` | 005-SPEC-30 |
+| `history.buildVerdictsFile` | 関数 | `(x_startedAt, x_versions, x_companies) -> str` | 005-SPEC-29、005-SPEC-30 |
+| `extraction.PARTS` | 定数 | 文章の7つ：`事業の内容`、`事業等のリスク`、`経営方針`、`経営者による分析`、`役員の状況`、`役員の報酬`、`大株主の状況`。数字の4つ：`事業ごとの業績`、`役員報酬の数字`、`役員の持株数`、`大株主の数字`。`役員の状況` と `役員の報酬` は、レポートと作業ファイルでは1つの部分として見せる | 005-SPEC-05〜005-SPEC-07 |
+| `事業ごとの業績` の content | キー名 | `{"single": bool, "segments": [{"name", "sales", "profit", "profit_name"}]}` | 005-SPEC-06 |
+| `役員報酬の数字` の content | キー名 | `{"rows": [{"category", "amount", "people"}]}` | 005-SPEC-07 |
+| `役員の持株数` の content | キー名 | `{"rows": [{"group"（役員、執行役）, "total", "people_total", "people_count"}]}` | 005-SPEC-07 |
+| `大株主の数字` の content | キー名 | `{"rows": [{"name", "ratio"}]}` | 005-SPEC-07 |
+| `drafting.isNumberCell` | 関数 | `(x_text: str) -> bool`（§1.5 の決まり） | 005-SPEC-09 |
 | `extraction.extractParts` | 関数 | `(x_filing: xbrl.Filing, x_zip: bytes) -> dict[str, PartResult]` | fetching |
-| `PartResult` | 型 | `status（値あり／取り出せない）, reason, content`（文章は str。数字は dict で、金額と比率は文字の10進数） | 005-SPEC-05 |
+| `PartResult` | 型 | `status（値あり／取り出せない）, reason, content`（文章は str。数字は下の4つの形の dict。金額、株数、人数、比率は文字の10進数で、値がなければ `null`） | 005-SPEC-05 |
 | `material_store.saveCompany` | 関数 | `(x_conn, x_code, x_documents) -> None`（1トランザクション） | 005-SPEC-08 |
 | `material_store.loadMaterials` | 関数 | `(x_conn, x_code) -> tuple[YearMaterial, ...]`（訂正を重ねた後。新しい順に最大5年。表がなければ空） | drafting、service |
 | `YearMaterial` | 型 | `periodEnd: date, docId: str, parts: dict[str, tuple[PartResult, 出どころの書類ID]]` | 005-SPEC-05〜005-SPEC-07 |
@@ -219,8 +260,9 @@ stateDiagram-v2
 | 表 | 列 | キー |
 | --- | --- | --- |
 | `judge_document` | `doc_id`、`code`、`period_end`、`base_doc_id`（訂正のときだけ、元の書類）、`submitted_at`、`fetched_at` | `doc_id` |
-| `judge_material` | `doc_id`、`part`（部分の名前）、`status`、`reason`、`content`（文章、または数字の JSON。金額は円の整数、比率は10進数の文字） | `doc_id`、`part` |
+| `judge_material` | `doc_id`、`part`（部分の名前）、`status`、`reason`、`content`（文章、または数字の JSON。形は §2.5） | `doc_id`、`part` |
 
+- `period_end`、`submitted_at`、`base_doc_id` は、002 の索引（`edinet_document`）にもある情報を、取得した時点の写しとして持つ。訂正の決算期は索引では空で、元の書類とのつながりも 002 の決まりで求めるため、文章を取り出したときに決めた結果を残す。以後は書き換えない。
 - 表は、`judge fetch` が最初に `CREATE TABLE IF NOT EXISTS` で作る。DB の版（`user_version`）は1のままにする。版を2にすると、`db.connectReadOnly` が版の違う DB を開かないので、移行が済むまで `evaluate` が動かない。
 - `data/assethub.db` がなければ、`judge fetch` はファイルを作らず、`data fetch` の命令を出す。
 - 表がまだないとき、`judge run` と `judge draft` は「材料を取得していない」として扱う。
@@ -262,7 +304,10 @@ stateDiagram-v2
 | 単一の事業の要素がある、事業の値も要素もない、外部売上がない | 7202、8035、8316 の形 |
 | 役員の片方の要素だけない（ある方が残り、ない方の理由が出る）、「うち」の行 | 5801 の形 |
 | 持株数の合計と個人の合計の差が、「1,000株×人数」とちょうど同じ（印なし）と、1株多い（印あり） | 5801、8316 の形 |
-| 材料の作業ファイルに、最新の年は全部、前の4年は4つの部分の違う行だけが入り、経営者による分析の数字の行が入らない | §1.5 |
+| 材料の作業ファイルに、最新の年は全部、前の4年は4つの部分の違う行だけが入る | §1.5 |
+| 経営者による分析の表で、数字の欄が1つの行（「320,663 \| 百万円」「+360」「▲200億円」「12.5％」）と2つの行が作業ファイルに入らない。期の見出しだけの行、「。」のある文、表の外の文は残る。保存した材料には全部残る | §1.5 |
+| 指示ファイルに、財務と価格の数字、役員の報酬、役員の持株数、大株主の持株比率を文に書かない指示が、それぞれある（静的な検査。`test_judge_drafting.py`） | 005-REQ-31、amendments の 005-SPEC-10 |
+| 財務か株価がない会社は `verdicts.json` に入り、一覧にない会社は入らない | §1.8 |
 | 半角の「･」の業種と「証券、商品先物取引業」 | §1.9 |
 | 参考の結果に、金額と実績値が1つも入らない | 005-SPEC-09 |
 | 証券コードに `../` を入れても、`data/judge/` の外を読み書きしない | パスに使うため |
@@ -275,7 +320,7 @@ stateDiagram-v2
 | NFR-02 | 2回実行し、日時と区分の変化の欄を除いて一致 |
 | NFR-03 | 偽の鍵を入れて全命令を実行し、結果、材料、ログ、定性評価ファイル、画面に出ない |
 | NFR-04 | `assethub/judge/` に `float(` と小数の直書きがないことを、構文を読んで調べる |
-| NFR-05 | 89日と91日のログで、91日だけが消える。定性評価ファイルと結果は残る |
+| NFR-05 | `save-draft`、`confirm`（`test_judge_qualitative.py`）、`fetch`（`test_judge_fetching.py`）、`run`（`test_judge_run.py`）のそれぞれで、始め、終わり、成功がログに残り、失敗では会社と理由が残る。89日と91日のログで、91日だけが消える。定性評価ファイル、材料、結果は残る。ログを書けないときも、確定と保存は終わる |
 | NFR-06 | 保存、確定、結果の書き込みの途中で例外と中断を起こし、前のファイルと DB が変わらない |
 
 ### 4.2 人による確認
@@ -285,7 +330,7 @@ stateDiagram-v2
 | H-0 | 本物の保存データで初めて `judge fetch` を使う前に、`data/assethub.db` を手でコピーする [確定]（D-02） | 005-SPEC-04 |
 | H-1 | 5803、9433（訂正あり）、8035（単一の事業）の3社で `judge fetch` と `judge run` を実行し、事業の表、役員の報酬と持株、大株主を、EDINET の書類と見比べる [確定]（D-08） | 005-SPEC-05〜005-SPEC-07 |
 | H-2 | フジクラ（5803）で `/judge-draft` を実行し [確定]（D-08）、全部の欄に下書きが入り、状態が `draft` になるかを見る。許可の確認やフックで止まらないかも見る | 005-AC-06-01 |
-| H-3 | 下書きを読み、財務の数字の書き写しと計算がないか、出典のページが開けるかを見る | 005-AC-09-03 |
+| H-3 | 下書きを読み、財務と価格の数字の書き写しと計算がないか、役員の報酬、持株、大株主の数字が文に入っていないか、出典のページが開けるかを見る | 005-AC-09-03、005-SPEC-10（amendments） |
 | H-4 | 直して確定し、`judge run` のレポートを読む。文章の意味と、確定と下書きの区別が分かるかを見る | 005-AC-18-04 |
 | H-5 | 生ファイルがない書類で `judge fetch` を実行し、実際の EDINET からダウンロードできるかを見る | 005-SPEC-04 |
 | H-6 | 自動バックアップを作っていないことを見る | NFR-07 |
@@ -298,6 +343,8 @@ stateDiagram-v2
 | 案 | 採用しなかった理由 |
 | --- | --- |
 | 数字の行も AI に渡し、指示だけで禁じる | 人が「省く」を選んだ |
+| 数字の欄が2つ以上ある行だけを省く | 「前期営業利益 320,663百万円」のような行が AI に渡る。人が「1つでもあれば省く」を選んだ |
+| 数字の欄を、単位の一覧に合うものだけにする | 試すと、「2022年度実績比▲200億円」や「150.8円（152.5円）」が残った |
 | 1つの会話で全社の下書きをする | 人が会社ごとに分ける方を選んだ。前の会社の文章が混ざる恐れがある |
 | 業種の名前を文字のまま比べる | 6業種が0社になる |
 | 役員の片方がなければ、部分の全体を「取り出せない」にする | 取れた文章まで捨てることになる |
@@ -338,6 +385,11 @@ stateDiagram-v2
 | 2026-12-27 | 「大きく違う」の線は、差が「1,000株×人数」を超えるとき | 千株単位の端数の差を除く。42件で、違いの大きい2件だけに印が付くことを確かめた | AI |
 | 2026-12-27 | 本物のデータの確認は、数字が 5803、9433、8035、下書きが 5803（D-08） | 却下：5803 だけ | 人 |
 | 2026-12-27 | 手で直した未確定の下書きも仕様どおり置き換え、README で注意する（追加-07） | 却下：別のファイルに残す | 人 |
+| 2026-12-27 | 経営者による分析の表は、数字の欄が1つでもあれば行を省く（追加-08） | 却下：2つ以上ある行だけ省く | 人 |
+| 2026-12-27 | 「数字の欄」は、年月・期と、注や項目の番号を除いても数字が残る欄。「。」のある欄は文とみなして残す（§1.5） | 有価証券報告書42件で試し、表の欄に金額や比率が残らない（文を除く）ことを確かめた。却下：単位の一覧で決める | AI |
+| 2026-12-27 | 指示ファイルで、役員の報酬、持株、大株主の数字を文に書くことも禁じ、静的な検査と H-3 で確かめる | 005-REQ-31。計画の確認の指摘（amendments の 005-SPEC-10） | AI |
+| 2026-12-27 | `save-draft` と `confirm` のログは `service.py` が書く | `qualitative.py` を検査と読み書きだけにする。計画の確認の指摘 | AI |
+| 2026-12-27 | 財務か株価がない会社の「判定できない」も `verdicts.json` に入れて比べる | 「判定できない」は4つの区分の1つ（005-SPEC-03、005-SPEC-30） | AI |
 <!-- /EDIT:decision-log -->
 
 ## 7. 質問の記録
@@ -361,4 +413,5 @@ stateDiagram-v2
 | 追加-05 | 役員の状況と報酬の、片方だけ取り出せないとき | 回答 | 「ある方を保存し、ない方は理由を出す」（2026-12-27） |
 | 追加-06 | 役員の持株数の合計が、個人の合計と大きく違うとき | 回答 | 「書類の合計＋印＋個人の合計」（2026-12-27） |
 | 追加-07 | 手で直した未確定の下書きを、作り直しで置き換えてよいか | 回答 | 「仕様どおり置き換え、説明書で注意」（2026-12-27） |
+| 追加-08 | 数字の表を省く線（数字の欄が1つの行も省くか） | 回答 | 「数字の欄が1つでもあれば表の行を省く」（2026-12-27） |
 <!-- /EDIT:questions -->
