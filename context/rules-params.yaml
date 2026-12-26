@@ -47,4 +47,4 @@ B-501:
   standard:     {discount_rate: 0.08, bond_spread: 0.02, growth_cap: 0.10, terminal_growth: 0.02}
   tentative_ratio: 0.75   # 打診買い価格
   main_ratio: 0.67        # 本命価格
-bond_yield: {value: , date: }   # 例: value: 0.02, date: 2026-12-25
+bond_yield: {value: 0.0272, date: 2026-12-25}   # 例: value: 0.02, date: 2026-12-25
