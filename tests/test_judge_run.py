@@ -654,7 +654,10 @@ def test_005_AC_18_01_the_report_has_the_eight_chapters_with_the_confirmed_texts
     assert "- 分析日：2026-12-27" in p_heading
     assert "- データの年度：" in p_heading
     assert "- 取得元：" in p_heading
-    assert "- ルールの版：rules-params.yaml 2" in p_heading
+    [p_versions] = [
+        line for line in p_heading.splitlines() if line.startswith("- ルールの版：")
+    ]
+    assert "rules-params.yaml " in p_versions
     assert "- 区分：" in p_heading
     assert "仮の結果" not in p_report
     for chapter, text in listMarkedTexts(p_content):

@@ -83,6 +83,24 @@ def buildHeading(
     x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
 ) -> list[list[str]]:
     """社名、分析日、データ、ルール、B-310、区分（plan §1.7 の番号30〜34）。"""
+    p_company = x_evaluation.saved.company
+    p_zone = describeZone(x_evaluation.valuation)
+    p_blocks = [
+        [f"# {p_company.name}（{p_company.code}）"],
+        [
+            *listSourceLines(x_run, x_evaluation),
+            f"- B-310（合格ライン）：{x_evaluation.total.status}",
+            f"- 価格の区分：{p_zone}",
+        ],
+    ]
+    p_problems = [*listUnsupported(x_run.rules), *listProblems(x_run.rules)]
+    return [*p_blocks, p_problems] if p_problems else p_blocks
+
+
+def listSourceLines(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[str]:
+    """分析日、データの年度の範囲、取得元、ルールの版。"""
     p_saved = x_evaluation.saved
     p_years = x_evaluation.usedYears
     p_range = f"{p_years[0]}年度〜{p_years[-1]}年度" if p_years else NOTHING
@@ -92,21 +110,12 @@ def buildHeading(
             [p_saved.latestPrice.source],
         ]
     )
-    p_versions = describeVersions(x_run.rules)
-    p_zone = describeZone(x_evaluation.valuation)
-    p_blocks = [
-        [f"# {p_saved.company.name}（{p_saved.company.code}）"],
-        [
-            f"- 分析日：{x_run.startedAt.date().isoformat()}",
-            f"- データの年度：{p_range}",
-            f"- 取得元：{'、'.join(p_sources)}",
-            f"- ルールの版：{p_versions}",
-            f"- B-310（合格ライン）：{x_evaluation.total.status}",
-            f"- 価格の区分：{p_zone}",
-        ],
+    return [
+        f"- 分析日：{x_run.startedAt.date().isoformat()}",
+        f"- データの年度：{p_range}",
+        f"- 取得元：{'、'.join(p_sources)}",
+        f"- ルールの版：{describeVersions(x_run.rules)}",
     ]
-    p_problems = [*listUnsupported(x_run.rules), *listProblems(x_run.rules)]
-    return [*p_blocks, p_problems] if p_problems else p_blocks
 
 
 def describeVersions(x_rules: rules.Rules) -> str:
