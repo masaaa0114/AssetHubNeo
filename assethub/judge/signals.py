@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from assethub.evaluate import figures, indicators, judging, markdown, rules, saved
+from assethub.evaluate import figures, indicators, judging, markdown, saved
 from assethub.judge import criteria
 
 
@@ -32,10 +32,9 @@ def judgeDebt(x_evaluation, x_rules, x_judgeRules):
     if x_evaluation.isExcluded:
         return build(figures.EXCLUDED, criteria.EXCLUDED_BASIS)
     p_entries = (x_rules.get("B-306"), x_judgeRules.get("B-704"))
-    p_problems = [each for each in p_entries if isinstance(each, rules.RuleProblem)]
-    if p_problems:
-        p_texts = [figures.unreadableText(each) for each in p_problems]
-        return build(figures.UNREADABLE_RULE, "、".join(p_texts))
+    p_unreadable = criteria.describeUnreadable(p_entries)
+    if p_unreadable:
+        return build(figures.UNREADABLE_RULE, p_unreadable)
     p_line = p_entries[1].values
     with figures.exactContext():
         p_conditions = (
@@ -88,16 +87,7 @@ def checkDebtRatio(x_saved, x_line):
         if ratio.status == figures.UNCOMPUTABLE
         and x_saved.item(year, "total_liabilities").value > 0
     }
-    p_texts = [
-        f"{year}年度 "
-        + (
-            f"{p_limit}を超える"
-            if year in p_overYears
-            else markdown.formatFigure(ratio, figures.PERCENT)
-        )
-        for year, ratio in p_ratios.items()
-    ]
-    p_basis = f"負債の割合：{'・'.join(p_texts)}"
+    p_basis = formatDebtRatios(p_ratios, p_overYears, p_limit)
 
     p_latest = p_ratios[x_saved.latestYear]
     p_isOver = None
@@ -118,3 +108,17 @@ def checkDebtRatio(x_saved, x_line):
         p_ratios[year].value > p_ratios[year - 1].value for year in p_years[1:]
     )
     return Condition(p_isRising, p_basis)
+
+
+def formatDebtRatios(x_ratios, x_overYears, x_limit):
+    """負債の割合の根拠。x_overYears は、値がないまま線を超える年度。"""
+    p_texts = [
+        f"{year}年度 "
+        + (
+            f"{x_limit}を超える"
+            if year in x_overYears
+            else markdown.formatFigure(ratio, figures.PERCENT)
+        )
+        for year, ratio in x_ratios.items()
+    ]
+    return f"負債の割合：{'・'.join(p_texts)}"

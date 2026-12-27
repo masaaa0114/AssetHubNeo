@@ -74,10 +74,9 @@ def judgeStability(x_evaluation, x_rules, x_judgeRules):
         x_rules.get("common.long_years"),
         x_rules.get("common.min_long_years"),
     )
-    p_problems = [each for each in p_entries if isinstance(each, rules.RuleProblem)]
-    if p_problems:
-        p_texts = [figures.unreadableText(each) for each in p_problems]
-        return build(figures.UNREADABLE_RULE, "、".join(p_texts))
+    p_unreadable = describeUnreadable(p_entries)
+    if p_unreadable:
+        return build(figures.UNREADABLE_RULE, p_unreadable)
     _, p_line, p_long, p_min = p_entries
     p_longYears = p_long.values["long_years"]
     p_minYears = p_min.values["min_long_years"]
@@ -100,6 +99,15 @@ def judgeStability(x_evaluation, x_rules, x_judgeRules):
     if p_count < p_longYears:
         p_reasons = [f"{p_count}年で計算", *p_reasons]
     return build(p_status, "、".join(p_reasons))
+
+
+def describeUnreadable(x_entries):
+    """読めないルールを並べた文。全部読めれば空。"""
+    return "、".join(
+        figures.unreadableText(each)
+        for each in x_entries
+        if isinstance(each, rules.RuleProblem)
+    )
 
 
 def judgeLowDebt(x_evaluation, x_judgeRules):
