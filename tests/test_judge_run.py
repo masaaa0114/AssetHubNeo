@@ -9,12 +9,14 @@ from decimal import Decimal
 import pytest
 
 from assethub import config, db
+from assethub.evaluate import markdown
 from assethub.judge import (
     company_report,
     criteria,
     material_store,
     qualitative,
     service,
+    verdict,
 )
 from tests import evaluate_builders, judge_builders
 
@@ -673,7 +675,8 @@ def test_005_AC_18_01_the_report_has_the_eight_chapters_with_the_confirmed_texts
         assert f"{mark} " in p_first
     assert "堀の総合評価（確定）：深い" in findChapter(p_report, "## 4.")
     assert "（確定）：ある" in findChapter(p_report, "## 4.")
-    assert "（確定）：非該当" in findChapter(p_report, "## 8.")
+    assert "B-703 資本配分と開示：該当しない" in findChapter(p_report, "## 8.")
+    assert "（確定）" in findChapter(p_report, "## 8.")
     assert "### ルールの番号と版" in findChapter(p_report, "## 付記B")
 
 
@@ -1192,3 +1195,205 @@ def test_005_SPEC_07_a_total_far_from_the_persons_is_marked(tmp_path, x_total, x
     )
 
     assert x_row in listChapterLines(tmp_path, "## 6.")
+
+
+SIGNAL_IDS = ("B-703", "B-704", "B-705", "B-706", "B-707")
+
+
+def runReport(x_dataDir, x_code="5801"):
+    """(分析した会社, レポート)。"""
+    p_run = runJudge(x_dataDir, x_code)
+    p_company = p_run.companies[0]
+    return p_company, company_report.buildCompanyReport(p_run, p_company)
+
+
+def listSignalLines(x_report):
+    """項目8の合図の行。{番号: 行の並び}。"""
+    p_lines = findChapter(x_report, "## 8.").splitlines()
+    return {
+        ruleId: [line for line in p_lines if line.startswith(f"  - {ruleId} ")]
+        for ruleId in SIGNAL_IDS
+    }
+
+
+def saveSafetyRule(x_dataDir, x_text="架空の安全域の目安の文"):
+    p_path = x_dataDir / "context" / "buffett-analysis.md"
+    p_text = p_path.read_text(encoding="utf-8")
+    p_row = f"\n\n| B-507 | 確認 | {x_text} |\n"
+    p_path.write_text(p_text + p_row, encoding="utf-8")
+
+
+def test_005_AC_19_01_item_1_counts_the_criteria_and_item_8_has_the_signals(
+    tmp_path,
+):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+
+    p_company, p_report = runReport(tmp_path)
+
+    p_lines = findChapter(p_report, "## 1.").splitlines()
+    assert f"- 買収基準：{criteria.countMet(p_company.criteria)}/6 該当" in p_lines
+    for finding in p_company.criteria:
+        p_head = f"  - {finding.ruleId} {finding.label}："
+        p_shown = [line for line in p_lines if line.startswith(p_head)]
+        if finding.status == "該当":
+            assert p_shown == []
+        else:
+            assert p_shown == [f"{p_head}{finding.status}（{finding.basis}）"]
+    p_signals = listSignalLines(p_report)
+    for finding in p_company.signals:
+        [p_line] = p_signals[finding.ruleId]
+        assert f"{finding.label}：{finding.status}（{finding.basis}）" in p_line
+    p_chapter = findChapter(p_report, "## 8.")
+    assert "- 打診買い価格：" in p_chapter
+    assert "005 で扱う" not in p_report
+    # B-703 と B-707 は、合図として1回だけ出る。
+    assert p_chapter.count("B-703") == 1
+    assert p_chapter.count("B-707") == 1
+
+
+def test_005_AC_19_02_a_signal_without_figures_is_not_enough_data(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+
+    _, p_report = runReport(tmp_path)
+
+    [p_line] = listSignalLines(p_report)["B-705"]
+    assert p_line.startswith("  - B-705 利益剰余金：データ不足（")
+    assert "該当なし" not in p_line
+
+
+def test_005_AC_19_03_unmet_criteria_and_signals_do_not_change_the_verdict(
+    tmp_path,
+):
+    # 落ち込みの線を0にして、横ばいの営業利益を「減った」にする。
+    judge_builders.saveJudgeContext(
+        tmp_path / "context",
+        {"B-450": "{income_drop: 0}"},
+        {"B-310": "{pass_rate: 0.01, min_judged: 1}"},
+    )
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        judge_builders.savePricedCompany(p_conn, "5801", SECTOR)
+    p_content = buildContent("A")
+    p_content["signals"]["B-703"] = {
+        "applies": "該当",
+        "basis": "架空の根拠\n## 架空の2行目",
+    }
+    saveQualitative(tmp_path, "5801", draft=p_content, confirmed=p_content)
+
+    p_company, p_report = runReport(tmp_path)
+
+    assert p_company.verdict.kind == "投資対象"
+    p_heading = findChapter(p_report, "")
+    assert "- 区分：投資対象" in p_heading
+    assert "  - 買収基準 #2 安定した収益力：該当しない（" in p_heading
+    assert "  - 決算の合図 B-703 資本配分と開示：該当（架空の根拠" in p_heading
+    assert "  - #2 安定した収益力：該当しない（" in findChapter(p_report, "## 1.")
+    [p_line] = listSignalLines(p_report)["B-703"]
+    assert p_line == "  - B-703 資本配分と開示：該当（架空の根拠"
+    assert "    ## 架空の2行目）（確定）" in findChapter(p_report, "## 8.")
+    # 根拠の2行目は、章の見出しにしない。
+    assert listHeadings(p_report) == [*CHAPTERS, *APPENDICES]
+
+
+def test_005_AC_22_01_two_companies_of_a_sector_show_their_standing(tmp_path):
+    savePricedData(tmp_path)
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        judge_builders.saveSectorCompany(p_conn, "5802", "架空の5802社", SECTOR)
+
+    p_run = runJudge(tmp_path, "5801", "5802")
+
+    for company in p_run.companies:
+        p_report = company_report.buildCompanyReport(p_run, company)
+        p_heading = findChapter(p_report, "")
+        assert "- 区分の理由：" in p_heading
+        assert "- 他社より優れている点：" in p_heading
+        assert "- 劣っている点：" in p_heading
+        p_standing = verdict.describeStanding(
+            company.code, p_run.evaluateRun.comparisons
+        )
+        p_items = [*p_standing.strengths, *p_standing.concerns]
+        assert p_items
+        for item in p_items:
+            p_value = markdown.formatFigure(item.value, item.unit)
+            p_median = markdown.formatFigure(item.median, item.unit)
+            p_difference = markdown.formatDifference(item.difference, item.unit)
+            assert (
+                f"  - {item.label}：{p_value}（順位：{item.rank}位、"
+                f"中央値：{p_median}、中央値との差：{p_difference}）"
+            ) in p_heading.splitlines()
+
+
+def test_005_AC_22_02_a_company_without_peers_has_nothing_to_compare(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+
+    p_heading = findChapter(buildReport(tmp_path), "")
+
+    p_lines = p_heading.splitlines()
+    assert "- 他社より優れている点：比べる相手がない" in p_lines
+    assert "- 劣っている点：比べる相手がない" in p_lines
+    assert "- 区分の理由：" in p_lines
+
+
+def test_005_AC_29_01_the_safety_margin_guide_does_not_change_the_prices(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    p_before, p_without = runReport(tmp_path)
+
+    saveSafetyRule(tmp_path)
+    p_company, p_report = runReport(tmp_path)
+
+    p_lines = findChapter(p_report, "## 8.").splitlines()
+    assert "- 安全域の調整の目安（B-507）：架空の安全域の目安の文" in p_lines
+    assert "  - フィルター②（確定）：○" in p_lines
+    assert "  - 堀の深さ（確定）：深い" in p_lines
+    assert listFinance(p_company) == listFinance(p_before)
+    assert p_company.verdict == p_before.verdict
+    for label in ("- 打診買い価格：", "- 本命価格："):
+        [p_old] = [line for line in p_without.splitlines() if line.startswith(label)]
+        assert p_old in p_lines
+
+
+def test_005_AC_29_02_an_unconfirmed_moat_is_not_used(tmp_path):
+    savePricedData(tmp_path)
+    saveSafetyRule(tmp_path)
+    saveQualitative(tmp_path, "5801", status="draft", confirmed="")
+
+    _, p_report = runReport(tmp_path)
+
+    p_lines = findChapter(p_report, "## 8.").splitlines()
+    assert "- 安全域の調整の目安（B-507）：架空の安全域の目安の文" in p_lines
+    assert "  - フィルター②：確定待ち" in p_lines
+    assert "  - 堀の深さ：確定待ち" in p_lines
+
+
+def test_005_SPEC_24_without_the_B_507_row_the_guide_is_unreadable(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+
+    _, p_report = runReport(tmp_path)
+
+    p_line = (
+        "- 安全域の調整の目安："
+        "ルールを読み取れない（context/buffett-analysis.md、B-507）"
+    )
+    assert p_line in findChapter(p_report, "## 8.").splitlines()
+
+
+def test_005_SPEC_25_an_unreadable_assessment_is_not_shown_as_waiting(tmp_path):
+    savePricedData(tmp_path)
+    judge_builders.saveYaml(
+        judge_builders.getQualitativePath(tmp_path, "5801"), "rating: ["
+    )
+
+    _, p_report = runReport(tmp_path)
+
+    p_first = findChapter(p_report, "## 1.").splitlines()
+    for head in ("#4 経営陣", "#5 シンプルな事業"):
+        assert f"  - {head}：読み取れない（定性評価ファイルを読めない）" in p_first
+    p_signals = listSignalLines(p_report)
+    for ruleId in ("B-703", "B-707"):
+        [p_line] = p_signals[ruleId]
+        assert "：読み取れない（定性評価ファイルを読めない）" in p_line
+    p_chapter = findChapter(p_report, "## 8.")
+    assert "  - フィルター②：読み取れない" in p_chapter.splitlines()
+    assert "確定待ち" not in p_chapter

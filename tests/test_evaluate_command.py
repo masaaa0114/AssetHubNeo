@@ -431,6 +431,19 @@ def test_004_SPEC_15_item_8_shows_the_prices_and_the_premises(tmp_path):
         assert line in p_lines
 
 
+def test_005_SPEC_23_item_8_takes_the_signal_lines_in_place_of_the_note(tmp_path):
+    p_run, _ = buildReport(tmp_path)
+    p_evaluation = p_run.evaluations[0]
+    p_title, p_default = company_report.buildPricing(p_run, p_evaluation)
+
+    p_omitted = company_report.buildPricing(p_run, p_evaluation, None)
+    p_given = company_report.buildPricing(p_run, p_evaluation, ["- 架空の合図"])
+
+    assert p_omitted == [p_title, p_default]
+    assert p_default[-1] == "- 決算の合図：005 で扱う"
+    assert p_given == [p_title, [*p_default[:-1], "- 架空の合図"]]
+
+
 @pytest.mark.parametrize(
     ("x_bondYield", "x_date"),
     [
