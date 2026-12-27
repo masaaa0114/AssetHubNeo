@@ -134,11 +134,15 @@ def describeUnknown(x_judgements):
     if figures.UNREADABLE_RULE in p_statuses:
         p_reasons = figures.joinUnique(each.reasons for each in x_judgements)
         return figures.UNREADABLE_RULE, "、".join(p_reasons)
-    # 「値が未定」などは「データ不足」にまとめる（005 spec の3値の扱い）。
-    p_isReview = p_statuses == {figures.NEEDS_REVIEW}
-    p_status = figures.NEEDS_REVIEW if p_isReview else figures.MISSING
     p_texts = [f"{each.rule_id}（{each.status}）" for each in x_judgements]
-    return p_status, f"分からない項目：{'・'.join(p_texts)}"
+    return decideUnknownStatus(p_statuses), f"分からない項目：{'・'.join(p_texts)}"
+
+
+def decideUnknownStatus(x_statuses):
+    """分からない値の状態の集まりから、基準と合図の状態を決める。"""
+    # 「値が未定」などは「データ不足」にまとめる（005 spec の3値の扱い）。
+    p_isReview = x_statuses == {figures.NEEDS_REVIEW}
+    return figures.NEEDS_REVIEW if p_isReview else figures.MISSING
 
 
 def judgeFilter(x_ruleId, x_label, x_filterName, x_field, x_confirmed):
