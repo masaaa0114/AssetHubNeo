@@ -299,6 +299,25 @@ def test_005_AC_32_05_the_size_of_profit_is_a_number_without_a_judgement(
     assert x_text in p_finding.basis
 
 
+@pytest.mark.parametrize(
+    ("x_drop", "x_operating", "x_status", "x_text"),
+    [
+        ("1", None, "該当", "営業利益が前の年から100.0％以上減った年度はない"),
+        ("1", {2025: 0}, "該当しない", "営業利益が100.0％以上減った年度：2025年度"),
+        ("0", None, "該当しない", "営業利益が0.0％以上減った年度：2017年度"),
+    ],
+)
+def test_005_AC_26_02_an_income_drop_without_a_decimal_point_is_used(
+    tmp_path, x_drop, x_operating, x_status, x_text
+):
+    p_changes = {"B-450": f"{{income_drop: {x_drop}}}"}
+
+    p_finding = judgeStability(tmp_path, buildProfits(x_operating), p_changes)
+
+    assert p_finding.status == x_status
+    assert x_text in p_finding.basis
+
+
 # #3〜#6 と該当の数。
 FIVE_YEARS = TEN_YEARS[-5:]
 
