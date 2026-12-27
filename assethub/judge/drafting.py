@@ -97,11 +97,12 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
         else:
             p_codes.append(code)
     p_dbPath = x_deps.dataDir / "assethub.db"
-    p_run = None
+    # 材料がある会社がなければ、計算しない（保存データがないこともある）。
+    p_evaluateRun = None
     try:
         p_companies = loadCompanyMaterials(p_dbPath, p_codes)
         if any(materials for _, materials in p_companies.values()):
-            p_run = calculateEvaluation(x_deps, tuple(p_codes))
+            p_evaluateRun = calculateEvaluation(x_deps, tuple(p_codes))
     except sqlite3.Error as p_err:
         return DraftRun(problems=(f"assethub.db: 読めない: {p_err}",))
 
@@ -121,16 +122,18 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
                 f"python -m assethub judge fetch {code}"
             )
             continue
-        p_failure = next((each for each in p_run.failures if each.code == code), None)
+        p_failure = next(
+            (each for each in p_evaluateRun.failures if each.code == code), None
+        )
         if p_failure is not None and not lacksSavedData(p_failure):
             p_problems.append(f"{code}: {'、'.join(p_failure.reasons)}")
-        p_reference = buildReferenceText(code, p_name, p_run, p_failure)
+        p_reference = buildReferenceText(code, p_name, p_evaluateRun, p_failure)
         try:
             p_paths += writeWorkFiles(p_workDir, code, p_name, p_materials, p_reference)
         except (OSError, UnicodeError) as p_err:
             p_problems.append(f"{code}: 結果を書けない: {p_err}")
-    if p_run is not None:
-        p_problems += map(company_report.describeProblem, p_run.rules.problems)
+    if p_evaluateRun is not None:
+        p_problems += map(company_report.describeProblem, p_evaluateRun.rules.problems)
     return DraftRun(tuple(p_paths), tuple(p_problems))
 
 
