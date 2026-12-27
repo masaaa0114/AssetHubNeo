@@ -3,6 +3,7 @@
 005-SPEC-11〜005-SPEC-13。
 """
 
+import copy
 import os
 import sqlite3
 import uuid
@@ -199,6 +200,63 @@ def saveDraft(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
     except (OSError, UnicodeError) as p_err:
         return (FieldProblem(p_path.name, f"書けない: {p_err}"),)
     return ()
+
+
+def confirm(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
+    """draft を検査し、全部の欄を confirmed に写す。
+
+    空なら成功。失敗のときは何も変えない。ファイルの失敗は、name がファイル名。
+    """
+    if not (x_code.isascii() and x_code.isalnum()):
+        return (FieldProblem(x_code, "証券コードが英数字ではない"),)
+
+    p_path = x_deps.dataDir / "judge" / "qualitative" / f"{x_code}.yaml"
+    try:
+        p_saved = loadMapping(p_path)
+    except UnreadableAssessment as p_err:
+        return (FieldProblem(p_path.name, p_err.reason),)
+    if p_saved is None:
+        return (FieldProblem(p_path.name, "定性評価ファイルがない"),)
+    p_draft = p_saved.get("draft")
+    if not p_draft:
+        return (FieldProblem(p_path.name, "draft がない"),)
+    p_problems = checkAssessment(p_draft)
+    if p_problems:
+        return p_problems
+
+    try:
+        p_periodEnd = findLatestPeriodEnd(x_deps.dataDir, x_code)
+    except sqlite3.Error as p_err:
+        return (FieldProblem("assethub.db", f"読めない: {p_err}"),)
+
+    p_now = x_deps.clock.now().isoformat(timespec="seconds")
+    p_content = dict.fromkeys(FILE_KEYS, "")
+    p_content.update(p_saved)
+    p_content["status"] = "confirmed"
+    p_content["updated_at"] = p_now
+    p_content["confirmed_at"] = p_now
+    p_content["confirmed_period_end"] = p_periodEnd
+    # 同じ値のままだと YAML の参照になり、draft の直しが confirmed に効いてしまう。
+    p_content["confirmed"] = copy.deepcopy(p_draft)
+    try:
+        writeFile(p_path, p_content)
+    except (OSError, UnicodeError) as p_err:
+        return (FieldProblem(p_path.name, f"書けない: {p_err}"),)
+    return ()
+
+
+def findLatestPeriodEnd(x_dataDir: Path, x_code: str) -> str:
+    """保存した財務の最も新しい決算期。保存がなければ空。
+
+    保存データがあるのに読めなければ sqlite3.Error。
+    """
+    p_dbPath = x_dataDir / "assethub.db"
+    if not p_dbPath.exists():
+        return ""
+    with closing(db.connectReadOnly(p_dbPath)) as p_conn:
+        p_years = store.load_years(p_conn, x_code)
+    # load_years は新しい順。
+    return p_years[0].rows.period_end.isoformat() if p_years else ""
 
 
 def findCompanyName(x_dataDir: Path, x_code: str) -> str:
