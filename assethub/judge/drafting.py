@@ -1,12 +1,29 @@
-"""下書きの材料の作業ファイル（005-SPEC-09、plan §1.5）。
+"""下書きの準備と、材料の作業ファイル（005-SPEC-09、plan §1.5）。
 
 省くのは作業ファイルの文章だけで、保存した材料は変えない。
+通信はせず、定性評価ファイルも変えない。
 """
 
 import re
+import sqlite3
 import unicodedata
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 
-from assethub.judge import extraction, material_store
+from assethub import db
+from assethub.data import store
+from assethub.judge import extraction, material_store, qualitative, service
+
+# 下書きを一度に作れる会社の数。
+MAX_COMPANIES = 10
+# 評価の観点。読めなければ下書きを始めない。
+VIEWPOINT_FILE = "buffett-analysis.md"
+# judge draft が作り直す作業ファイルの、証券コードより後ろ。
+MATERIAL_SUFFIX = "-material.md"
+DRAFT_SUFFIX = "-draft.yaml"
+REFERENCE_SUFFIX = "-reference.md"
+WORK_SUFFIXES = (MATERIAL_SUFFIX, DRAFT_SUFFIX, REFERENCE_SUFFIX)
 
 MDA = "経営者による分析"
 # 前の年も載せる部分。
@@ -41,6 +58,125 @@ NOTE_NUMBER = re.compile(
     rf"(?:※|\*|(?<![一-鿿])注)\)?\d{{1,2}}(?![\d.%倍{AMOUNT_UNITS}])"
     rf"(?:[,、]\d{{1,2}}(?![\d,.%倍{AMOUNT_UNITS}]))*"
 )
+
+
+@dataclass(frozen=True)
+class DraftRun:
+    """下書きの準備の結果。problems が空なら失敗はない。"""
+
+    paths: tuple[Path, ...] = ()
+    problems: tuple[str, ...] = ()
+
+
+def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
+    """前の作業ファイルを消し、会社ごとの材料と空の下書きを作る。
+
+    x_codes は重なりのない、MAX_COMPANIES 件以下の証券コード。
+    観点のファイルか保存データが読めないときは、何も消さず、何も作らない。
+    """
+    p_viewpointPath = x_deps.contextDir / VIEWPOINT_FILE
+    try:
+        p_viewpointPath.read_text(encoding="utf-8-sig")
+    except (OSError, ValueError) as p_err:
+        return DraftRun(problems=(f"{p_viewpointPath}: 読めない: {p_err}",))
+
+    p_problems = []
+    p_codes = []
+    for code in x_codes:
+        p_codeProblems = qualitative.checkCode(code)
+        if p_codeProblems:
+            p_problems.append(f"{code}: {p_codeProblems[0].reason}")
+        else:
+            p_codes.append(code)
+    try:
+        p_companies = loadCompanyMaterials(x_deps.dataDir / "assethub.db", p_codes)
+    except sqlite3.Error as p_err:
+        return DraftRun(problems=(f"assethub.db: 読めない: {p_err}",))
+
+    p_workDir = x_deps.dataDir / "judge" / "work"
+    try:
+        removeWorkFiles(p_workDir)
+    except OSError as p_err:
+        # 前の内容が残ると、今回の下書きの材料に混ざる。
+        return DraftRun(problems=(f"前の作業ファイルを消せない: {p_err}",))
+
+    p_paths = []
+    for code in p_codes:
+        p_name, p_materials = p_companies[code]
+        if not p_materials:
+            p_problems.append(
+                f"{code}: 材料を取得していない。先に次の命令を実行してください: "
+                f"python -m assethub judge fetch {code}"
+            )
+            continue
+        try:
+            p_paths += writeWorkFiles(p_workDir, code, p_name, p_materials)
+        except (OSError, UnicodeError) as p_err:
+            p_problems.append(f"{code}: 結果を書けない: {p_err}")
+    return DraftRun(tuple(p_paths), tuple(p_problems))
+
+
+def loadCompanyMaterials(
+    x_dbPath: Path, x_codes: list[str]
+) -> dict[str, tuple[str, tuple[material_store.YearMaterial, ...]]]:
+    """証券コードごとの (社名, 材料)。保存データがなければ、材料はどれも空。
+
+    保存データがあるのに読めなければ sqlite3.Error。
+    """
+    if not x_dbPath.exists():
+        return {code: ("", ()) for code in x_codes}
+    with closing(db.connectReadOnly(x_dbPath)) as p_conn:
+        p_listed = store.load_companies(p_conn)
+        return {
+            code: (
+                p_listed[code].name if code in p_listed else "",
+                material_store.loadMaterials(p_conn, code),
+            )
+            for code in x_codes
+        }
+
+
+def removeWorkFiles(x_workDir: Path) -> None:
+    for suffix in WORK_SUFFIXES:
+        for path in x_workDir.glob(f"*{suffix}"):
+            path.unlink()
+
+
+def writeWorkFiles(
+    x_workDir: Path,
+    x_code: str,
+    x_name: str,
+    x_materials: tuple[material_store.YearMaterial, ...],
+) -> tuple[Path, Path]:
+    """1社の、材料の作業ファイルと空の下書き。"""
+    p_materialPath = x_workDir / f"{x_code}{MATERIAL_SUFFIX}"
+    p_draftPath = x_workDir / f"{x_code}{DRAFT_SUFFIX}"
+    p_text = buildMaterialText(x_code, x_name, x_materials)
+    x_workDir.mkdir(parents=True, exist_ok=True)
+    p_materialPath.write_text(p_text, encoding="utf-8")
+    qualitative.writeFile(p_draftPath, buildBlankDraft())
+    return p_materialPath, p_draftPath
+
+
+def buildBlankDraft() -> dict:
+    """定性評価の欄が全部あって、値が空の下書き。"""
+    p_draft = {}
+    for name, field in qualitative.FIELDS.items():
+        *p_parents, p_key = name.split(".")
+        p_group = p_draft
+        for parent in p_parents:
+            p_group = p_group.setdefault(parent, {})
+        p_group[p_key] = buildBlankValue(name, field)
+    return p_draft
+
+
+def buildBlankValue(x_name: str, x_field: qualitative.FieldSpec) -> str | list:
+    """1つの欄の空の値。推定の値は、要る種類を1件ずつ置く。"""
+    if x_name == qualitative.ESTIMATES_NAME:
+        return [{"kind": kind, "value": "", "source": ""} for kind in x_field.choices]
+    if x_field.kind == "一覧":
+        return [""] * x_field.minCount
+    return ""
 
 
 def isNumberCell(x_text: str) -> bool:

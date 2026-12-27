@@ -12,7 +12,7 @@ from assethub.clock import SystemClock
 from assethub.data import service as data_service
 from assethub.data import store
 from assethub.integrations.http import buildOpener
-from assethub.judge import fetching, qualitative, sectors, service
+from assethub.judge import drafting, fetching, qualitative, sectors, service
 from assethub.masking import mask
 
 # `.env`、config/、context/、data/ はリポジトリの直下
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMMAND_LINE = (
     "python -m assethub judge list <業種名>\n"
     "        python -m assethub judge fetch <証券コード>...\n"
+    "        python -m assethub judge draft <証券コード>...\n"
     "        python -m assethub judge save-draft <証券コード>\n"
     "        python -m assethub judge confirm <証券コード>"
 )
@@ -29,6 +30,8 @@ NOT_SAVED = (
     "企業の一覧が保存されていない。先に次の命令を実行してください: "
     "python -m assethub data list"
 )
+# 証券コードを1つ以上指定する命令。
+MANY_CODE_COMMANDS = ("fetch", "draft")
 # 定性評価ファイルを書く命令の、名前と言葉、実行する関数。
 QUALITATIVE_COMMANDS = {
     command.name: (command, function)
@@ -56,6 +59,8 @@ def main(
         p_fetchDeps = buildFetchDeps() if x_deps is None else x_deps
         return runFetch(p_fetchDeps, x_argv[1:])
     p_deps = buildDeps() if x_deps is None else x_deps
+    if x_argv[0] == "draft":
+        return runDraft(p_deps, x_argv[1:])
     if x_argv[0] in QUALITATIVE_COMMANDS:
         return runQualitative(p_deps, x_argv[1], *QUALITATIVE_COMMANDS[x_argv[0]])
     return runList(p_deps, sectors.findSector(x_argv[1]))
@@ -65,12 +70,12 @@ def findUsageError(x_argv: list[str]) -> str | None:
     """書き方の誤りの理由。誤りがなければ None。"""
     if not x_argv:
         return "命令の語がない"
-    if x_argv[0] not in ("list", "fetch", *QUALITATIVE_COMMANDS):
+    if x_argv[0] not in ("list", *MANY_CODE_COMMANDS, *QUALITATIVE_COMMANDS):
         return f"知らない命令の語: {x_argv[0]}"
     p_args = x_argv[1:]
     if any(p_arg.startswith("-") for p_arg in p_args):
         return "- で始まる指定はない"
-    if x_argv[0] == "fetch":
+    if x_argv[0] in MANY_CODE_COMMANDS:
         return None if p_args else "証券コードを指定してください"
     if x_argv[0] in QUALITATIVE_COMMANDS:
         return None if len(p_args) == 1 else "証券コードを1つ指定してください"
@@ -116,6 +121,24 @@ def runFetch(x_deps: data_service.Deps, x_codes: list[str]) -> int:
         print(f"結果を書けない: {p_run.writeError}", file=sys.stderr)
         return 1
     return 1 if any(company.failures for company in p_run.companies) else 0
+
+
+def runDraft(x_deps: service.Deps, x_codes: list[str]) -> int:
+    """下書きの準備をして、作ったファイルのパスと、失敗の理由を出す。"""
+    # 同じコードは1社に数える。
+    p_codes = list(dict.fromkeys(x_codes))
+    if len(p_codes) > drafting.MAX_COMPANIES:
+        print(
+            f"下書きは1回{drafting.MAX_COMPANIES}社まで。指定は{len(p_codes)}社",
+            file=sys.stderr,
+        )
+        return 2
+    p_run = drafting.prepareDrafts(x_deps, p_codes)
+    for path in p_run.paths:
+        print(f"作業ファイル: {path}")
+    for problem in p_run.problems:
+        print(problem, file=sys.stderr)
+    return 1 if p_run.problems else 0
 
 
 def runQualitative(
