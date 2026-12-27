@@ -1,6 +1,6 @@
 """005-T-10: 定性評価の欄の定義と検査。005-T-11: 読み書きと下書きの保存。
 
-005-T-12: 確定。
+005-T-12: 確定。005-T-13: `judge save-draft` と `judge confirm` の命令。
 """
 
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from assethub import db
-from assethub.judge import qualitative
+from assethub.judge import cli, qualitative
 from tests import evaluate_builders, judge_builders
 
 # spec §3「定性評価の欄」の表の順。
@@ -825,3 +825,248 @@ def test_005_AC_15_02_failed_redraft_keeps_confirmed(tmp_path, monkeypatch, x_fa
                 saveDraft(tmp_path)
 
     assert readSaved(tmp_path).confirmed["rating"] == "A"
+
+
+# ここから 005-T-13: `judge save-draft` と `judge confirm` の命令。
+
+
+def runCommand(x_dataDir, *x_argv):
+    return cli.main(list(x_argv), judge_builders.buildJudgeDeps(x_dataDir))
+
+
+def getLogPath(x_dataDir, x_day="2026-12-27"):
+    return x_dataDir / "logs" / f"{x_day}.log"
+
+
+def readLog(x_dataDir):
+    """ログの行を (重さ, 場所, 内容) にする。"""
+    p_text = getLogPath(x_dataDir).read_text("utf-8")
+    return [tuple(p_line.split("\t")[1:]) for p_line in p_text.splitlines()]
+
+
+def test_005_AC_12_01_commands_save_draft_and_confirm(tmp_path, capsys):
+    saveWork(tmp_path)
+
+    assert runCommand(tmp_path, "save-draft", CODE) == 0
+    assert readSaved(tmp_path).status == "draft"
+    p_path = judge_builders.getQualitativePath(tmp_path, CODE)
+    assert str(p_path) in capsys.readouterr().out
+
+    assert runCommand(tmp_path, "confirm", CODE) == 0
+
+    p_saved = readSaved(tmp_path)
+    assert p_saved.status == "confirmed"
+    assert p_saved.updatedAt == NOW_TEXT
+    p_captured = capsys.readouterr()
+    assert str(p_path) in p_captured.out
+    assert p_captured.err == ""
+
+
+def test_005_AC_07_01_confirm_command_accepts_complete_file(tmp_path):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE, status="draft"))
+
+    assert runCommand(tmp_path, "confirm", CODE) == 0
+
+    assert readSaved(tmp_path).confirmed == judge_builders.buildAssessment()
+
+
+def test_005_AC_11_03_first_company_remains_after_interrupted_second(
+    tmp_path, monkeypatch
+):
+    p_codes = ("1001", "1002", "1003")
+    for code in p_codes:
+        saveWork(tmp_path, x_code=code)
+    assert runCommand(tmp_path, "save-draft", "1001") == 0
+    p_qualitativeDir = tmp_path / "judge" / "qualitative"
+    p_before = takeSnapshot(p_qualitativeDir)
+    p_writeText = Path.write_text
+
+    def writeHalfThenStop(x_path, x_text, *x_args, **x_kwargs):
+        if x_path.suffix != ".tmp":
+            return p_writeText(x_path, x_text, *x_args, **x_kwargs)
+        p_writeText(x_path, x_text[: len(x_text) // 2], *x_args, **x_kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as p_patch:
+        p_patch.setattr(Path, "write_text", writeHalfThenStop)
+        with pytest.raises(KeyboardInterrupt):
+            runCommand(tmp_path, "save-draft", "1002")
+
+    assert takeSnapshot(p_qualitativeDir) == p_before
+    assert list(p_before) == ["1001.yaml"]
+
+
+@pytest.mark.parametrize("x_command", ["save-draft", "confirm"])
+@pytest.mark.parametrize(
+    "x_args", [[], ["5803", "9433"], ["5803", "5803"], ["--all"], ["5803", "-f"]]
+)
+def test_005_SPEC_02_wrong_arguments_exit_2_and_create_nothing(
+    tmp_path, capsys, x_command, x_args
+):
+    saveWork(tmp_path)
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+    p_before = takeSnapshot(tmp_path)
+
+    assert runCommand(tmp_path, x_command, *x_args) == 2
+
+    p_err = capsys.readouterr().err
+    assert "使い方" in p_err
+    assert f"judge {x_command} <証券コード>" in p_err
+    assert takeSnapshot(tmp_path) == p_before
+    assert not (tmp_path / "logs").exists()
+
+
+def test_005_SPEC_11_check_failure_shows_work_file_field_and_reason(tmp_path, capsys):
+    p_work = judge_builders.buildAssessment()
+    p_work["rating"] = "E"
+    p_work["summary"]["concerns"] = ["点", " ", "点"]
+    saveWork(tmp_path, p_work)
+
+    assert runCommand(tmp_path, "save-draft", CODE) == 1
+
+    p_captured = capsys.readouterr()
+    assert p_captured.out == ""
+    assert p_captured.err.splitlines() == [
+        f"{CODE}-draft.yaml rating: 選択肢にない値",
+        f"{CODE}-draft.yaml summary.concerns[2]: 空",
+    ]
+    assert not judge_builders.getQualitativePath(tmp_path, CODE).exists()
+
+
+def test_005_SPEC_15_check_failure_shows_file_field_and_reason(tmp_path, capsys):
+    p_content = judge_builders.buildQualitative(CODE)
+    p_content["draft"]["market"]["estimates"][0]["source"] = ""
+    saveExisting(tmp_path, p_content)
+
+    assert runCommand(tmp_path, "confirm", CODE) == 1
+
+    assert capsys.readouterr().err.splitlines() == [
+        f"{CODE}.yaml market.estimates[1].source: 推定の値に出典がない"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_command", "x_line"),
+    [
+        ("save-draft", f"{CODE}-draft.yaml: 作業ファイルがない"),
+        ("confirm", f"{CODE}.yaml: 定性評価ファイルがない"),
+    ],
+)
+def test_005_SPEC_15_file_failure_shows_file_name_once(
+    tmp_path, capsys, x_command, x_line
+):
+    assert runCommand(tmp_path, x_command, CODE) == 1
+
+    assert capsys.readouterr().err.splitlines() == [x_line]
+
+
+def test_005_SPEC_14_command_does_not_confirm_with_unreadable_saved_data(
+    tmp_path, capsys
+):
+    (tmp_path / "assethub.db").write_text("SQLite ではない" * 100, encoding="utf-8")
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+    p_path = judge_builders.getQualitativePath(tmp_path, CODE)
+    p_before = p_path.read_bytes()
+
+    assert runCommand(tmp_path, "confirm", CODE) == 1
+
+    assert capsys.readouterr().err.startswith("assethub.db: 読めない")
+    assert p_path.read_bytes() == p_before
+
+
+@pytest.mark.parametrize("x_command", ["save-draft", "confirm"])
+def test_005_SPEC_11_command_rejects_code_with_path(tmp_path, capsys, x_command):
+    assert runCommand(tmp_path, x_command, "../5803") == 1
+
+    assert capsys.readouterr().err.splitlines() == [
+        "../5803: 証券コードが英数字ではない"
+    ]
+    assert not (tmp_path / "judge").exists()
+
+
+@pytest.mark.parametrize(
+    ("x_command", "x_done"), [("save-draft", "下書きの保存"), ("confirm", "確定")]
+)
+def test_005_SPEC_31_start_success_and_end_are_logged(tmp_path, x_command, x_done):
+    saveWork(tmp_path)
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+
+    assert runCommand(tmp_path, x_command, CODE) == 0
+
+    assert readLog(tmp_path) == [
+        ("情報", f"judge {x_command}", f"始め: 指定 {CODE}"),
+        ("情報", CODE, f"{x_done} 成功"),
+        ("情報", f"judge {x_command}", "終わり: 成功1件、失敗0件"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_command", "x_fileName"),
+    [("save-draft", f"{CODE}-draft.yaml"), ("confirm", f"{CODE}.yaml")],
+)
+def test_005_SPEC_31_failure_is_logged_with_company_and_reason(
+    tmp_path, x_command, x_fileName
+):
+    p_content = judge_builders.buildAssessment()
+    p_content["rating"] = "E"
+    saveWork(tmp_path, p_content)
+    p_saved = judge_builders.buildQualitative(CODE)
+    p_saved["draft"]["rating"] = "E"
+    saveExisting(tmp_path, p_saved)
+
+    assert runCommand(tmp_path, x_command, CODE) == 1
+
+    assert readLog(tmp_path)[1:] == [
+        ("エラー", CODE, f"{x_fileName} rating: 選択肢にない値"),
+        ("情報", f"judge {x_command}", "終わり: 成功0件、失敗1件"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x_command", "x_target"), [("save-draft", "saveDraft"), ("confirm", "confirm")]
+)
+def test_005_SPEC_31_unexpected_error_is_logged_with_company(
+    tmp_path, monkeypatch, x_command, x_target
+):
+    def failUnexpectedly(x_deps, x_code):
+        raise RuntimeError("架空の失敗")
+
+    monkeypatch.setattr(qualitative, x_target, failUnexpectedly)
+
+    with pytest.raises(RuntimeError):
+        runCommand(tmp_path, x_command, CODE)
+
+    assert readLog(tmp_path)[-1] == ("エラー", CODE, "予想外のエラー: RuntimeError")
+
+
+@pytest.mark.parametrize("x_command", ["save-draft", "confirm"])
+def test_005_SPEC_31_logs_older_than_90_days_are_deleted(tmp_path, x_command):
+    saveWork(tmp_path)
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+    p_oldPath = getLogPath(tmp_path, "2026-09-01")
+    p_newPath = getLogPath(tmp_path, "2026-12-01")
+    p_oldPath.parent.mkdir(parents=True)
+    p_oldPath.write_text("古い\n", encoding="utf-8")
+    p_newPath.write_text("新しい\n", encoding="utf-8")
+
+    assert runCommand(tmp_path, x_command, CODE) == 0
+
+    assert not p_oldPath.exists()
+    assert p_newPath.exists()
+
+
+@pytest.mark.parametrize(
+    ("x_command", "x_status"), [("save-draft", "draft"), ("confirm", "confirmed")]
+)
+def test_005_SPEC_31_command_finishes_when_log_cannot_be_written(
+    tmp_path, capsys, x_command, x_status
+):
+    saveWork(tmp_path)
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE, status="ほかの状態"))
+    # フォルダの場所にファイルがあるので、ログは書けない。
+    (tmp_path / "logs").write_text("", encoding="utf-8")
+
+    assert runCommand(tmp_path, x_command, CODE) == 0
+
+    assert readSaved(tmp_path).status == x_status
+    assert "ログを書けない" in capsys.readouterr().err
