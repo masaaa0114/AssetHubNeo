@@ -113,12 +113,26 @@ def toStoredContent(x_content: str | dict | None) -> str | None:
     return x_content
 
 
-def loadMaterials(x_conn: sqlite3.Connection, x_code: str) -> tuple[YearMaterial, ...]:
-    """決算期の新しい順に最大5年分。材料の表がなければ空。"""
+def hasTables(x_conn: sqlite3.Connection) -> bool:
     p_table = x_conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'judge_document'"
     ).fetchone()
-    if p_table is None:
+    return p_table is not None
+
+
+def loadSavedDocIds(x_conn: sqlite3.Connection, x_code: str) -> set[str]:
+    """保存済みの書類 ID。材料の表がなければ空。"""
+    if not hasTables(x_conn):
+        return set()
+    p_rows = x_conn.execute(
+        "SELECT doc_id FROM judge_document WHERE code = ?", (x_code,)
+    )
+    return {docId for (docId,) in p_rows}
+
+
+def loadMaterials(x_conn: sqlite3.Connection, x_code: str) -> tuple[YearMaterial, ...]:
+    """決算期の新しい順に最大5年分。材料の表がなければ空。"""
+    if not hasTables(x_conn):
         return ()
     p_documents = x_conn.execute(
         "SELECT doc_id, period_end, base_doc_id FROM judge_document WHERE code = ?"
