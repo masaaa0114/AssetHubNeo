@@ -1268,11 +1268,13 @@ def test_005_AC_19_03_unmet_criteria_and_signals_do_not_change_the_verdict(
     # 落ち込みの線を0にして、横ばいの営業利益を「減った」にする。
     judge_builders.saveJudgeContext(
         tmp_path / "context",
-        {"B-450": "{income_drop: 0}"},
+        {"B-450": "{income_drop: 0.0}"},
         {"B-310": "{pass_rate: 0.01, min_judged: 1}"},
     )
     with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
-        judge_builders.savePricedCompany(p_conn, "5801", SECTOR)
+        judge_builders.savePricedCompany(
+            p_conn, "5801", SECTOR, {"operating_income": 150_000}
+        )
     p_content = buildContent("A")
     p_content["signals"]["B-703"] = {
         "applies": "該当",
@@ -1296,9 +1298,12 @@ def test_005_AC_19_03_unmet_criteria_and_signals_do_not_change_the_verdict(
 
 
 def test_005_AC_22_01_two_companies_of_a_sector_show_their_standing(tmp_path):
+    # ROE は 10% と 20%。
     savePricedData(tmp_path)
     with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
-        judge_builders.saveSectorCompany(p_conn, "5802", "架空の5802社", SECTOR)
+        judge_builders.savePricedCompany(
+            p_conn, "5802", SECTOR, {"net_income": 200_000}
+        )
 
     p_run = runJudge(tmp_path, "5801", "5802")
 

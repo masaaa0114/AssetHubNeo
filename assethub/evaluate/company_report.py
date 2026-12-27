@@ -506,9 +506,14 @@ def formatTime(x_time: datetime) -> str:
 
 
 def buildPricing(
-    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+    x_run: run.EvaluateRun,
+    x_evaluation: evaluation.Evaluation,
+    x_signals: list[str] | None = None,
 ) -> list[list[str]]:
-    """項目8（番号53〜59）。"""
+    """項目8（番号53〜59）。
+
+    x_signals は、決算の合図の行（005）。省けば、合図を扱わないことを出す。
+    """
     p_latest = x_evaluation.saved.latestPrice
     p_valuation = x_evaluation.valuation
     p_rates = p_valuation.rates
@@ -565,7 +570,7 @@ def buildPricing(
     p_lines += [
         f"- {PREMISE_TEXT}",
         f"- {ESTIMATE_TEXT}",
-        f"- 決算の合図：{SIGNAL}",
+        *([f"- 決算の合図：{SIGNAL}"] if x_signals is None else x_signals),
     ]
     return [["## 8. 買い時の値段"], p_lines]
 

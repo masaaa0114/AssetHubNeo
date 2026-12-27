@@ -5,12 +5,20 @@
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING
 
 from assethub.evaluate import company_report, figures, markdown
-from assethub.judge import extraction, qualitative, signals, verdict
+from assethub.evaluate import rules as evaluate_rules
+from assethub.judge import (
+    criteria,
+    extraction,
+    qualitative,
+    rules,
+    signals,
+    verdict,
+)
 
 if TYPE_CHECKING:
     from assethub.judge.service import JudgedCompany, JudgeRun
@@ -30,6 +38,10 @@ HOLDING_MISMATCH = "個人の合計と合わない"
 HOLDING_TOLERANCE_PER_PERSON = 1000
 # 大株主の持株比率（百分率）を丸める桁。
 HOLDER_RATIO_STEP = Decimal("0.01")
+NOTHING = "なし"
+# 定性評価から決める買収基準と合図。
+ASSESSED_CRITERIA_IDS = ("#4", "#5")
+ASSESSED_SIGNAL_IDS = ("B-703", "B-707")
 
 # (定性評価の欄の名前, 見出しの言葉)。
 FILTERS = (
@@ -150,7 +162,7 @@ def buildCompanyReport(x_run: "JudgeRun", x_company: "JudgedCompany") -> str:
         *buildCompetition(x_run, x_company, p_texts),
         *buildFinance(x_run, x_company, p_texts),
         *buildSummary(p_texts),
-        *buildTiming(p_texts),
+        *buildTiming(x_run, x_company),
         *company_report.buildImpacts(x_run.evaluateRun, p_evaluation),
         *company_report.buildSources(x_run.evaluateRun, p_evaluation),
     ]
@@ -171,11 +183,11 @@ def buildHeading(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[list[str
     p_lines = [
         f"- 区分：{p_verdict.kind or p_verdict.reason}",
         "- 区分の理由：",
-        *(f"  - {reason}" for reason in p_explanation.reasons),
+        *(line for reason in p_explanation.reasons for line in buildNested(reason)),
     ]
     if p_explanation.caught:
         p_lines.append("- 引っかかった項目：")
-        p_lines += [f"  - {item}" for item in p_explanation.caught]
+        p_lines += [line for item in p_explanation.caught for line in buildNested(item)]
     p_provisional = p_verdict.provisional
     if p_provisional is not None:
         p_total = p_provisional.totalReason or f"B-310：{p_provisional.total}"
@@ -185,8 +197,42 @@ def buildHeading(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[list[str
         [f"# {x_company.name}（{x_company.code}）"],
         company_report.listSourceLines(x_run.evaluateRun, p_evaluation),
         p_lines,
+        buildStanding(x_run, x_company),
         *buildMarks(x_company),
     ]
+
+
+def buildNested(x_text: str) -> list[str]:
+    """字下げした項目。2行目からは、項目の中に収まるように深く字下げする。"""
+    p_first, *p_rest = buildLines("  - ", x_text)
+    return [p_first, *(f"  {line}" if line else "" for line in p_rest)]
+
+
+def buildStanding(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[str]:
+    """同じ業種の中で優れている点と劣っている点（005-SPEC-27）。"""
+    p_standing = verdict.describeStanding(x_company.code, x_run.evaluateRun.comparisons)
+    p_lines = []
+    for title, items in (
+        ("他社より優れている点", p_standing.strengths),
+        ("劣っている点", p_standing.concerns),
+    ):
+        if not items:
+            p_lines.append(f"- {title}：{'、'.join(p_standing.notes) or NOTHING}")
+            continue
+        p_lines.append(f"- {title}：")
+        p_lines += [f"  - {describeComparedItem(item)}" for item in items]
+        p_lines += [f"  - {note}" for note in p_standing.notes]
+    return p_lines
+
+
+def describeComparedItem(x_item: verdict.ComparedItem) -> str:
+    p_value = markdown.formatFigure(x_item.value, x_item.unit)
+    p_median = markdown.formatFigure(x_item.median, x_item.unit)
+    p_difference = markdown.formatDifference(x_item.difference, x_item.unit)
+    return (
+        f"{x_item.label}：{p_value}（順位：{x_item.rank}位、"
+        f"中央値：{p_median}、中央値との差：{p_difference}）"
+    )
 
 
 def buildMarks(x_company: "JudgedCompany") -> list[list[str]]:
@@ -232,7 +278,17 @@ def buildOverall(x_company: "JudgedCompany", x_texts: Texts) -> list[list[str]]:
     )
     if x_company.verdict.treatedAs:
         p_lines.append(f"- {x_company.verdict.reason}")
-    return [["## 1. 総合判定"], p_lines]
+    return [["## 1. 総合判定"], [*p_lines, *buildCriteria(x_company)]]
+
+
+def buildCriteria(x_company: "JudgedCompany") -> list[str]:
+    """「〇/6 該当」と、該当ではない基準の状態と理由（005-SPEC-21、23）。"""
+    p_count = criteria.countMet(x_company.criteria)
+    p_lines = [f"- 買収基準：{p_count}/{len(x_company.criteria)} 該当"]
+    for finding in maskUnreadable(x_company, x_company.criteria, ASSESSED_CRITERIA_IDS):
+        if finding.status != criteria.MET:
+            p_lines += buildNested(verdict.describeFinding(finding))
+    return p_lines
 
 
 def buildBusiness(x_company: "JudgedCompany", x_texts: Texts) -> list[list[str]]:
@@ -530,9 +586,58 @@ def buildSummary(x_texts: Texts) -> list[list[str]]:
     ]
 
 
-def buildTiming(x_texts: Texts) -> list[list[str]]:
-    p_lines = []
-    for ruleId in ("B-703", "B-707"):
-        p_lines += x_texts.buildEntry(f"{ruleId} の該当", f"signals.{ruleId}.applies")
-        p_lines += x_texts.buildEntry(f"{ruleId} の根拠", f"signals.{ruleId}.basis")
-    return [["## 8. 買い時の値段"], p_lines]
+def maskUnreadable(
+    x_company: "JudgedCompany", x_findings: tuple, x_ruleIds: tuple[str, ...]
+) -> list:
+    """定性評価ファイルを読めない会社は、定性で決める x_ruleIds を読み取れないにする。"""
+    if not x_company.assessmentProblem:
+        return list(x_findings)
+    return [
+        replace(each, status=UNREADABLE, basis=verdict.UNREADABLE_ASSESSMENT)
+        if each.ruleId in x_ruleIds
+        else each
+        for each in x_findings
+    ]
+
+
+def buildTiming(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[list[str]]:
+    """項目8。004 の内容、決算の合図、安全域の調整の目安（005-SPEC-23、24）。"""
+    p_signals = ["- 決算の合図："]
+    for finding in maskUnreadable(x_company, x_company.signals, ASSESSED_SIGNAL_IDS):
+        p_text = verdict.describeFinding(finding)
+        # 定性評価から出す合図は、下書きでなければ確定の内容。
+        if (
+            finding.ruleId in ASSESSED_SIGNAL_IDS
+            and finding.status in signals.APPLIED_STATUSES.values()
+            and not finding.isDraft
+        ):
+            p_text += f"（{CONFIRMED_MARK}）"
+        p_signals += buildNested(p_text)
+    p_title, p_lines = company_report.buildPricing(
+        x_run.evaluateRun, x_company.evaluation, p_signals
+    )
+    return [p_title, [*p_lines, *buildSafetyMargin(x_run, x_company)]]
+
+
+def buildSafetyMargin(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[str]:
+    """B-507 の文と、確定したフィルター②と堀の深さ。価格は変えない。"""
+    p_rule = x_run.judgeRules.get(rules.SAFETY_RULE_ID)
+    if isinstance(p_rule, evaluate_rules.RuleProblem):
+        p_lines = [f"- 安全域の調整の目安：{figures.unreadableText(p_rule)}"]
+    else:
+        p_label = f"安全域の調整の目安（{rules.SAFETY_RULE_ID}）"
+        p_lines = [f"- {p_label}：{p_rule.values['text']}"]
+    p_assessment = x_company.assessment
+    p_confirmed = None if p_assessment is None else p_assessment.confirmed
+    for label, name in (
+        ("フィルター②", "filters.moat.grade"),
+        ("堀の深さ", "moat.depth"),
+    ):
+        if x_company.assessmentProblem:
+            p_lines.append(f"  - {label}：{UNREADABLE}")
+        elif p_confirmed is None:
+            p_lines.append(f"  - {label}：{criteria.AWAITING}")
+        else:
+            p_value = qualitative.findValue(p_confirmed, name)
+            p_lines.append(f"  - {label}（{CONFIRMED_MARK}）：{p_value}")
+    return p_lines

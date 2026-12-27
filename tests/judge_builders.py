@@ -565,8 +565,11 @@ def saveJudgeContext(x_contextDir, x_changes=None, x_evaluateChanges=None):
     )
 
 
-def savePricedCompany(x_conn, x_code, x_sector):
-    """打診買い価格を出せる5年度分の財務と、1日分の株価を持つ会社。"""
+def savePricedCompany(x_conn, x_code, x_sector, x_values=None):
+    """打診買い価格を出せる5年度分の財務と、1日分の株価を持つ会社。
+
+    x_values は、全部の年度で足すか差し替える {項目名: 値}。
+    """
     saveSectorCompany(
         x_conn, x_code, f"架空の{x_code}社", x_sector, x_hasFinancials=False
     )
@@ -584,6 +587,7 @@ def savePricedCompany(x_conn, x_code, x_sector):
         "shares_issued": 100,
         "treasury_share_count": 0,
         "dividends_paid": 10_000,
+        **(x_values or {}),
     }
     for year in range(PERIOD_END.year - 4, PERIOD_END.year + 1):
         evaluate_builders.saveYear(x_conn, x_code, date(year, 3, 31), p_values)
