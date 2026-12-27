@@ -328,11 +328,13 @@ def test_005_AC_33_05_growing_retained_earnings_do_not_apply(tmp_path):
 
 
 def test_005_AC_33_06_two_drops_larger_than_dividends_apply(tmp_path):
-    p_finding = judgeAll(tmp_path, buildRetained((1000, 800, 600)))["B-705"]
+    p_years = buildRetained((1_000_000_000, 800_000_000, 600_000_000), -100_000_000)
+
+    p_finding = judgeAll(tmp_path, p_years)["B-705"]
 
     assert p_finding.status == "該当"
-    assert "200円" in p_finding.basis
-    assert "100円" in p_finding.basis
+    assert "利益剰余金の減少額 200百万円" in p_finding.basis
+    assert "配当の支払額 100百万円" in p_finding.basis
 
 
 @pytest.mark.parametrize(
