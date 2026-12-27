@@ -146,16 +146,30 @@ def listProblems(x_rules: rules.Rules) -> list[str]:
     return [f"- {describeProblem(problem)}" for problem in x_rules.problems]
 
 
-def buildCompetitors(
+def listPeers(
     x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
-) -> list[list[str]]:
-    """指定した同じ業種の会社の、直近の年の比率（番号35、36）。"""
+) -> list[evaluation.Evaluation]:
+    """指定した同じ業種の会社（自社を含む）。自社だけなら空。"""
     p_sector = x_evaluation.saved.company.sector33
     p_peers = [
         each for each in x_run.evaluations if each.saved.company.sector33 == p_sector
     ]
+    return p_peers if len(p_peers) > 1 else []
+
+
+def buildCompetitors(
+    x_run: run.EvaluateRun,
+    x_evaluation: evaluation.Evaluation,
+    x_qualitative: dict[str, tuple[str, str]] | None = None,
+) -> list[list[str]]:
+    """指定した同じ業種の会社の、直近の年の比率（番号35、36）。
+
+    x_qualitative は、証券コードごとの定性の2列の文字（005）。
+    """
+    p_sector = x_evaluation.saved.company.sector33
+    p_peers = listPeers(x_run, x_evaluation)
     p_title = ["## 5. 競合他社との比較"]
-    if len(p_peers) < 2:
+    if not p_peers:
         p_isLost = p_sector in x_run.sectorsLosingPeers()
         return [p_title, [PEERS_FAILED if p_isLost else NO_PEERS]]
     p_rows = [
@@ -165,8 +179,11 @@ def buildCompetitors(
             formatCell(each.indicators.latestGrossMargin, figures.PERCENT),
             formatCell(each.indicators.latestOperatingMargin, figures.PERCENT),
             formatCell(each.indicators.latestReturnOnEquity, figures.PERCENT),
-            NOT_WRITTEN_YET,
-            NOT_WRITTEN_YET,
+            *(
+                (NOT_WRITTEN_YET, NOT_WRITTEN_YET)
+                if x_qualitative is None
+                else x_qualitative[each.saved.company.code]
+            ),
         )
         for each in p_peers
     ]

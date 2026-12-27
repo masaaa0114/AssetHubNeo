@@ -1,14 +1,16 @@
-"""会社のレポート（005-SPEC-13、005-SPEC-16、005-SPEC-25、005-SPEC-26）。
+"""会社のレポート（005-SPEC-06、07、13、16、25、26）。
 
-受け取った値を文字にするだけで、計算しない。定性評価ファイルの文章は、
-書かれた文字のまま定性の欄にだけ入れる。
+受け取った値を文字にする。ここでの計算は、表の利益率と構成比、持株数の印だけ。
+定性評価ファイルの文章は、書かれた文字のまま定性の欄にだけ入れる。
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from assethub.evaluate import company_report, figures, markdown
-from assethub.judge import qualitative, signals, verdict
+from assethub.judge import extraction, qualitative, signals, verdict
 
 if TYPE_CHECKING:
     from assethub.judge.service import JudgedCompany, JudgeRun
@@ -18,6 +20,13 @@ UNREADABLE = "読み取れない"
 ESTIMATE_MARK = "推定"
 NEW_PERIOD = "確定の後に新しい決算がある"
 NEW_DRAFT = "確定していない新しい下書きがある"
+MISSING = "データ不足"
+NO_MATERIALS = "材料を取得していない"
+SINGLE_BUSINESS = "単一の事業"
+ABSENT_BUSINESS = "この年度の書類にこの事業がない"
+HOLDING_MISMATCH = "個人の合計と合わない"
+# 持株数の書類の合計と個人の合計の差が、この株数×人数を超えたら印を付ける。
+HOLDING_TOLERANCE_PER_PERSON = 1000
 
 # (定性評価の欄の名前, 見出しの言葉)。
 FILTERS = (
@@ -132,11 +141,11 @@ def buildCompanyReport(x_run: "JudgeRun", x_company: "JudgedCompany") -> str:
     p_blocks = [
         *buildHeading(x_run, x_company),
         *buildOverall(x_company, p_texts),
-        *buildBusiness(p_texts),
+        *buildBusiness(x_company, p_texts),
         *buildMarket(p_texts),
         *buildMoat(p_texts),
-        *buildCompetition(p_texts),
-        *buildFinance(p_texts),
+        *buildCompetition(x_run, x_company, p_texts),
+        *buildFinance(x_run, x_company, p_texts),
         *buildSummary(p_texts),
         *buildTiming(p_texts),
         *company_report.buildImpacts(x_run.evaluateRun, p_evaluation),
@@ -223,14 +232,138 @@ def buildOverall(x_company: "JudgedCompany", x_texts: Texts) -> list[list[str]]:
     return [["## 1. 総合判定"], p_lines]
 
 
-def buildBusiness(x_texts: Texts) -> list[list[str]]:
+def buildBusiness(x_company: "JudgedCompany", x_texts: Texts) -> list[list[str]]:
     return [
         ["## 2. 事業のシンプルさと将来性"],
         [
             *x_texts.buildEntry("ビジネスモデル", "business.model"),
             *x_texts.buildEntry("10年後の存続性", "business.durability"),
         ],
+        ["### 事業ごとの業績"],
+        buildSegments(x_company),
     ]
+
+
+def buildNoMaterials(x_company: "JudgedCompany") -> list[str]:
+    return [
+        f"- {describeMissing(NO_MATERIALS)}",
+        f"- 取得の命令：python -m assethub judge fetch {x_company.code}",
+    ]
+
+
+def describeMissing(x_reason: str) -> str:
+    return f"{MISSING}（{x_reason}）"
+
+
+def buildSegments(x_company: "JudgedCompany") -> list[str]:
+    """事業ごとの売上、利益、利益率、構成比の表（005-SPEC-06）。古い年度から並べる。"""
+    if not x_company.materials:
+        return buildNoMaterials(x_company)
+    p_periods = []
+    # 年度ごとに、{事業の名前: 値} か、事業の値がない年度の言葉。
+    p_years = []
+    for material in reversed(x_company.materials):
+        p_result = material.parts["事業ごとの業績"][0]
+        p_periods.append(material.periodEnd.isoformat())
+        if p_result.status != extraction.AVAILABLE:
+            p_years.append(describeMissing(p_result.reason))
+        elif p_result.content["single"]:
+            p_years.append(SINGLE_BUSINESS)
+        else:
+            p_years.append(
+                {each["name"]: each for each in p_result.content["segments"]}
+            )
+    # 行は、新しい年度に出る事業から。名前が違えば別の行。
+    p_names = dict.fromkeys(
+        name for year in reversed(p_years) if isinstance(year, dict) for name in year
+    )
+    if not p_names:
+        return [
+            f"- {period}：{year}"
+            for period, year in zip(p_periods, p_years, strict=True)
+        ]
+    p_rows = [row for name in p_names for row in buildSegmentRows(name, p_years)]
+    return markdown.buildTable(("事業", "数字", *p_periods), p_rows)
+
+
+def buildSegmentRows(x_name: str, x_years: list) -> list[tuple]:
+    """事業1つの、4つの数字の行。"""
+    p_profitNames = figures.joinUnique(
+        [
+            [year[x_name]["profit_name"]]
+            for year in x_years
+            if isinstance(year, dict) and x_name in year and year[x_name]["profit_name"]
+        ]
+    )
+    p_profitLabel = "利益"
+    if p_profitNames:
+        p_profitLabel = f"利益（{'、'.join(p_profitNames)}）"
+    return [
+        (
+            x_name,
+            label,
+            *(describeSegmentCell(year, x_name, describe) for year in x_years),
+        )
+        for label, describe in (
+            ("外部の顧客への売上高", describeSales),
+            (p_profitLabel, describeSegmentProfit),
+            ("利益率", describeMargin),
+            ("構成比", describeShare),
+        )
+    ]
+
+
+def describeSegmentCell(
+    x_year: dict | str, x_name: str, x_describe: Callable[[dict, dict], str]
+) -> str:
+    """事業の値がない年度はその言葉。x_describe は (事業, 年度の全事業) を受ける。"""
+    if isinstance(x_year, str):
+        return x_year
+    if x_name not in x_year:
+        return describeMissing(ABSENT_BUSINESS)
+    return x_describe(x_year[x_name], x_year)
+
+
+def describeSales(x_segment: dict, x_year: dict) -> str:
+    return formatAmount(x_segment["sales"], figures.YEN, "書類に売上の値がない")
+
+
+def describeSegmentProfit(x_segment: dict, x_year: dict) -> str:
+    return formatAmount(x_segment["profit"], figures.YEN, "書類に利益の値がない")
+
+
+def describeMargin(x_segment: dict, x_year: dict) -> str:
+    """利益÷その事業の売上。"""
+    if x_segment["sales"] is None or x_segment["profit"] is None:
+        return describeMissing("売上か利益の値がない")
+    return formatRatio(Decimal(x_segment["profit"]), Decimal(x_segment["sales"]))
+
+
+def describeShare(x_segment: dict, x_year: dict) -> str:
+    """その事業の売上÷事業の売上の合計。"""
+    p_sales = [each["sales"] for each in x_year.values()]
+    if None in p_sales:
+        return describeMissing("売上か合計に値がない")
+    with figures.exactContext():
+        p_total = sum(map(Decimal, p_sales))
+    return formatRatio(Decimal(x_segment["sales"]), p_total)
+
+
+def formatRatio(x_top: Decimal, x_bottom: Decimal) -> str:
+    if not x_bottom:
+        return figures.UNCOMPUTABLE
+    with figures.exactContext():
+        p_ratio = x_top / x_bottom
+    return company_report.formatSaved(p_ratio, figures.PERCENT)
+
+
+def formatAmount(
+    x_value: str | None, x_unit: str, x_reason: str = "書類に値がない"
+) -> str:
+    """材料の数字（文字の10進数）。ないものは 0 にせず、理由を出す。"""
+    if x_value is None:
+        return describeMissing(x_reason)
+    return company_report.formatSaved(Decimal(x_value), x_unit)
 
 
 def buildMarket(x_texts: Texts) -> list[list[str]]:
@@ -257,9 +390,25 @@ def buildMoat(x_texts: Texts) -> list[list[str]]:
     return [["## 4. 経済的な堀"], p_lines]
 
 
-def buildCompetition(x_texts: Texts) -> list[list[str]]:
+def buildCompetition(
+    x_run: "JudgeRun", x_company: "JudgedCompany", x_texts: Texts
+) -> list[list[str]]:
+    """同じ業種の競合の表。表がなければ、自社の文章を項目にして出す。"""
+    p_companies = {each.code: each for each in x_run.companies}
+    p_peers = company_report.listPeers(x_run.evaluateRun, x_company.evaluation)
+    p_cells = {
+        each.saved.company.code: buildCompetitorCells(
+            chooseTexts(p_companies[each.saved.company.code])
+        )
+        for each in p_peers
+    }
+    p_blocks = company_report.buildCompetitors(
+        x_run.evaluateRun, x_company.evaluation, p_cells
+    )
+    if p_peers:
+        return p_blocks
     return [
-        ["## 5. 競合他社との比較"],
+        *p_blocks,
         [
             *x_texts.buildEntry("主力領域・シェアの位置づけ", "competition.main_area"),
             *x_texts.buildEntry(
@@ -269,14 +418,93 @@ def buildCompetition(x_texts: Texts) -> list[list[str]]:
     ]
 
 
-def buildFinance(x_texts: Texts) -> list[list[str]]:
+def buildCompetitorCells(x_texts: Texts) -> tuple[str, str]:
+    """表の定性の2列。文章の欄には印を付ける。"""
+    p_values = (
+        qualitative.findValue(x_texts.content, name)
+        for name in ("competition.main_area", "competition.advantage")
+    )
+    return tuple(
+        f"{value.rstrip()}（{x_texts.mark}）" if isWritten(value) else x_texts.missing
+        for value in p_values
+    )
+
+
+def buildFinance(
+    x_run: "JudgeRun", x_company: "JudgedCompany", x_texts: Texts
+) -> list[list[str]]:
+    """定性の文章、004 の項目6の数字と判定、役員と大株主の表。"""
+    # 004 のまとまりの最初は、同じ章の見出し。
+    p_title, *p_figures = company_report.buildStrength(
+        x_run.evaluateRun, x_company.evaluation
+    )
     return [
-        ["## 6. 財務の健全性と稼ぐ力"],
+        p_title,
         [
             *x_texts.buildEntry("収益性と安全性", "finance.comment"),
             *x_texts.buildEntry("経営陣の資本配分", "finance.management"),
         ],
+        *p_figures,
+        *buildOfficers(x_company),
     ]
+
+
+def buildOfficers(x_company: "JudgedCompany") -> list[list[str]]:
+    """役員の報酬、持株、大株主の表（005-SPEC-07）。直近の書類だけを使う。"""
+    if not x_company.materials:
+        return [["### 役員の報酬と持株、大株主"], buildNoMaterials(x_company)]
+    p_latest = x_company.materials[0]
+    p_blocks = []
+    for title, part, header, buildRow in (
+        (
+            "役員の報酬",
+            "役員報酬の数字",
+            ("役員の区分", "報酬の総額", "人数"),
+            buildPayRow,
+        ),
+        (
+            "役員の持株数",
+            "役員の持株数",
+            ("役員の区分", "持株数の合計"),
+            buildHoldingRow,
+        ),
+        ("大株主", "大株主の数字", ("大株主", "持株比率"), buildHolderRow),
+    ):
+        p_result, p_docId = p_latest.parts[part]
+        p_source = f"- 決算期：{p_latest.periodEnd}、書類 ID：{p_docId}"
+        p_blocks += [[f"### {title}"], [p_source]]
+        if p_result.status != extraction.AVAILABLE:
+            p_blocks.append([f"- {describeMissing(p_result.reason)}"])
+            continue
+        p_rows = [buildRow(row) for row in p_result.content["rows"]]
+        p_blocks.append(markdown.buildTable(header, p_rows))
+    return p_blocks
+
+
+def buildPayRow(x_row: dict) -> tuple[str, str, str]:
+    p_people = x_row["people"]
+    if p_people is None:
+        p_people = describeMissing("書類に値がない")
+    return x_row["category"], formatAmount(x_row["amount"], figures.YEN), p_people
+
+
+def buildHoldingRow(x_row: dict) -> tuple[str, str]:
+    """書類の合計。個人の合計と大きく違えば、印と個人の合計を添える。"""
+    p_text = formatAmount(x_row["total"], figures.SHARES)
+    p_values = (x_row["total"], x_row["people_total"], x_row["people_count"])
+    if None not in p_values:
+        p_total, p_peopleTotal, p_count = map(Decimal, p_values)
+        if abs(p_total - p_peopleTotal) > HOLDING_TOLERANCE_PER_PERSON * p_count:
+            p_people = formatAmount(x_row["people_total"], figures.SHARES)
+            p_text += f"（{HOLDING_MISMATCH}、個人の合計：{p_people}）"
+    return x_row["group"], p_text
+
+
+def buildHolderRow(x_row: dict) -> tuple[str, str]:
+    p_name = x_row["name"]
+    if p_name is None:
+        p_name = describeMissing("書類に値がない")
+    return p_name, formatAmount(x_row["ratio"], figures.PERCENT)
 
 
 def buildSummary(x_texts: Texts) -> list[list[str]]:
