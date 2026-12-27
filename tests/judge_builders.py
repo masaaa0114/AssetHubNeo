@@ -11,8 +11,9 @@ from conftest import FakeClock, FakeOpener
 
 from assethub import config, db
 from assethub.clock import JST
-from assethub.data import documents, xbrl
+from assethub.data import documents, store, xbrl
 from assethub.data import service as data_service
+from assethub.evaluate import evaluation, saved
 from assethub.integrations import edinet
 from assethub.judge import extraction, material_store
 from assethub.judge import service as judge_service
@@ -483,6 +484,25 @@ def buildYearMaterial(x_year, x_texts):
             p_result = extraction.buildUnavailable("該当の要素がない")
         p_parts[part] = (p_result, p_docId)
     return material_store.YearMaterial(date(x_year, 3, 31), p_docId, p_parts)
+
+
+def buildEvaluation(x_dir, x_years, x_sector="卸売業", x_ruleChanges=None):
+    """架空の1社を x_dir に保存して評価した Evaluation と、使った 004 の Rules。
+
+    x_years は {年度: {項目名: 値}}。書かない項目は値がない。
+    x_ruleChanges は evaluate_builders.buildRules の x_changes と同じ。
+    """
+    x_dir.mkdir(exist_ok=True)
+    p_rules = evaluate_builders.buildRules(x_dir, x_ruleChanges)
+    with evaluate_builders.openSavedDb(x_dir) as p_conn:
+        evaluate_builders.saveCompany(p_conn, "1001", x_sector=x_sector)
+        for year, values in x_years.items():
+            p_periodEnd = date(year + 1, 3, 31)
+            evaluate_builders.saveYear(p_conn, "1001", p_periodEnd, values)
+        p_price = evaluate_builders.buildPrice(TRADE_DATE)
+        evaluate_builders.savePrices(p_conn, "1001", [p_price])
+        p_saved = saved.loadCompany(p_conn, store.load_companies(p_conn), "1001")
+    return evaluation.evaluateCompany(p_saved, p_rules, None), p_rules
 
 
 def saveSectorCompany(

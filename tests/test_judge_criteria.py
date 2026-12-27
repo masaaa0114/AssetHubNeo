@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from assethub.evaluate import rules as evaluate_rules
-from assethub.judge import rules
-from tests.judge_builders import JUDGE_RULE_LINES
+from assethub.judge import criteria, rules
+from tests.judge_builders import JUDGE_RULE_LINES, buildEvaluation
 
 REPOSITORY_CONTEXT_DIR = Path(__file__).resolve().parent.parent / "context"
 
@@ -148,3 +148,151 @@ def test_005_SPEC_18_the_repository_rule_files_have_every_item():
     assertStopped(rules.readJudgeRules(REPOSITORY_CONTEXT_DIR), [])
     p_versions = evaluate_rules.readRules(REPOSITORY_CONTEXT_DIR).versions
     assert p_versions[PARAMS_FILE] == "2"
+
+
+# 買収基準（005-SPEC-21）。金額は百万円単位で書く。
+TEN_YEARS = tuple(range(2016, 2026))
+
+
+def buildProfits(x_operating=None, x_netIncome=None, x_years=TEN_YEARS):
+    """{年度: 項目}。指定のない年度は、営業利益1000、当期純利益500。"""
+    p_operating = {**dict.fromkeys(x_years, 1000), **(x_operating or {})}
+    p_netIncome = {**dict.fromkeys(x_years, 500), **(x_netIncome or {})}
+    return {
+        year: {
+            "operating_income": p_operating[year] * 1_000_000,
+            "net_income": p_netIncome[year] * 1_000_000,
+        }
+        for year in x_years
+    }
+
+
+def judgeStability(x_dir, x_years, x_judgeChanges=None, **x_evaluation):
+    p_evaluation, p_rules = buildEvaluation(x_dir / "data", x_years, **x_evaluation)
+    p_contextDir = makeContext(x_dir / "judge-context", x_judgeChanges)
+    p_judgeRules = rules.readJudgeRules(p_contextDir)
+    return criteria.judgeStability(p_evaluation, p_rules, p_judgeRules)
+
+
+def test_005_AC_32_01_no_loss_and_a_drop_of_29_9_percent_is_met(tmp_path):
+    p_finding = judgeStability(tmp_path, buildProfits({2020: 701}))
+
+    assert (p_finding.ruleId, p_finding.label) == ("#2", "安定した収益力")
+    assert p_finding.status == "該当"
+    assert "年で計算" not in p_finding.basis
+    assert p_finding.isDraft is False
+
+
+def test_005_AC_32_02_a_drop_of_exactly_30_percent_is_not_met(tmp_path):
+    p_finding = judgeStability(tmp_path, buildProfits({2020: 700}))
+
+    assert p_finding.status == "該当しない"
+    assert "2020年度（30.0％減）" in p_finding.basis
+
+
+def test_005_AC_32_03_a_loss_year_is_not_met(tmp_path):
+    p_years = buildProfits(x_netIncome={2019: -100})
+
+    p_finding = judgeStability(tmp_path, p_years)
+
+    assert p_finding.status == "該当しない"
+    assert "赤字の年度：2019年度（-100百万円）" in p_finding.basis
+
+
+@pytest.mark.parametrize("x_oldest", [0, -10])
+def test_005_AC_32_08_a_previous_year_of_zero_or_less_is_not_met(tmp_path, x_oldest):
+    p_finding = judgeStability(tmp_path, buildProfits({2016: x_oldest}))
+
+    assert p_finding.status == "該当しない"
+    assert "前の年の営業利益が0以下：2016年度" in p_finding.basis
+
+
+def test_005_SPEC_21_a_latest_profit_of_zero_is_a_drop_but_not_a_base(tmp_path):
+    p_finding = judgeStability(tmp_path, buildProfits({2025: 0}))
+
+    assert p_finding.status == "該当しない"
+    assert "2025年度（100.0％減）" in p_finding.basis
+    assert "0以下" not in p_finding.basis
+
+
+def test_005_SPEC_21_only_consecutive_years_are_compared(tmp_path):
+    p_years = buildProfits({2018: 1000, 2020: 100, 2021: 100, 2022: 100})
+    p_years.update(buildProfits({}, x_years=(2023, 2024, 2025)))
+    del p_years[2019]
+
+    p_finding = judgeStability(tmp_path, p_years)
+
+    assert p_finding.status == "該当"
+    assert p_finding.basis.startswith("9年で計算")
+
+
+@pytest.mark.parametrize(
+    ("x_count", "x_status", "x_text"),
+    [
+        (5, "該当", "5年で計算"),
+        (4, "データ不足", "値のある年度が5未満"),
+    ],
+)
+def test_005_SPEC_21_the_number_of_years_with_values(
+    tmp_path, x_count, x_status, x_text
+):
+    p_finding = judgeStability(tmp_path, buildProfits(x_years=TEN_YEARS[-x_count:]))
+
+    assert p_finding.status == x_status
+    assert x_text in p_finding.basis
+
+
+def test_005_SPEC_21_a_year_without_net_income_is_not_counted(tmp_path):
+    p_years = buildProfits(x_years=TEN_YEARS[-5:])
+    del p_years[2021]["net_income"]
+
+    assert judgeStability(tmp_path, p_years).status == "データ不足"
+
+
+def test_005_SPEC_21_an_excluded_sector_is_out_of_scope(tmp_path):
+    p_finding = judgeStability(tmp_path, buildProfits(), x_sector="銀行業")
+
+    assert p_finding.status == "対象外"
+    assert p_finding.basis
+
+
+@pytest.mark.parametrize(
+    ("x_judgeChanges", "x_ruleChanges", "x_ruleId"),
+    [
+        ({"B-450": None}, None, "B-450"),
+        (None, {"excluded_sectors": "未定義"}, "B-306"),
+        (None, {"long_years": "x"}, "common.long_years"),
+        (None, {"min_long_years": "x"}, "common.min_long_years"),
+    ],
+)
+def test_005_SPEC_21_an_unreadable_rule_is_shown(
+    tmp_path, x_judgeChanges, x_ruleChanges, x_ruleId
+):
+    p_finding = judgeStability(
+        tmp_path, buildProfits(), x_judgeChanges, x_ruleChanges=x_ruleChanges
+    )
+
+    assert p_finding.status == "ルールを読み取れない"
+    assert f"context/{PARAMS_FILE}、{x_ruleId}" in p_finding.basis
+
+
+@pytest.mark.parametrize(
+    ("x_latest", "x_sector", "x_text"),
+    [
+        ({"income_before_tax": 12_345_000_000}, "卸売業", "12,345百万円"),
+        ({"income_before_tax": -5_000_000}, "銀行業", "-5百万円"),
+        ({}, "卸売業", "データ不足"),
+    ],
+)
+def test_005_AC_32_05_the_size_of_profit_is_a_number_without_a_judgement(
+    tmp_path, x_latest, x_sector, x_text
+):
+    p_years = {2024: {"income_before_tax": 1_000_000}, 2025: x_latest}
+    p_evaluation, _ = buildEvaluation(tmp_path / "data", p_years, x_sector=x_sector)
+
+    p_finding = criteria.judgeScale(p_evaluation)
+
+    assert (p_finding.ruleId, p_finding.label) == ("#1", "利益の規模")
+    assert p_finding.status == "判定なし"
+    assert p_finding.basis.startswith("2025年度の税引前利益：")
+    assert x_text in p_finding.basis
