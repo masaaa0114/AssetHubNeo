@@ -3,7 +3,10 @@
 通信も保存もしない。文章の文字は変えず、段落と表の行を1行ずつにする。
 """
 
+import io
+import zipfile
 from dataclasses import dataclass
+from decimal import Decimal
 from html.parser import HTMLParser
 
 from assethub.data import xbrl
@@ -22,6 +25,28 @@ TEXT_ELEMENTS = {
 }
 NUMBER_PARTS = ("事業ごとの業績", "役員報酬の数字", "役員の持株数", "大株主の数字")
 PARTS = (*TEXT_ELEMENTS, *NUMBER_PARTS)
+
+SEGMENT_AXIS = "jpcrp_cor:OperatingSegmentsAxis"
+# 標準の区分のうち、事業に数えるのはこれだけ（合計、調整額、全社は除く）。
+OTHER_MEMBER = (
+    "jpcrp_cor:OperatingSegmentsNotIncludedInReportableSegmentsAndOtherRevenue"
+    "GeneratingBusinessActivitiesMember"
+)
+# 外部の顧客への売上高。
+SALES_CONCEPTS = frozenset(
+    (
+        "jpcrp_cor:RevenuesFromExternalCustomers",
+        "jpigp_cor:SalesToExternalCustomersIFRS",
+        "jpigp_cor:RevenueFromExternalCustomersIFRS",
+    )
+)
+PROFIT_WORDS = ("セグメント利益", "セグメント損失", "セグメント損益")
+SINGLE_CONCEPTS = frozenset(
+    (
+        "jpcrp_cor:DescriptionOfFactThatCompanysBusinessComprisesSingleSegment",
+        "jpigp_cor:DescriptionOfFactThatCompanysBusinessComprisesSingleSegmentIFRS",
+    )
+)
 
 AVAILABLE = "値あり"
 UNAVAILABLE = "取り出せない"
@@ -43,9 +68,98 @@ class PartResult:
 
 def extractParts(x_filing: xbrl.Filing, x_zip: bytes) -> dict[str, PartResult]:
     """部分の名前ごとの結果。"""
-    return {
+    p_parts = {
         part: extractText(x_filing, element) for part, element in TEXT_ELEMENTS.items()
     }
+    p_parts["事業ごとの業績"] = extractSegments(x_filing, x_zip)
+    return p_parts
+
+
+def extractSegments(x_filing: xbrl.Filing, x_zip: bytes) -> PartResult:
+    """当年の事業ごとの外部の顧客への売上高と利益（005-SPEC-06）。"""
+    p_members = readSegmentValues(x_filing)
+    if all(values.get("sales") is None for values in p_members.values()):
+        if hasSingleSegment(x_filing):
+            return PartResult(AVAILABLE, "", {"single": True, "segments": []})
+        return buildUnavailable(
+            "データ不足：事業ごとの外部の顧客への売上高も、単一の事業の記載もない"
+        )
+
+    p_labels = readMemberNames(x_zip)
+    p_segments = []
+    for member, values in p_members.items():
+        p_name = "その他" if member == OTHER_MEMBER else p_labels.get(member)
+        if p_name is None:
+            return buildUnavailable("事業の名前がない")
+        p_segments.append(
+            {
+                "name": p_name,
+                "sales": values.get("sales"),
+                "profit": values.get("profit"),
+                "profit_name": values.get("profit_name"),
+            }
+        )
+    return PartResult(AVAILABLE, "", {"single": False, "segments": p_segments})
+
+
+def readSegmentValues(x_filing: xbrl.Filing) -> dict[str, dict[str, str | None]]:
+    """事業のメンバーごとの、当年の値。並びは書類に出る順。"""
+    p_members = {}
+    for fact in x_filing.facts:
+        p_context = fact.context
+        if (
+            (p_context.start, p_context.end)
+            != (x_filing.current.start, x_filing.current.end)
+            or len(p_context.members) != 1
+            or p_context.members[0][0] != SEGMENT_AXIS
+        ):
+            continue
+        p_member = p_context.members[0][1]
+        # 会社独自のメンバーの接頭辞は「…_cor」でない。
+        p_isStandard = p_member.partition(":")[0].endswith("_cor")
+        if p_isStandard and p_member != OTHER_MEMBER:
+            continue
+        p_rowName = x_filing.row_names.get((fact.concept, p_context), "")
+        if fact.concept in SALES_CONCEPTS:
+            p_values = p_members.setdefault(p_member, {})
+            p_values["sales"] = toDecimalText(fact.value)
+        elif any(word in p_rowName for word in PROFIT_WORDS):
+            p_values = p_members.setdefault(p_member, {})
+            p_values["profit"] = toDecimalText(fact.value)
+            p_values["profit_name"] = p_rowName
+    # 会社独自のメンバーは、外部の顧客への売上高を持つものだけが事業。
+    return {
+        member: values
+        for member, values in p_members.items()
+        if member == OTHER_MEMBER or "sales" in values
+    }
+
+
+def toDecimalText(x_value: int | Decimal | str) -> str | None:
+    """値は文字の10進数。「－」や読めない値は None。"""
+    return None if isinstance(x_value, str) else str(x_value)
+
+
+def hasSingleSegment(x_filing: xbrl.Filing) -> bool:
+    return any(
+        fact.concept in SINGLE_CONCEPTS
+        and fact.context.end == x_filing.current.end
+        and not fact.context.members
+        and bool(fact.value)
+        for fact in x_filing.facts
+    )
+
+
+def readMemberNames(x_zip: bytes) -> dict[str, str]:
+    """名称リンクの日本語名。002 の Filing はメンバーの名前を持たない。"""
+    p_names = {}
+    with zipfile.ZipFile(io.BytesIO(x_zip)) as p_archive:
+        for name in p_archive.namelist():
+            if name.startswith(xbrl.PUBLIC_DOC) and name.endswith("_lab.xml"):
+                p_names.update(
+                    xbrl.readLabels(xbrl.parseXml(p_archive.read(name))),
+                )
+    return p_names
 
 
 def extractText(x_filing: xbrl.Filing, x_element: str) -> PartResult:
