@@ -20,6 +20,7 @@ TARGET = "投資対象"
 WAITING = "価格待ち"
 REJECTED = "見送り"
 UNDETERMINABLE = "判定できない"
+UNREADABLE_ASSESSMENT = "定性評価ファイルを読めない"
 
 # これが読めなければ、全社の区分を出さない。
 VERDICT_RULE_IDS = ("C-201", "C-203", rules.COMPARISON_FILE)
@@ -120,6 +121,14 @@ def decideWithoutData(x_judgeRules):
     if p_unreadable:
         return Verdict(None, None, None, None, None, p_unreadable)
     return Verdict(UNDETERMINABLE, None, None, None, None, figures.MISSING)
+
+
+def decideUnreadableAssessment(x_judgeRules):
+    """定性評価ファイルを読めない会社の区分。評価も仮の結果もない。"""
+    p_unreadable = describeUnreadableRules(x_judgeRules)
+    if p_unreadable:
+        return Verdict(None, None, None, None, None, p_unreadable)
+    return Verdict(UNDETERMINABLE, None, None, None, None, UNREADABLE_ASSESSMENT)
 
 
 def listVerdictRules(x_judgeRules):

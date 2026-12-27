@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from assethub import db
@@ -59,6 +59,14 @@ CONFIRM = QualitativeCommand("confirm", "確定", ".yaml")
 
 
 @dataclass(frozen=True)
+class NewPeriodMark:
+    """確定の後に新しい決算がある印の、2つの決算期。"""
+
+    confirmedPeriodEnd: date
+    latestPeriodEnd: date
+
+
+@dataclass(frozen=True)
 class JudgedCompany:
     """分析した1社。失敗の会社は、評価より後ろの欄が空（plan §1.8 の表）。"""
 
@@ -74,6 +82,11 @@ class JudgedCompany:
     # 区分を付けない失敗の会社は None。
     verdict: Verdict | None = None
     failureReasons: tuple[str, ...] = ()
+    newPeriodMark: NewPeriodMark | None = None
+    # 確定と違う下書きがあるか。
+    hasNewDraft: bool = False
+    # 定性評価ファイルを読めないときの、ファイル名と理由。assessment は None。
+    assessmentProblem: str | None = None
 
     def fetchCommand(self) -> str | None:
         """保存した財務か株価がない会社に案内する命令。ほかの会社は None。"""
@@ -167,9 +180,22 @@ def judgeCompany(
     """
     p_company = x_evaluation.saved.company
     try:
-        p_assessment = qualitative.readFile(
-            qualitative.getQualitativePath(x_deps.dataDir, p_company.code)
-        )
+        p_path = qualitative.getQualitativePath(x_deps.dataDir, p_company.code)
+        p_assessment = None
+        p_confirmedPeriodEnd = None
+        p_problem = None
+        try:
+            p_assessment, p_confirmedPeriodEnd = readAssessment(p_path)
+        except qualitative.UnreadableAssessment as p_err:
+            p_problem = f"{p_path.name}: {p_err.reason}"
+        p_newPeriodMark = None
+        p_latestPeriodEnd = x_evaluation.saved.latestPeriodEnd
+        if p_confirmedPeriodEnd and p_latestPeriodEnd > p_confirmedPeriodEnd:
+            p_newPeriodMark = NewPeriodMark(p_confirmedPeriodEnd, p_latestPeriodEnd)
+        if p_problem:
+            p_verdict = verdict.decideUnreadableAssessment(x_judgeRules)
+        else:
+            p_verdict = verdict.decideVerdict(x_evaluation, p_assessment, x_judgeRules)
         with closing(db.connectReadOnly(x_deps.dataDir / "assethub.db")) as p_conn:
             p_materials = material_store.loadMaterials(p_conn, p_company.code)
         return JudgedCompany(
@@ -185,7 +211,10 @@ def judgeCompany(
             signals=signals.judgeSignals(
                 x_evaluation, p_assessment, x_rules, x_judgeRules
             ),
-            verdict=verdict.decideVerdict(x_evaluation, p_assessment, x_judgeRules),
+            verdict=p_verdict,
+            newPeriodMark=p_newPeriodMark,
+            hasNewDraft=hasNewDraft(p_assessment),
+            assessmentProblem=p_problem,
         )
     except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
         return JudgedCompany(
@@ -194,6 +223,36 @@ def judgeCompany(
             p_company.sector33,
             failureReasons=(evaluate_service.describeUnexpected(p_err),),
         )
+
+
+def readAssessment(x_path: Path) -> tuple[Assessment | None, date | None]:
+    """(定性評価, 確定したときの決算期)。ファイルがなければ (None, None)。
+
+    読めないか confirmed が検査に通らなければ UnreadableAssessment。
+    """
+    p_assessment = qualitative.readFile(x_path)
+    if p_assessment is None or p_assessment.confirmed is None:
+        return p_assessment, None
+    p_problems = qualitative.checkAssessment(p_assessment.confirmed)
+    if p_problems:
+        p_reasons = "、".join(f"{each.name}: {each.reason}" for each in p_problems)
+        raise qualitative.UnreadableAssessment(f"confirmed の {p_reasons}")
+    if not p_assessment.confirmedPeriodEnd:
+        return p_assessment, None
+    try:
+        p_periodEnd = date.fromisoformat(p_assessment.confirmedPeriodEnd)
+    except (TypeError, ValueError) as p_err:
+        p_reason = "confirmed_period_end が日付ではない"
+        raise qualitative.UnreadableAssessment(p_reason) from p_err
+    return p_assessment, p_periodEnd
+
+
+def hasNewDraft(x_assessment: Assessment | None) -> bool:
+    """確定した会社に、確定と違う下書きがあるか。"""
+    if x_assessment is None or x_assessment.confirmed is None:
+        return False
+    p_draft = x_assessment.draft
+    return p_draft is not None and p_draft != x_assessment.confirmed
 
 
 def buildFailedCompany(
