@@ -10,8 +10,11 @@ import yaml
 
 from assethub import db
 from assethub.clock import JST
+from assethub.evaluate import figures
+from assethub.evaluate import service as evaluate_service
 from assethub.judge import cli, drafting, extraction, material_store, qualitative
 from tests import evaluate_builders, judge_builders
+from tests.test_evaluate_command import saveReportCompanies
 
 MDA = "経営者による分析"
 # 前の年も載せる部分と、最新の年だけ載せる部分。
@@ -264,31 +267,34 @@ STALE_NAMES = ("9999-material.md", "9999-draft.yaml", "9999-reference.md")
 
 def saveMaterials(x_dataDir, x_codes, x_withoutMaterial=()):
     """会社の一覧と、x_withoutMaterial 以外の会社の1年度分の材料を保存する。"""
-    p_time = datetime(2026, 6, 25, 9, 0, tzinfo=JST)
     with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
         for code in (*x_codes, *x_withoutMaterial):
             evaluate_builders.saveCompany(p_conn, code, f"架空の{code}社")
         for code in x_codes:
-            p_material = judge_builders.buildYearMaterial(
-                2026, {"事業の内容": f"{code}の事業。"}
-            )
-            p_parts = {part: result for part, (result, _) in p_material.parts.items()}
-            p_document = material_store.MaterialDocument(
-                f"S{code}",
-                judge_builders.PERIOD_END,
-                None,
-                p_time,
-                p_time,
-                p_parts,
-            )
-            material_store.saveCompany(p_conn, code, [p_document])
+            saveMaterial(p_conn, code)
+
+
+def saveMaterial(x_conn, x_code):
+    """1社の1年度分の材料。会社の一覧には足さない。"""
+    p_time = datetime(2026, 6, 25, 9, 0, tzinfo=JST)
+    p_material = judge_builders.buildYearMaterial(
+        2026, {"事業の内容": f"{x_code}の事業。"}
+    )
+    p_parts = {part: result for part, (result, _) in p_material.parts.items()}
+    p_document = material_store.MaterialDocument(
+        f"S{x_code}", judge_builders.PERIOD_END, None, p_time, p_time, p_parts
+    )
+    material_store.saveCompany(x_conn, x_code, [p_document])
 
 
 def saveViewpoint(x_dataDir):
-    p_path = x_dataDir / "context" / "buffett-analysis.md"
-    p_path.parent.mkdir(parents=True, exist_ok=True)
-    p_path.write_text("架空の観点。", encoding="utf-8")
-    return p_path
+    """全部読めるルールのファイル。観点のファイルのパスを返す。"""
+    p_contextDir = x_dataDir / "context"
+    p_contextDir.mkdir(parents=True, exist_ok=True)
+    evaluate_builders.buildReportRules(
+        p_contextDir, {"bond_yield": "{value: 0.02, date: 2026-12-01}"}
+    )
+    return p_contextDir / "buffett-analysis.md"
 
 
 def saveStaleFiles(x_dataDir):
@@ -317,7 +323,7 @@ def listExpectedFiles(x_codes):
     return sorted(
         f"{code}{suffix}"
         for code in x_codes
-        for suffix in ("-draft.yaml", "-material.md")
+        for suffix in ("-draft.yaml", "-material.md", "-reference.md")
     )
 
 
@@ -513,6 +519,149 @@ def test_005_SPEC_09_draft_reports_write_failure_and_continues(
 
     assert "5801: 結果を書けない" in capsys.readouterr().err
     assert listWorkFiles(tmp_path) == listExpectedFiles(["5802"])
+
+
+# ここから参考の結果（`<コード>-reference.md`）。
+
+NOTES = (
+    "このファイルの結果は、書き写さない、計算しない、予想しない。",
+    "指定した会社の組が分析の実行と違うと、BS-2 と B-310 の結果が違うことがある。",
+)
+OKU = 100_000_000
+
+
+def saveComparedCompanies(x_dataDir):
+    """同じ業種の、財務と株価がある2社。売上債権の比率が違う。"""
+    for code, receivables in (("5801", 300 * OKU), ("5802", 100 * OKU)):
+        saveReportCompanies(
+            x_dataDir,
+            {code: (f"架空の{code}社", "非鉄金属")},
+            {year: {"trade_receivables": receivables} for year in range(2016, 2026)},
+        )
+
+
+def runEvaluate(x_dataDir, *x_codes):
+    """同じ指定の `evaluate` の計算。{証券コード: Evaluation}。"""
+    p_deps = evaluate_service.Deps(
+        x_dataDir,
+        x_dataDir / "context",
+        judge_builders.buildJudgeDeps(x_dataDir).clock,
+    )
+    p_run = evaluate_service.runEvaluate(p_deps, list(x_codes))
+    return {each.saved.company.code: each for each in p_run.evaluations}
+
+
+def buildExpectedReference(x_evaluation):
+    """参考の結果に書いてよいものだけを並べた文章。"""
+    p_company = x_evaluation.saved.company
+    return [
+        f"# 参考の結果: {p_company.code} {p_company.name}",
+        *NOTES,
+        f"- B-310（合格ライン）: {x_evaluation.total.status}",
+        f"- 価格の区分: {x_evaluation.valuation.zone}",
+        "## 28項目の判定",
+        *(
+            f"- {each.rule_id} {each.label}: {each.mark or each.status}"
+            for each in x_evaluation.judgements
+        ),
+    ]
+
+
+def readReference(x_dataDir, x_code):
+    """空行を除いた行。"""
+    p_path = x_dataDir / "judge" / "work" / f"{x_code}-reference.md"
+    return [line for line in p_path.read_text(encoding="utf-8").splitlines() if line]
+
+
+@pytest.mark.parametrize("x_withMaterial", [("5801", "5802"), ("5801",)])
+def test_005_AC_06_03_reference_has_only_marks_and_zone_of_the_same_evaluation(
+    tmp_path, capsys, x_withMaterial
+):
+    saveViewpoint(tmp_path)
+    saveMaterials(tmp_path, list(x_withMaterial))
+    saveComparedCompanies(tmp_path)
+
+    assert runDraft(tmp_path, "5801", "5802") == (len(x_withMaterial) < 2)
+
+    p_path = tmp_path / "judge" / "work" / "5801-reference.md"
+    assert str(p_path) in capsys.readouterr().out
+    assert listWorkFiles(tmp_path) == listExpectedFiles(x_withMaterial)
+    p_evaluations = runEvaluate(tmp_path, "5801", "5802")
+    for code in x_withMaterial:
+        p_evaluation = p_evaluations[code]
+        # 金額が出せる会社なので、書かないことを確かめられる。
+        assert p_evaluation.valuation.fair.status == figures.HAS_VALUE
+        assert p_evaluation.valuation.zone is not None
+        assert len(p_evaluation.judgements) == 28
+        assert readReference(tmp_path, code) == buildExpectedReference(p_evaluation)
+    # 1社だけの計算とは違う結果なので、まとめて計算したことが分かる。
+    p_alone = runEvaluate(tmp_path, "5801")["5801"]
+    assert buildExpectedReference(p_alone) != buildExpectedReference(
+        p_evaluations["5801"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("x_hasFinancials", "x_hasPrices", "x_reason"),
+    [
+        (False, True, "保存した財務がない"),
+        (True, False, "保存した株価がない"),
+        (False, False, "保存した財務がない、保存した株価がない"),
+    ],
+)
+def test_005_AC_06_03_reference_without_saved_data_guides_data_fetch(
+    tmp_path, x_hasFinancials, x_hasPrices, x_reason
+):
+    saveViewpoint(tmp_path)
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        judge_builders.saveSectorCompany(
+            p_conn, "5801", "架空の会社", "非鉄金属", x_hasFinancials, x_hasPrices
+        )
+        saveMaterial(p_conn, "5801")
+
+    assert runDraft(tmp_path, "5801") == 0
+
+    assert listWorkFiles(tmp_path) == listExpectedFiles(["5801"])
+    assert readReference(tmp_path, "5801") == [
+        "# 参考の結果: 5801 架空の会社",
+        *NOTES,
+        f"判定を出せない: {x_reason}",
+        "次の命令を実行してください: python -m assethub data fetch 5801",
+    ]
+
+
+def test_005_SPEC_09_reference_of_unlisted_company_is_a_failure(tmp_path, capsys):
+    saveViewpoint(tmp_path)
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        saveMaterial(p_conn, "5801")
+
+    assert runDraft(tmp_path, "5801") == 1
+
+    assert "5801: 一覧にない" in capsys.readouterr().err
+    assert listWorkFiles(tmp_path) == listExpectedFiles(["5801"])
+    assert readReference(tmp_path, "5801") == [
+        "# 参考の結果: 5801",
+        *NOTES,
+        "判定を出せない: 一覧にない",
+    ]
+
+
+def test_005_AC_06_03_reference_shows_unreadable_rules(tmp_path, capsys):
+    saveViewpoint(tmp_path)
+    (tmp_path / "context" / "rules-params.yaml").write_text("[", encoding="utf-8")
+    saveMaterials(tmp_path, ["5801"])
+    saveComparedCompanies(tmp_path)
+
+    assert runDraft(tmp_path, "5801") == 1
+
+    assert "ルールを読み取れない（context/rules-params.yaml" in capsys.readouterr().err
+    assert listWorkFiles(tmp_path) == listExpectedFiles(["5801"])
+    p_lines = readReference(tmp_path, "5801")
+    assert "- B-310（合格ライン）: ルールを読み取れない" in p_lines
+    assert "- 価格の区分: 出せない（ルールを読み取れない）" in p_lines
+    p_items = p_lines[p_lines.index("## 28項目の判定") + 1 :]
+    assert len(p_items) == 28
+    assert all(line.endswith(": ルールを読み取れない") for line in p_items)
 
 
 def test_005_SPEC_02_draft_without_codes(tmp_path, capsys):
