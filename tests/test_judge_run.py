@@ -1436,6 +1436,7 @@ def saveVerdicts(x_dataDir, x_folder, x_text):
 
 def test_005_SPEC_29_the_summary_has_the_counts_the_table_and_the_appendix(tmp_path):
     savePricedData(tmp_path)
+    saveSafetyRule(tmp_path)
     saveConfirmed(tmp_path, "5801", "A")
     p_company = runJudge(tmp_path, "5801").companies[0]
     p_close = int(p_company.evaluation.valuation.tentative.value) - 1
@@ -1468,11 +1469,10 @@ def test_005_SPEC_29_the_summary_has_the_counts_the_table_and_the_appendix(tmp_p
     assert p_cells["業種"] == SECTOR
     assert (p_cells["区分"], p_cells["5段階評価"]) == ("投資対象", "A")
     assert p_cells["仮の結果"] == "-"
-    assert p_cells["株価"] == f"{p_close}円"
-    assert p_cells["打診買い価格"] == markdown.formatFigure(
-        p_valuation.tentative, "1株の価値"
-    )
-    assert p_cells["割安度"].endswith("％")
+    assert p_cells["株価"] == f"{p_close:,}円"
+    p_tentative = markdown.formatFigure(p_valuation.tentative, "1株の価値")
+    assert p_cells["打診買い価格"].startswith(p_tentative)
+    assert "％" in p_cells["割安度"]
     assert (p_cells["印"], p_cells["失敗の理由"]) == ("-", "-")
     p_chapter = findChapter(p_summary, "## ルールの版").splitlines()
     assert any(line.startswith("- ルールの版：") for line in p_chapter)
@@ -1521,10 +1521,10 @@ def test_005_AC_23_01_targets_are_ordered_by_discount_with_their_ratings(tmp_pat
     assert p_lines[p_lines.index(f"### {SECTOR}") :] == [
         f"### {SECTOR}",
         "",
-        "1. 架空の5802社（5802）：5段階評価 A、割安度 40.0％",
-        "2. 架空の5801社（5801）：5段階評価 S、割安度 20.0％",
+        "1. 架空の5802社（5802）：5段階評価 A、割安度 40.0％（5年で計算）",
+        "2. 架空の5801社（5801）：5段階評価 S、割安度 20.0％（5年で計算）",
     ]
-    assert listSummaryCells(p_summary, "5801")["割安度"] == "20.0％"
+    assert listSummaryCells(p_summary, "5801")["割安度"] == "20.0％（5年で計算）"
     assert NO_TARGETS not in p_summary
 
 
@@ -1642,6 +1642,7 @@ def test_005_SPEC_03_an_unconfirmed_company_shows_the_provisional_result(tmp_pat
 
 def test_005_SPEC_16_an_unreadable_assessment_is_a_reading_problem(tmp_path):
     saveData(tmp_path, {"5801": SECTOR})
+    saveSafetyRule(tmp_path)
     judge_builders.saveYaml(
         judge_builders.getQualitativePath(tmp_path, "5801"), "rating: ["
     )
@@ -1654,7 +1655,10 @@ def test_005_SPEC_16_an_unreadable_assessment_is_a_reading_problem(tmp_path):
     p_cells = listSummaryCells(p_summary, "5801")
     assert p_cells["区分"] == "判定できない（定性評価ファイルを読めない）"
     p_lines = findChapter(p_summary, "## ルールの版").splitlines()
-    assert "- 定性評価ファイルを読めない（5801.yaml: 読めない）" in p_lines
+    # 読めない理由が何行でも、問題は1件で1行。
+    [p_line] = p_lines[3:]
+    assert p_line.startswith("- 定性評価ファイルを読めない（5801.yaml: 読めない")
+    assert p_line.endswith("）")
 
 
 @pytest.mark.parametrize(

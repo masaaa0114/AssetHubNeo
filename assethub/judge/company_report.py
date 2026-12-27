@@ -21,7 +21,7 @@ from assethub.judge import (
 )
 
 if TYPE_CHECKING:
-    from assethub.judge.service import JudgedCompany, JudgeRun
+    from assethub.judge.service import JudgedCompany, JudgeRun, NewPeriodMark
 
 CONFIRMED_MARK = "確定"
 UNREADABLE = "読み取れない"
@@ -188,11 +188,8 @@ def buildHeading(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[list[str
     if p_explanation.caught:
         p_lines.append("- 引っかかった項目：")
         p_lines += [line for item in p_explanation.caught for line in buildNested(item)]
-    p_provisional = p_verdict.provisional
-    if p_provisional is not None:
-        p_total = p_provisional.totalReason or f"B-310：{p_provisional.total}"
-        p_zone = p_provisional.zoneReason or p_provisional.zone
-        p_lines.append(f"- 仮の結果：{p_total}、価格の区分：{p_zone}")
+    if p_verdict.provisional is not None:
+        p_lines.append(f"- 仮の結果：{describeProvisional(p_verdict.provisional)}")
     return [
         [f"# {x_company.name}（{x_company.code}）"],
         company_report.listSourceLines(x_run.evaluateRun, p_evaluation),
@@ -200,6 +197,13 @@ def buildHeading(x_run: "JudgeRun", x_company: "JudgedCompany") -> list[list[str
         buildStanding(x_run, x_company),
         *buildMarks(x_company),
     ]
+
+
+def describeProvisional(x_provisional: verdict.Provisional) -> str:
+    """仮の結果。B-310 と価格の区分。出せないときは、その状態と理由。"""
+    p_total = x_provisional.totalReason or f"B-310：{x_provisional.total}"
+    p_zone = x_provisional.zoneReason or x_provisional.zone
+    return f"{p_total}、価格の区分：{p_zone}"
 
 
 def buildNested(x_text: str) -> list[str]:
@@ -235,15 +239,19 @@ def describeComparedItem(x_item: verdict.ComparedItem) -> str:
     )
 
 
+def describeNewPeriod(x_mark: "NewPeriodMark") -> str:
+    """確定の後に新しい決算がある印と、2つの決算期。"""
+    return (
+        f"{NEW_PERIOD}（確定したときの決算期：{x_mark.confirmedPeriodEnd}、"
+        f"保存した直近の決算期：{x_mark.latestPeriodEnd}）"
+    )
+
+
 def buildMarks(x_company: "JudgedCompany") -> list[list[str]]:
     """定性評価の印（005-SPEC-16、005-SPEC-17）。なければ、まとまりもない。"""
     p_lines = []
-    p_mark = x_company.newPeriodMark
-    if p_mark is not None:
-        p_lines.append(
-            f"- {NEW_PERIOD}（確定したときの決算期：{p_mark.confirmedPeriodEnd}、"
-            f"保存した直近の決算期：{p_mark.latestPeriodEnd}）"
-        )
+    if x_company.newPeriodMark is not None:
+        p_lines.append(f"- {describeNewPeriod(x_company.newPeriodMark)}")
     if x_company.hasNewDraft:
         p_lines.append(f"- {NEW_DRAFT}")
     if x_company.assessmentProblem:
