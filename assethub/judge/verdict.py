@@ -1,6 +1,6 @@
-"""会社の区分と理由、優れている点と劣っている点。
+"""会社の区分と理由、優れている点と劣っている点、業種の結論。
 
-005-SPEC-19、005-SPEC-20、005-SPEC-23、005-SPEC-27。
+005-SPEC-19、005-SPEC-20、005-SPEC-23、005-SPEC-27、005-SPEC-28。
 """
 
 from dataclasses import dataclass
@@ -271,6 +271,50 @@ def describeStanding(x_code, x_comparisons):
         if column.median.status == figures.UNREADABLE_RULE
     )
     return Standing(tuple(p_strengths), tuple(p_concerns), tuple(p_notes))
+
+
+@dataclass(frozen=True)
+class SectorOutcome:
+    """業種の結論。"""
+
+    sector: str
+    # 「投資対象」の証券コード。割安度の大きい順。
+    targets: tuple[str, ...]
+    # 「投資対象なし」を出すか。
+    hasNoTargets: bool
+
+
+def concludeSectors(x_companies):
+    """x_companies は分析した会社（JudgedCompany）。指定の順。
+
+    業種が分からない会社は、どの業種にも入れない。
+    """
+    p_sectors = {}
+    for company in x_companies:
+        if company.sector:
+            p_sectors.setdefault(company.sector, []).append(company)
+    p_outcomes = []
+    for sector, companies in p_sectors.items():
+        p_targets = [
+            each
+            for each in companies
+            if each.verdict is not None and each.verdict.kind == TARGET
+        ]
+        # 並べ替えは安定なので、同じ割安度は指定の順。
+        p_targets.sort(key=discountOf, reverse=True)
+        p_hasNoTargets = all(
+            each.verdict is not None and each.verdict.kind == REJECTED
+            for each in companies
+        )
+        p_codes = tuple(each.code for each in p_targets)
+        p_outcomes.append(SectorOutcome(sector, p_codes, p_hasNoTargets))
+    return tuple(p_outcomes)
+
+
+def discountOf(x_company):
+    """「投資対象」の会社の割安度。打診買い価格があるので、値が出る。"""
+    # 004 の比較の項目の計算。ルールは使わない。
+    return comparison.priceDiscount(x_company.evaluation, None).value
 
 
 def buildProvisional(x_evaluation):
