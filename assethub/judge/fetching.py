@@ -18,10 +18,8 @@ from assethub.data.raw_files import RawFiles
 from assethub.evaluate import markdown
 from assethub.integrations import edinet
 from assethub.integrations.http import HttpClient
-from assethub.judge import extraction, material_store
+from assethub.judge import extraction, material_store, service
 from assethub.logs import DayLog
-
-FILE_TIME_FORMAT = "%Y-%m-%d_%H%M%S"
 
 
 @dataclass(frozen=True)
@@ -58,8 +56,11 @@ def runFetch(x_deps: data_service.Deps, x_codes: Sequence[str]) -> FetchRun:
             fetchCompany(x_deps, p_client, p_rawFiles, p_conn, code, p_startedAt)
             for code in x_codes
         )
-    p_path = writeResult(
-        p_settings.data_dir / "judge" / "fetch", p_startedAt, p_companies
+    p_path = service.writeNewFile(
+        p_settings.data_dir / "judge" / "fetch",
+        p_startedAt,
+        "fetch",
+        buildResultDocument(p_companies),
     )
     return FetchRun(p_companies, p_path)
 
@@ -84,17 +85,25 @@ def fetchCompany(
         if p_reports[periodEnd].doc_id not in p_savedIds
     ]
     material_store.saveCompany(x_conn, x_code, p_documents)
+    p_unavailable = findUnavailableParts(x_conn, x_code, p_periodEnds)
+    return CompanyFetch(x_code, p_periodEnds, p_unavailable)
+
+
+def findUnavailableParts(
+    x_conn: sqlite3.Connection, x_code: str, x_periodEnds: tuple[date, ...]
+) -> tuple[UnavailablePart, ...]:
+    """使った年度の材料のうち、取り出せない部分。前に保存した分も含む。"""
     p_materials = {
         material.periodEnd: material
         for material in material_store.loadMaterials(x_conn, x_code)
     }
-    p_unavailable = tuple(
-        UnavailablePart(periodEnd, part, p_materials[periodEnd].parts[part][0].reason)
-        for periodEnd in p_periodEnds
+    return tuple(
+        UnavailablePart(periodEnd, part, result.reason)
+        for periodEnd in x_periodEnds
         for part in extraction.PARTS
-        if p_materials[periodEnd].parts[part][0].status == extraction.UNAVAILABLE
+        for result, _ in [p_materials[periodEnd].parts[part]]
+        if result.status == extraction.UNAVAILABLE
     )
-    return CompanyFetch(x_code, p_periodEnds, p_unavailable)
 
 
 def readMaterial(
@@ -122,21 +131,6 @@ def readMaterial(
         fetchedAt=p_fetchedAt,
         parts=p_parts,
     )
-
-
-def writeResult(
-    x_dir: Path, x_startedAt: datetime, x_companies: tuple[CompanyFetch, ...]
-) -> Path:
-    """結果の文書を、実行日時の名前の新しいファイルに書く。"""
-    x_dir.mkdir(parents=True, exist_ok=True)
-    p_name = f"{x_startedAt.strftime(FILE_TIME_FORMAT)}-fetch"
-    p_path = x_dir / f"{p_name}.md"
-    p_number = 1
-    while p_path.exists():
-        p_number += 1
-        p_path = x_dir / f"{p_name}-{p_number}.md"
-    p_path.write_text(buildResultDocument(x_companies), encoding="utf-8")
-    return p_path
 
 
 def buildResultDocument(x_companies: tuple[CompanyFetch, ...]) -> str:

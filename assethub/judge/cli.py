@@ -3,7 +3,6 @@
 import sqlite3
 import sys
 from contextlib import closing
-from datetime import datetime
 from pathlib import Path
 
 from assethub import db
@@ -19,7 +18,6 @@ NOT_SAVED = (
     "企業の一覧が保存されていない。先に次の命令を実行してください: "
     "python -m assethub data list"
 )
-FILE_TIME_FORMAT = "%Y-%m-%d_%H%M%S"
 
 
 def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
@@ -63,7 +61,7 @@ def runList(x_deps: service.Deps, x_sector: str) -> int:
         return 1
     p_document = sectors.buildListDocument(x_sector, p_companies)
     try:
-        p_path = writeNewFile(
+        p_path = service.writeNewFile(
             x_deps.dataDir / "judge" / "lists",
             x_deps.clock.now(),
             x_sector,
@@ -90,16 +88,3 @@ def loadSectorCompanies(
             return sectors.listSectorCompanies(p_conn, x_sector)
     except sqlite3.Error:
         return None
-
-
-def writeNewFile(x_dir: Path, x_startedAt: datetime, x_label: str, x_text: str) -> Path:
-    """実行日時の名前の新しいファイルに書く。前のファイルは上書きしない。"""
-    x_dir.mkdir(parents=True, exist_ok=True)
-    p_name = f"{x_startedAt.strftime(FILE_TIME_FORMAT)}-{x_label}"
-    p_path = x_dir / f"{p_name}.md"
-    p_number = 1
-    while p_path.exists():
-        p_number += 1
-        p_path = x_dir / f"{p_name}-{p_number}.md"
-    p_path.write_text(x_text, encoding="utf-8")
-    return p_path
