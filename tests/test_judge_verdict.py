@@ -4,13 +4,20 @@ B-310 の結果、打診買い価格、株価は、計算した結果を差し�
 """
 
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
-from assethub.evaluate import figures, judging, markdown
-from assethub.judge import qualitative, verdict
-from tests.judge_builders import buildAssessment, buildEvaluation, buildJudgeRules
+from assethub.evaluate import comparison, figures, judging, markdown, rules
+from assethub.judge import criteria, qualitative, signals, verdict
+from tests import evaluate_builders
+from tests.judge_builders import (
+    TRADE_DATE,
+    buildAssessment,
+    buildEvaluation,
+    buildJudgeRules,
+)
 
 # 打診買い価格を出せるだけの項目がそろう年度。
 PRICE_YEARS = (2021, 2022, 2023, 2024, 2025)
@@ -327,4 +334,299 @@ def test_005_SPEC_19_without_the_comparison_document_there_is_no_kind(tmp_path):
     assert p_verdict.kind is None
     assert p_verdict.reason == (
         "ルールを読み取れない（context/rules-comparison.md、全部）"
+    )
+
+
+def explain(x_evaluation, x_assessment, x_verdict, x_criteria=(), x_signals=()):
+    return verdict.explainVerdict(
+        x_evaluation, x_assessment, x_verdict, x_criteria, x_signals
+    )
+
+
+def buildFinding(x_ruleId, x_status, x_isDraft=False):
+    return criteria.Finding(
+        x_ruleId, f"{x_ruleId}の名前", x_status, f"{x_ruleId}の根拠", x_isDraft
+    )
+
+
+def withZone(x_evaluation, x_zone):
+    p_valuation = replace(x_evaluation.valuation, zone=x_zone)
+    return replace(x_evaluation, valuation=p_valuation)
+
+
+def withFailedSafety(x_evaluation, x_ruleIds):
+    p_total = replace(x_evaluation.total, failedSafety=x_ruleIds)
+    return replace(x_evaluation, total=p_total)
+
+
+def test_005_AC_19_03_unmet_criteria_and_signals_are_reasons_and_keep_the_kind(
+    tmp_path,
+):
+    p_years = buildPriceYears()
+    for p_items in p_years.values():
+        p_items["operating_income"] = 100
+    p_years[2023]["net_income"] = -1
+    p_evaluation = buildCase(tmp_path, x_years=p_years)
+    p_assessment = buildSavedAssessment("A")
+    p_rules = rules.readRules(tmp_path / "data")
+    p_judgeRules = buildJudgeRules(tmp_path / "judge-context")
+    p_criteria = criteria.judgeCriteria(
+        p_evaluation, p_assessment, p_rules, p_judgeRules
+    )
+    p_signals = signals.judgeSignals(p_evaluation, p_assessment, p_rules, p_judgeRules)
+    p_verdict = verdict.decideVerdict(p_evaluation, p_assessment, p_judgeRules)
+
+    p_explanation = explain(
+        p_evaluation, p_assessment, p_verdict, p_criteria, p_signals
+    )
+
+    assert p_verdict.kind == "投資対象"
+    p_text = "\n".join(p_explanation.reasons)
+    assert "買収基準 #2 安定した収益力：該当しない（赤字の年度：2023年度" in p_text
+    assert "決算の合図 B-707 増資と借り換え：該当（架空の根拠）" in p_text
+    # 該当する基準と、該当しない合図は出さない。
+    assert "#4" not in p_text
+    assert "B-703" not in p_text
+    assert p_explanation.caught == ()
+
+
+def test_005_SPEC_23_the_reasons_are_in_the_order_of_the_spec(tmp_path):
+    p_evaluation = withFailedSafety(
+        buildCase(tmp_path, x_total=judging.NOT_MET, x_close="1100"), ("BS-1",)
+    )
+    p_evaluation = withZone(p_evaluation, "ウォッチ")
+    p_assessment = buildSavedAssessment("B")
+    p_assessment.confirmed["filters"]["moat"]["grade"] = "△"
+    p_assessment.confirmed["filters"]["management"]["grade"] = "？"
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+    p_criteria = (
+        buildFinding("#2", "該当しない"),
+        buildFinding("#3", "データ不足"),
+        buildFinding("#4", "該当"),
+    )
+    p_signals = (
+        buildFinding("B-704", "該当"),
+        buildFinding("B-705", "該当しない"),
+        buildFinding("B-706", "該当"),
+    )
+
+    p_explanation = explain(
+        p_evaluation, p_assessment, p_verdict, p_criteria, p_signals
+    )
+
+    p_label = next(
+        each.label for each in p_evaluation.judgements if each.rule_id == "BS-1"
+    )
+    assert p_explanation.reasons == (
+        "5段階評価：B",
+        f"B-310：満たさない、安全の×：BS-1 {p_label}",
+        "株価：1,100円、打診買い価格：1,000円",
+        "フィルター②：△",
+        "フィルター③：？",
+        "買収基準 #2 #2の名前：該当しない（#2の根拠）",
+        "決算の合図 B-704 B-704の名前：該当（B-704の根拠）",
+        "決算の合図 B-706 B-706の名前：該当（B-706の根拠）",
+    )
+    # 価格の区分がウォッチなので、価格も引っかかった項目。
+    assert p_explanation.caught == p_explanation.reasons
+
+
+@pytest.mark.parametrize(
+    ("x_zone", "x_isCaught"), [("見送り", True), ("買い", False), ("強い買い", False)]
+)
+def test_005_SPEC_23_the_price_is_caught_only_in_a_high_zone(
+    tmp_path, x_zone, x_isCaught
+):
+    p_evaluation = withZone(buildCase(tmp_path), x_zone)
+    p_assessment = buildSavedAssessment("C")
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+
+    p_explanation = explain(p_evaluation, p_assessment, p_verdict)
+
+    p_price = "株価：900円、打診買い価格：1,000円"
+    assert p_price in p_explanation.reasons
+    assert (p_price in p_explanation.caught) is x_isCaught
+    assert p_explanation.caught[:2] == ("5段階評価：C", "B-310：満たす")
+
+
+def test_005_SPEC_23_a_waiting_company_shows_the_target_price(tmp_path):
+    p_evaluation = buildCase(tmp_path, x_close="1001")
+    p_assessment = buildSavedAssessment("A")
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+
+    p_explanation = explain(p_evaluation, p_assessment, p_verdict)
+
+    assert p_explanation.reasons == (
+        "5段階評価：A",
+        "B-310：満たす",
+        "株価：1,001円、対象になる価格（打診買い価格）：1,000円",
+    )
+    assert p_explanation.caught == ()
+
+
+def test_005_SPEC_23_without_a_confirmation_the_draft_signal_is_marked(tmp_path):
+    p_evaluation = buildCase(tmp_path, x_tentative=None, x_years={2025: {}})
+    p_assessment = buildSavedAssessment("A", x_isConfirmed=False)
+    p_assessment.draft["filters"]["moat"]["grade"] = "×"
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+    p_signals = (buildFinding("B-703", "該当", x_isDraft=True),)
+
+    p_explanation = explain(p_evaluation, p_assessment, p_verdict, x_signals=p_signals)
+
+    assert p_explanation.reasons[0] == "確定待ち"
+    assert p_explanation.reasons[2].startswith(
+        "株価：900円、打診買い価格：データ不足（"
+    )
+    assert p_explanation.reasons[3:] == (
+        "決算の合図 B-703 B-703の名前：該当（B-703の根拠）（未確定の下書き）",
+    )
+    assert p_explanation.caught == ()
+
+
+def buildSector(x_dir, x_companies, x_ruleChanges=None, x_hasComparison=True):
+    """x_companies は {証券コード: 各年度の項目}。同じ業種の会社の比較。"""
+    p_dir = x_dir / "sector"
+    p_dir.mkdir()
+    if x_hasComparison:
+        evaluate_builders.writeComparisonDocument(p_dir)
+    p_rules = evaluate_builders.buildRules(p_dir, x_ruleChanges)
+    with evaluate_builders.openSavedDb(p_dir) as p_conn:
+        for code, items in x_companies.items():
+            evaluate_builders.saveCompany(p_conn, code)
+            for year in PRICE_YEARS:
+                p_periodEnd = date(year + 1, 3, 31)
+                evaluate_builders.saveYear(p_conn, code, p_periodEnd, items)
+            p_price = evaluate_builders.buildPrice(TRADE_DATE)
+            evaluate_builders.savePrices(p_conn, code, [p_price])
+    p_run = evaluate_builders.buildRun(p_dir, p_rules, list(x_companies))
+    return p_run, comparison.compareSector(p_run.evaluations, {}, p_rules)
+
+
+def buildRoeCompanies(*x_netIncomes):
+    """自己資本が100で、ROE が当期純利益の％になる会社。コードは1001から。"""
+    return {
+        str(1001 + i): {"net_income": value, "equity": 100}
+        for i, value in enumerate(x_netIncomes)
+    }
+
+
+def listLabels(x_items):
+    return [each.label for each in x_items]
+
+
+def findItem(x_items, x_label):
+    return next(each for each in x_items if each.label == x_label)
+
+
+def formatItem(x_item):
+    """自社の値、順位、中央値、差の文字。"""
+    return (
+        markdown.formatFigure(x_item.value, x_item.unit),
+        x_item.rank,
+        markdown.formatFigure(x_item.median, x_item.unit),
+        markdown.formatDifference(x_item.difference, x_item.unit),
+    )
+
+
+def test_005_AC_22_01_two_companies_each_get_reasons_and_numbers(tmp_path):
+    p_run, p_comparison = buildSector(tmp_path, buildRoeCompanies(10, 20))
+    p_assessment = buildSavedAssessment("B")
+
+    p_found = {}
+    for p_evaluation in p_run.evaluations:
+        p_code = p_evaluation.saved.company.code
+        p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+        assert explain(p_evaluation, p_assessment, p_verdict).reasons
+        p_found[p_code] = verdict.describeStanding(p_code, (p_comparison,))
+
+    assert formatItem(findItem(p_found["1002"].strengths, "ROE")) == (
+        "20.0％",
+        1,
+        "15.0％",
+        "+5.0ポイント",
+    )
+    assert formatItem(findItem(p_found["1001"].concerns, "ROE")) == (
+        "10.0％",
+        2,
+        "15.0％",
+        "-5.0ポイント",
+    )
+    assert p_found["1001"].notes == p_found["1002"].notes == ()
+
+
+def test_005_AC_22_03_the_median_company_is_in_neither_list(tmp_path):
+    _, p_comparison = buildSector(tmp_path, buildRoeCompanies(10, 20, 30))
+
+    p_low, p_middle, p_high = (
+        verdict.describeStanding(code, (p_comparison,))
+        for code in ("1001", "1002", "1003")
+    )
+
+    assert "ROE" in listLabels(p_high.strengths)
+    assert "ROE" not in listLabels(p_high.concerns)
+    assert "ROE" in listLabels(p_low.concerns)
+    assert "ROE" not in listLabels(p_low.strengths)
+    assert "ROE" not in listLabels(p_middle.strengths + p_middle.concerns)
+
+
+def test_005_SPEC_27_fewer_loss_years_is_a_strength(tmp_path):
+    p_companies = buildRoeCompanies(10, -10)
+
+    _, p_comparison = buildSector(tmp_path, p_companies)
+
+    p_profitable = verdict.describeStanding("1001", (p_comparison,))
+    p_losing = verdict.describeStanding("1002", (p_comparison,))
+    assert "利益の安定" in listLabels(p_profitable.strengths)
+    assert "利益の安定" in listLabels(p_losing.concerns)
+
+
+def test_005_SPEC_27_a_column_without_a_value_is_left_out(tmp_path):
+    p_companies = buildRoeCompanies(10, 20)
+    p_companies["1003"] = {"net_income": 30}
+
+    _, p_comparison = buildSector(tmp_path, p_companies)
+
+    p_standing = verdict.describeStanding("1003", (p_comparison,))
+    assert "ROE" not in listLabels(p_standing.strengths + p_standing.concerns)
+
+
+@pytest.mark.parametrize("x_code", ["1001", "9999"])
+def test_005_AC_22_02_without_peers_there_is_nothing_to_compare(tmp_path, x_code):
+    # 同じ業種の指定がない会社と、対象外の業種の会社は、どの比較にも入らない。
+    p_comparisons = ()
+    if x_code == "9999":
+        p_comparisons = (buildSector(tmp_path, buildRoeCompanies(10, 20))[1],)
+    p_evaluation = buildCase(tmp_path)
+    p_assessment = buildSavedAssessment("A")
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+
+    p_standing = verdict.describeStanding(x_code, p_comparisons)
+
+    assert (p_standing.strengths, p_standing.concerns) == ((), ())
+    assert p_standing.notes == ("比べる相手がない",)
+    assert explain(p_evaluation, p_assessment, p_verdict).reasons
+
+
+def test_005_SPEC_27_a_stopped_ranking_shows_the_reason(tmp_path):
+    _, p_comparison = buildSector(
+        tmp_path, buildRoeCompanies(10, 20), x_hasComparison=False
+    )
+
+    p_standing = verdict.describeStanding("1001", (p_comparison,))
+
+    assert (p_standing.strengths, p_standing.concerns) == ((), ())
+    assert len(p_standing.notes) == 1
+    assert "context/rules-comparison.md" in p_standing.notes[0]
+
+
+def test_005_SPEC_27_a_stopped_column_shows_the_reason_beside_the_others(tmp_path):
+    _, p_comparison = buildSector(
+        tmp_path, buildRoeCompanies(10, 20), x_ruleChanges={"long_years": ""}
+    )
+
+    p_standing = verdict.describeStanding("1002", (p_comparison,))
+
+    assert "ROE" in listLabels(p_standing.strengths)
+    assert p_standing.notes == (
+        "ルールを読み取れない（context/rules-params.yaml、common.long_years）",
     )
