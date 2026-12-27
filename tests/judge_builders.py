@@ -15,7 +15,7 @@ from assethub.data import documents, store, xbrl
 from assethub.data import service as data_service
 from assethub.evaluate import evaluation, saved
 from assethub.integrations import edinet
-from assethub.judge import extraction, material_store
+from assethub.judge import extraction, material_store, rules
 from assethub.judge import service as judge_service
 from tests import builders, evaluate_builders
 
@@ -484,6 +484,22 @@ def buildYearMaterial(x_year, x_texts):
             p_result = extraction.buildUnavailable("該当の要素がない")
         p_parts[part] = (p_result, p_docId)
     return material_store.YearMaterial(date(x_year, 3, 31), p_docId, p_parts)
+
+
+def buildJudgeRules(x_dir, x_changes=None):
+    """JUDGE_RULE_LINES を書いた rules-params.yaml を読んだ JudgeRules。
+
+    x_changes は {番号: 書く文字 か None（行なし）}。B-507 は読み取れないになる。
+    """
+    x_dir.mkdir(exist_ok=True)
+    p_lines = {**JUDGE_RULE_LINES, **(x_changes or {})}
+    p_params = "".join(
+        f"{p_ruleId}: {p_line}\n"
+        for p_ruleId, p_line in p_lines.items()
+        if p_line is not None
+    )
+    (x_dir / "rules-params.yaml").write_text(p_params, encoding="utf-8")
+    return rules.readJudgeRules(x_dir)
 
 
 def buildEvaluation(x_dir, x_years, x_sector="卸売業", x_ruleChanges=None):
