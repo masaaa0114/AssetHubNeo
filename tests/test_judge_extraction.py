@@ -211,6 +211,184 @@ def test_005_AC_05_01_business_without_japanese_name_is_not_guessed():
     assert "事業の名前" in p_result.reason
 
 
+def extractNumbers(x_facts):
+    p_filing, p_zip = judge_builders.buildNumberFiling(x_facts)
+    return extraction.extractParts(p_filing, p_zip)
+
+
+def buildPay(x_category, x_amount, x_people, x_rowName, **x_options):
+    return judge_builders.buildPayFacts(
+        x_category, x_amount, x_people, x_rowName, **x_options
+    )
+
+
+def officer(x_shares, x_person=None):
+    return judge_builders.buildHolding(
+        judge_builders.OFFICER_HOLDING, x_shares, x_person
+    )
+
+
+def executive(x_shares, x_person=None):
+    return judge_builders.buildHolding(
+        judge_builders.EXECUTIVE_HOLDING, x_shares, x_person
+    )
+
+
+def holding(x_group, x_total, x_peopleTotal, x_peopleCount):
+    return {
+        "group": x_group,
+        "total": x_total,
+        "people_total": x_peopleTotal,
+        "people_count": x_peopleCount,
+    }
+
+
+def test_005_AC_31_01_pay_by_category_keeps_the_row_names_without_adding():
+    p_result = extractNumbers(
+        [
+            *buildPay("Directors", 1, 1, "取締役", x_year="Prior1Year"),
+            *buildPay("Directors", 317_000_000, 6, "取締役（社外取締役を除く）"),
+            *buildPay("OutsideDirectorsAndOtherOfficers", 95_000_000, 10, "社外役員"),
+            *buildPay("OutsideDirectors", 61_000_000, 5, "うち社外取締役"),
+        ]
+    )["役員報酬の数字"]
+
+    assert p_result.status == "値あり"
+    assert p_result.content == {
+        "rows": [
+            {
+                "category": "取締役（社外取締役を除く）",
+                "amount": "317000000",
+                "people": "6",
+            },
+            {"category": "社外役員", "amount": "95000000", "people": "10"},
+            {"category": "うち社外取締役", "amount": "61000000", "people": "5"},
+        ]
+    }
+
+
+def test_005_AC_31_01_holdings_are_the_document_total_beside_the_people():
+    p_proposal = judge_builders.buildHolding(
+        f"{judge_builders.OFFICER_HOLDING}Proposal", 999
+    )
+    p_proposalPerson = judge_builders.buildHolding(
+        f"{judge_builders.OFFICER_HOLDING}Proposal", 999, "Carol"
+    )
+
+    p_result = extractNumbers(
+        [
+            p_proposal,
+            officer(80_000, "Alice"),
+            officer(100, "Bob"),
+            officer(None, "Carol"),
+            officer(801),
+            p_proposalPerson,
+            executive(500, "Alice"),
+            executive(900),
+        ]
+    )["役員の持株数"]
+
+    assert p_result.status == "値あり"
+    assert p_result.content == {
+        "rows": [
+            holding("役員", "801", "80100", "3"),
+            holding("執行役", "900", "500", "1"),
+        ]
+    }
+
+
+def test_005_AC_31_01_major_shareholders_are_no1_to_no10_in_rank_order():
+    p_facts = []
+    for rank in (10, 2, 11, 1, 3, 4, 5, 6, 7, 8, 9):
+        p_facts.extend(
+            judge_builders.buildHolderFacts(rank, f"架空株主{rank}", f"0.{rank:04}")
+        )
+    p_facts.append(
+        judge_builders.buildNumberFact(
+            judge_builders.HOLDER_RATIO, "0.5000", "CurrentYearInstant"
+        )
+    )
+
+    p_result = extractNumbers(p_facts)["大株主の数字"]
+
+    assert p_result.status == "値あり"
+    assert p_result.content == {
+        "rows": [
+            {"name": f"架空株主{rank}", "ratio": f"0.{rank:04}"}
+            for rank in range(1, 11)
+        ]
+    }
+
+
+def test_005_AC_31_01_major_shareholders_of_a_later_record_date_are_taken():
+    p_facts = judge_builders.buildHolderFacts(
+        1, "A&B <架空>", "0.1234", x_period="FilingDateInstant"
+    )
+
+    p_result = extractNumbers(p_facts)["大株主の数字"]
+
+    assert p_result.content == {"rows": [{"name": "A&B <架空>", "ratio": "0.1234"}]}
+
+
+@pytest.mark.parametrize("x_part", ["役員報酬の数字", "役員の持株数", "大株主の数字"])
+def test_005_AC_31_02_document_without_the_numbers_is_unavailable(x_part):
+    p_parts = extractSections(judge_builders.buildTextSections())
+
+    assert set(p_parts) == set(extraction.PARTS)
+    assertUnavailable(p_parts[x_part])
+    assert p_parts["役員の報酬"].status == "値あり"
+
+
+def test_005_AC_31_02_missing_values_are_null_not_zero():
+    p_parts = extractNumbers(
+        [
+            *buildPay("Directors", None, 3, "取締役"),
+            buildPay("ExecutiveOfficers", 5, 1, "執行役")[0],
+            officer(None),
+            *judge_builders.buildHolderFacts(1, "架空株主", None),
+        ]
+    )
+
+    assert p_parts["役員報酬の数字"].content == {
+        "rows": [
+            {"category": "取締役", "amount": None, "people": "3"},
+            {"category": "執行役", "amount": "5", "people": None},
+        ]
+    }
+    assert p_parts["役員の持株数"].content == {
+        "rows": [holding("役員", None, None, None)]
+    }
+    assert p_parts["大株主の数字"].content == {
+        "rows": [{"name": "架空株主", "ratio": None}]
+    }
+
+
+@pytest.mark.parametrize(
+    "x_people, x_count",
+    [([officer(None, "Alice")], "1"), ([officer("1,000", "Alice")], "1")],
+    ids=["all_dash", "unreadable"],
+)
+def test_005_SPEC_07_people_total_is_not_made_without_readable_values(
+    x_people, x_count
+):
+    p_result = extractNumbers([officer(700), *x_people])["役員の持株数"]
+
+    assert p_result.content == {"rows": [holding("役員", "700", None, x_count)]}
+
+
+def test_005_SPEC_07_document_total_is_not_made_from_the_people():
+    p_result = extractNumbers([officer(300, "Alice")])["役員の持株数"]
+
+    assert p_result.content == {"rows": [holding("役員", None, "300", "1")]}
+
+
+def test_005_SPEC_07_pay_category_without_a_row_name_is_not_guessed():
+    p_result = extractNumbers(buildPay("Directors", 5, 1, None))["役員報酬の数字"]
+
+    assertUnavailable(p_result)
+    assert "区分の名前" in p_result.reason
+
+
 def test_005_AC_04_02_parts_list_has_texts_and_numbers():
     assert extraction.PARTS == (
         *judge_builders.TEXT_ELEMENTS,

@@ -1,6 +1,7 @@
 """005: 架空の保存データを一時フォルダに作る道具。"""
 
 from datetime import date
+from xml.sax.saxutils import escape
 
 from assethub.data import xbrl
 from tests import builders, evaluate_builders
@@ -98,29 +99,133 @@ def buildSegmentFiling(x_facts, x_labels=None):
         if fact["rowName"] is not None:
             p_mark = builders.buildInlineValue(p_concept, p_contextId)
             p_rows.append(f"<tr><td>{fact['rowName']}</td><td>{p_mark}</td></tr>")
+    p_contextXmls = [
+        buildContextXml(
+            p_id,
+            builders.XBRL_PERIODS[f"{fact['year']}Duration"],
+            listSegmentMembers(fact),
+        )
+        for p_id, fact in p_contexts.items()
+    ]
+    return buildFilingFromParts(p_contextXmls, p_values, p_rows, x_labels)
+
+
+def listSegmentMembers(x_fact):
+    if x_fact["member"] is None:
+        return []
+    p_members = [(SEGMENT_AXIS, x_fact["member"])]
+    if x_fact["extraMember"] is not None:
+        p_members.append(x_fact["extraMember"])
+    return p_members
+
+
+def buildFilingFromParts(x_contextXmls, x_values, x_rows, x_labels=None):
+    """文脈、値、本文の表の行から書類を作る。(読み取った書類, ZIP) を返す。"""
     p_name = f"{builders.PUBLIC_DOC}{builders.XBRL_NAME}.xbrl"
     p_zip = builders.buildXbrlZip(
         [],
         x_labels=x_labels,
-        x_bodies=[f"<table>{''.join(p_rows)}</table>"],
-        x_extraFiles={p_name: buildSegmentInstance(p_contexts, p_values)},
+        x_bodies=[f"<table>{''.join(x_rows)}</table>"],
+        x_extraFiles={p_name: buildInstance(x_contextXmls, x_values)},
     )
     return xbrl.read_filing(p_zip), p_zip
 
 
-def buildSegmentInstance(x_contexts, x_values):
+# 役員の報酬、持株、大株主の要素と区分。
+PAY_AMOUNT = (
+    "jpcrp_cor:TotalAmountOfRemunerationEtcRemunerationEtc"
+    "ByCategoryOfDirectorsAndOtherOfficers"
+)
+PAY_PEOPLE = (
+    "jpcrp_cor:NumberOfDirectorsAndOtherOfficersRemunerationEtc"
+    "ByCategoryOfDirectorsAndOtherOfficers"
+)
+PAY_AXIS = "jpcrp_cor:CategoriesOfDirectorsAndOtherOfficersAxis"
+HOLDING = "jpcrp_cor:NumberOfSharesHeldOrdinarySharesInformationAbout"
+OFFICER_HOLDING = f"{HOLDING}DirectorsAndCorporateAuditors"
+EXECUTIVE_HOLDING = f"{HOLDING}ExecutiveDirectors"
+OFFICER_AXIS = "jpcrp_cor:DirectorsAndOtherOfficersAxis"
+HOLDER_NAME = "jpcrp_cor:NameMajorShareholders"
+HOLDER_RATIO = "jpcrp_cor:ShareholdingRatio"
+HOLDER_AXIS = "jpcrp_cor:MajorShareholdersAxis"
+
+
+def buildNumberFact(
+    x_concept, x_value, x_period, x_member=None, x_rowName=None, x_unit="JPY"
+):
+    """区分を1つ持てる値1件。
+
+    x_period は XBRL_PERIODS の名前。x_member は (軸, 区分)。
+    x_value が None なら「－」。x_unit が None なら数値でない項目。
+    """
+    return {
+        "concept": x_concept,
+        "value": x_value,
+        "period": x_period,
+        "member": x_member,
+        "rowName": x_rowName,
+        "unit": x_unit,
+    }
+
+
+def buildPayFacts(x_category, x_amount, x_people, x_rowName, x_year="CurrentYear"):
+    """役員の区分1つの、報酬の総額と人数。"""
+    p_member = (PAY_AXIS, f"jpcrp_cor:{x_category}Member")
+    return [
+        buildNumberFact(
+            p_concept, p_value, f"{x_year}Duration", p_member, x_rowName, x_unit="JPY"
+        )
+        for p_concept, p_value in ((PAY_AMOUNT, x_amount), (PAY_PEOPLE, x_people))
+    ]
+
+
+def buildHolding(x_concept, x_shares, x_person=None):
+    """役員の持株数。x_person がなければ書類の合計。提出日の時点。"""
+    p_member = None
+    if x_person is not None:
+        p_member = (OFFICER_AXIS, f"{builders.COMPANY_PREFIX}:{x_person}Member")
+    return buildNumberFact(x_concept, x_shares, "FilingDateInstant", p_member)
+
+
+def buildHolderFacts(x_rank, x_name, x_ratio, x_period="CurrentYearInstant"):
+    """大株主の No x_rank の、名前と持株比率。"""
+    p_member = (HOLDER_AXIS, f"jpcrp_cor:No{x_rank}MajorShareholdersMember")
+    return [
+        buildNumberFact(HOLDER_NAME, x_name, x_period, p_member, x_unit=None),
+        buildNumberFact(HOLDER_RATIO, x_ratio, x_period, p_member),
+    ]
+
+
+def buildNumberFiling(x_facts):
+    """buildNumberFact の値を持つ書類。(読み取った書類, ZIP) を返す。"""
+    p_contextXmls = []
+    p_values = []
+    p_rows = []
+    for number, fact in enumerate(x_facts):
+        p_contextId = f"c{number}"
+        p_members = [] if fact["member"] is None else [fact["member"]]
+        p_period = builders.XBRL_PERIODS[fact["period"]]
+        p_contextXmls.append(buildContextXml(p_contextId, p_period, p_members))
+        p_concept = fact["concept"]
+        p_unit = "" if fact["unit"] is None else ' unitRef="JPY"'
+        p_body = (
+            ' xsi:nil="true"/>'
+            if fact["value"] is None
+            else f">{escape(str(fact['value']))}</{p_concept}>"
+        )
+        p_values.append(f'<{p_concept} contextRef="{p_contextId}"{p_unit}{p_body}')
+        if fact["rowName"] is not None:
+            p_mark = builders.buildInlineValue(p_concept, p_contextId)
+            p_rows.append(f"<tr><td>{fact['rowName']}</td><td>{p_mark}</td></tr>")
+    return buildFilingFromParts(p_contextXmls, p_values, p_rows)
+
+
+def buildInstance(x_contextXmls, x_values):
     p_namespaces = " ".join(
         f'xmlns:{prefix}="{uri}"' for prefix, uri in builders.XBRL_NAMESPACES.items()
     )
-    p_periods = {
-        year: builders.XBRL_PERIODS[f"{year}Duration"]
-        for year in ("CurrentYear", "Prior1Year")
-    }
-    p_parts = [
-        buildContextXml(p_id, p_periods[fact["year"]], fact)
-        for p_id, fact in x_contexts.items()
-    ]
-    p_parts.append(buildContextXml("CurrentYearDuration", p_periods["CurrentYear"]))
+    p_current = builders.XBRL_PERIODS["CurrentYearDuration"]
+    p_parts = [*x_contextXmls, buildContextXml("CurrentYearDuration", p_current)]
     p_parts.append(
         '<xbrli:unit id="JPY"><xbrli:measure>iso4217:JPY</xbrli:measure></xbrli:unit>'
     )
@@ -141,26 +246,27 @@ def buildSegmentInstance(x_contexts, x_values):
     )
 
 
-def buildContextXml(x_contextId, x_period, x_fact=None):
-    p_members = []
-    if x_fact is not None and x_fact["member"] is not None:
-        p_members.append((SEGMENT_AXIS, x_fact["member"]))
-        if x_fact["extraMember"] is not None:
-            p_members.append(x_fact["extraMember"])
+def buildContextXml(x_contextId, x_period, x_members=()):
+    """x_period は日付の組（1つなら時点、2つなら期間）。x_members は (軸, 区分)。"""
     p_scenario = "".join(
         f'<xbrldi:explicitMember dimension="{p_axis}">{p_member}'
         "</xbrldi:explicitMember>"
-        for p_axis, p_member in p_members
+        for p_axis, p_member in x_members
     )
     if p_scenario:
         p_scenario = f"<xbrli:scenario>{p_scenario}</xbrli:scenario>"
+    if len(x_period) == 1:
+        p_period = f"<xbrli:instant>{x_period[0]}</xbrli:instant>"
+    else:
+        p_period = (
+            f"<xbrli:startDate>{x_period[0]}</xbrli:startDate>"
+            f"<xbrli:endDate>{x_period[1]}</xbrli:endDate>"
+        )
     return (
         f'<xbrli:context id="{x_contextId}"><xbrli:entity>'
         '<xbrli:identifier scheme="http://disclosure.edinet-fsa.go.jp">'
-        "E99999-000</xbrli:identifier></xbrli:entity><xbrli:period>"
-        f"<xbrli:startDate>{x_period[0]}</xbrli:startDate>"
-        f"<xbrli:endDate>{x_period[1]}</xbrli:endDate>"
-        f"</xbrli:period>{p_scenario}</xbrli:context>"
+        "E99999-000</xbrli:identifier></xbrli:entity>"
+        f"<xbrli:period>{p_period}</xbrli:period>{p_scenario}</xbrli:context>"
     )
 
 
