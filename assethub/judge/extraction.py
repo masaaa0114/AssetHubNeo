@@ -48,6 +48,27 @@ SINGLE_CONCEPTS = frozenset(
     )
 )
 
+# 役員の区分ごとの報酬の総額と人数。
+PAY_AXIS = "jpcrp_cor:CategoriesOfDirectorsAndOtherOfficersAxis"
+PAY_FIELDS = {
+    "jpcrp_cor:TotalAmountOfRemunerationEtcRemunerationEtc"
+    "ByCategoryOfDirectorsAndOtherOfficers": "amount",
+    "jpcrp_cor:NumberOfDirectorsAndOtherOfficersRemunerationEtc"
+    "ByCategoryOfDirectorsAndOtherOfficers": "people",
+}
+# 役員の持株数。総会後の案（…Proposal）は使わない。
+HOLDING = "jpcrp_cor:NumberOfSharesHeldOrdinarySharesInformationAbout"
+HOLDING_CONCEPTS = {
+    "役員": f"{HOLDING}DirectorsAndCorporateAuditors",
+    "執行役": f"{HOLDING}ExecutiveDirectors",
+}
+OFFICER_AXIS = "jpcrp_cor:DirectorsAndOtherOfficersAxis"
+HOLDER_AXIS = "jpcrp_cor:MajorShareholdersAxis"
+HOLDER_FIELDS = {
+    "jpcrp_cor:NameMajorShareholders": "name",
+    "jpcrp_cor:ShareholdingRatio": "ratio",
+}
+
 AVAILABLE = "値あり"
 UNAVAILABLE = "取り出せない"
 
@@ -72,7 +93,100 @@ def extractParts(x_filing: xbrl.Filing, x_zip: bytes) -> dict[str, PartResult]:
         part: extractText(x_filing, element) for part, element in TEXT_ELEMENTS.items()
     }
     p_parts["事業ごとの業績"] = extractSegments(x_filing, x_zip)
+    p_parts["役員報酬の数字"] = extractPay(x_filing)
+    p_parts["役員の持株数"] = extractHoldings(x_filing)
+    p_parts["大株主の数字"] = extractHolders(x_filing)
     return p_parts
+
+
+def extractPay(x_filing: xbrl.Filing) -> PartResult:
+    """当年の役員の区分ごとの、報酬の総額と人数（005-SPEC-07）。
+
+    区分は行の名前で、「うち」の行も書類のまま。足し算しない。
+    """
+    p_rows = {}
+    for fact in x_filing.facts:
+        p_member = findMember(fact.context, PAY_AXIS)
+        if (
+            fact.concept not in PAY_FIELDS
+            or p_member is None
+            or (fact.context.start, fact.context.end)
+            != (x_filing.current.start, x_filing.current.end)
+        ):
+            continue
+        p_row = p_rows.setdefault(
+            p_member, {"category": None, "amount": None, "people": None}
+        )
+        p_rowName = x_filing.row_names.get((fact.concept, fact.context))
+        p_row["category"] = p_row["category"] or p_rowName
+        p_row[PAY_FIELDS[fact.concept]] = toDecimalText(fact.value)
+    if any(row["category"] is None for row in p_rows.values()):
+        return buildUnavailable("区分の名前がない")
+    return buildRows(list(p_rows.values()))
+
+
+def extractHoldings(x_filing: xbrl.Filing) -> PartResult:
+    """役員の持株数の書類の合計と、個人の合計と人数（005-SPEC-07）。"""
+    p_rows = []
+    for group, concept in HOLDING_CONCEPTS.items():
+        p_facts = [fact for fact in x_filing.facts if fact.concept == concept]
+        p_totals = [fact.value for fact in p_facts if not fact.context.members]
+        p_people = {
+            p_member: fact.value
+            for fact in p_facts
+            if (p_member := findMember(fact.context, OFFICER_AXIS)) is not None
+        }
+        if not p_totals and not p_people:
+            continue
+        p_numbers = [value for value in p_people.values() if not isinstance(value, str)]
+        # 「－」は持株なし。読めない値があれば、合計を作らない。
+        p_unreadable = any(
+            isinstance(value, str) and value for value in p_people.values()
+        )
+        p_rows.append(
+            {
+                "group": group,
+                "total": toDecimalText(p_totals[0]) if p_totals else None,
+                "people_total": (
+                    None if p_unreadable or not p_numbers else str(sum(p_numbers))
+                ),
+                "people_count": str(len(p_people)) if p_people else None,
+            }
+        )
+    return buildRows(p_rows)
+
+
+def extractHolders(x_filing: xbrl.Filing) -> PartResult:
+    """大株主の No1〜No10 の、名前と持株比率（005-SPEC-07）。
+
+    時点は、決算期の末日より後の基準日のこともあるので、日付では絞らない。
+    """
+    p_members = [f"jpcrp_cor:No{i}MajorShareholdersMember" for i in range(1, 11)]
+    p_found = {}
+    for fact in x_filing.facts:
+        p_member = findMember(fact.context, HOLDER_AXIS)
+        if fact.concept not in HOLDER_FIELDS or p_member not in p_members:
+            continue
+        p_row = p_found.setdefault(p_member, {"name": None, "ratio": None})
+        p_field = HOLDER_FIELDS[fact.concept]
+        p_row[p_field] = (
+            fact.value or None if p_field == "name" else toDecimalText(fact.value)
+        )
+    return buildRows([p_found[member] for member in p_members if member in p_found])
+
+
+def buildRows(x_rows: list[dict]) -> PartResult:
+    """行の並びの結果。行がなければ「取り出せない」。"""
+    if not x_rows:
+        return buildUnavailable("該当の要素がない")
+    return PartResult(AVAILABLE, "", {"rows": x_rows})
+
+
+def findMember(x_context: xbrl.Context, x_axis: str) -> str | None:
+    """区分が x_axis の1つだけのときの、そのメンバー。"""
+    if len(x_context.members) == 1 and x_context.members[0][0] == x_axis:
+        return x_context.members[0][1]
+    return None
 
 
 def extractSegments(x_filing: xbrl.Filing, x_zip: bytes) -> PartResult:
