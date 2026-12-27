@@ -6,7 +6,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING
 
 from assethub.evaluate import company_report, figures, markdown
@@ -28,6 +28,8 @@ ABSENT_BUSINESS = "この年度の書類にこの事業がない"
 HOLDING_MISMATCH = "個人の合計と合わない"
 # 持株数の書類の合計と個人の合計の差が、この株数×人数を超えたら印を付ける。
 HOLDING_TOLERANCE_PER_PERSON = 1000
+# 大株主の持株比率（百分率）を丸める桁。
+HOLDER_RATIO_STEP = Decimal("0.01")
 
 # (定性評価の欄の名前, 見出しの言葉)。
 FILTERS = (
@@ -505,8 +507,17 @@ def buildHoldingRow(x_row: dict) -> tuple[str, str]:
 
 
 def buildHolderRow(x_row: dict) -> tuple[str, str]:
-    p_ratio = formatAmount(x_row["ratio"], figures.PERCENT)
-    return describeText(x_row["name"]), p_ratio
+    return describeText(x_row["name"]), formatHolderRatio(x_row["ratio"])
+
+
+def formatHolderRatio(x_value: str | None) -> str:
+    """持株比率は、書類と見比べられるように小数第2位まで（005-SPEC-07 の補足）。"""
+    if x_value is None:
+        return describeMissing(NOT_IN_DOCUMENT)
+    with figures.exactContext():
+        p_percent = Decimal(x_value).scaleb(2)
+        p_rounded = p_percent.quantize(HOLDER_RATIO_STEP, rounding=ROUND_HALF_UP)
+    return f"{p_rounded:,f}％"
 
 
 def buildSummary(x_texts: Texts) -> list[list[str]]:
