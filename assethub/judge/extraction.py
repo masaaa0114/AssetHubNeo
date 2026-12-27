@@ -110,8 +110,7 @@ def extractPay(x_filing: xbrl.Filing) -> PartResult:
         if (
             fact.concept not in PAY_FIELDS
             or p_member is None
-            or (fact.context.start, fact.context.end)
-            != (x_filing.current.start, x_filing.current.end)
+            or not isCurrent(x_filing, fact.context)
         ):
             continue
         p_row = p_rows.setdefault(
@@ -189,6 +188,12 @@ def findMember(x_context: xbrl.Context, x_axis: str) -> str | None:
     return None
 
 
+def isCurrent(x_filing: xbrl.Filing, x_context: xbrl.Context) -> bool:
+    """当年の期間の値か。"""
+    p_current = x_filing.current
+    return (x_context.start, x_context.end) == (p_current.start, p_current.end)
+
+
 def extractSegments(x_filing: xbrl.Filing, x_zip: bytes) -> PartResult:
     """当年の事業ごとの外部の顧客への売上高と利益（005-SPEC-06）。"""
     p_members = readSegmentValues(x_filing)
@@ -221,14 +226,9 @@ def readSegmentValues(x_filing: xbrl.Filing) -> dict[str, dict[str, str | None]]
     p_members = {}
     for fact in x_filing.facts:
         p_context = fact.context
-        if (
-            (p_context.start, p_context.end)
-            != (x_filing.current.start, x_filing.current.end)
-            or len(p_context.members) != 1
-            or p_context.members[0][0] != SEGMENT_AXIS
-        ):
+        p_member = findMember(p_context, SEGMENT_AXIS)
+        if p_member is None or not isCurrent(x_filing, p_context):
             continue
-        p_member = p_context.members[0][1]
         # 会社独自のメンバーの接頭辞は「…_cor」でない。
         p_isStandard = p_member.partition(":")[0].endswith("_cor")
         if p_isStandard and p_member != OTHER_MEMBER:
