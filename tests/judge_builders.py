@@ -502,11 +502,14 @@ def buildJudgeRules(x_dir, x_changes=None):
     return rules.readJudgeRules(x_dir)
 
 
-def buildEvaluation(x_dir, x_years, x_sector="卸売業", x_ruleChanges=None):
+def buildEvaluation(
+    x_dir, x_years, x_sector="卸売業", x_ruleChanges=None, x_prices=None
+):
     """架空の1社を x_dir に保存して評価した Evaluation と、使った 004 の Rules。
 
     x_years は {年度: {項目名: 値}}。書かない項目は値がない。
     x_ruleChanges は evaluate_builders.buildRules の x_changes と同じ。
+    x_prices を省けば、TRADE_DATE の株価1つ。
     """
     x_dir.mkdir(exist_ok=True)
     p_rules = evaluate_builders.buildRules(x_dir, x_ruleChanges)
@@ -515,8 +518,8 @@ def buildEvaluation(x_dir, x_years, x_sector="卸売業", x_ruleChanges=None):
         for year, values in x_years.items():
             p_periodEnd = date(year + 1, 3, 31)
             evaluate_builders.saveYear(p_conn, "1001", p_periodEnd, values)
-        p_price = evaluate_builders.buildPrice(TRADE_DATE)
-        evaluate_builders.savePrices(p_conn, "1001", [p_price])
+        p_prices = x_prices or [evaluate_builders.buildPrice(TRADE_DATE)]
+        evaluate_builders.savePrices(p_conn, "1001", p_prices)
         p_saved = saved.loadCompany(p_conn, store.load_companies(p_conn), "1001")
     return evaluation.evaluateCompany(p_saved, p_rules, None), p_rules
 
