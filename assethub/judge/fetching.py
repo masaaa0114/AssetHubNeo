@@ -140,21 +140,17 @@ def fetchCompany(
     p_documents = []
     p_failures = []
     for periodEnd in p_periodEnds:
-        p_report = p_reports[periodEnd]
-        p_targets = [(p_report, None)] + [
-            (correction, p_report)
-            for correction in documents.correctionsOf(p_report, p_usable)
-        ]
         try:
-            p_read = [
-                readMaterial(x_deps, x_client, x_rawFiles, row, base)
-                for row, base in p_targets
-                if row.doc_id not in p_savedIds
-            ]
+            p_documents += readNewDocuments(
+                x_deps,
+                x_client,
+                x_rawFiles,
+                p_reports[periodEnd],
+                p_usable,
+                p_savedIds,
+            )
         except data_service.DocumentError as p_err:
             p_failures.append(FetchFailure(periodEnd, p_err.reason))
-        else:
-            p_documents.extend(p_read)
     material_store.saveCompany(x_conn, x_code, p_documents)
     p_materials = {
         material.periodEnd: material
@@ -164,6 +160,29 @@ def fetchCompany(
     p_used = tuple(periodEnd for periodEnd in p_periodEnds if periodEnd in p_materials)
     p_unavailable = findUnavailableParts(p_materials, p_used)
     return CompanyFetch(x_code, p_used, p_unavailable, tuple(p_failures))
+
+
+def readNewDocuments(
+    x_deps: data_service.Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_report: edinet.DocumentRow,
+    x_usable: list[edinet.DocumentRow],
+    x_savedIds: set[str],
+) -> list[material_store.MaterialDocument]:
+    """1つの年度の有価証券報告書と訂正のうち、未保存のもの。
+
+    1つでも読めなければ data_service.DocumentError。
+    """
+    p_targets = [(x_report, None)] + [
+        (correction, x_report)
+        for correction in documents.correctionsOf(x_report, x_usable)
+    ]
+    return [
+        readMaterial(x_deps, x_client, x_rawFiles, row, base)
+        for row, base in p_targets
+        if row.doc_id not in x_savedIds
+    ]
 
 
 def findUnavailableParts(
