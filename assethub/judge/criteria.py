@@ -1,6 +1,7 @@
 """会社の買収基準（005-SPEC-21）。"""
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from assethub.evaluate import figures, indicators, judging, markdown, rules
 from assethub.judge import qualitative
@@ -229,5 +230,6 @@ def formatYen(x_figure):
 
 
 def formatPercent(x_value):
-    p_figure = figures.Figure(x_value, figures.HAS_VALUE)
+    # ルールの値は、小数点なしで書かれると整数になる。
+    p_figure = figures.Figure(Decimal(x_value), figures.HAS_VALUE)
     return markdown.formatFigure(p_figure, figures.PERCENT)
