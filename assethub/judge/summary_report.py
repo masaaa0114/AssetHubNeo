@@ -64,7 +64,7 @@ def buildSummary(x_run: "JudgeRun") -> str:
         buildFetchCommands(x_run),
         ["## ルールの版と読み取りの問題"],
         [
-            f"- ルールの版：{describeVersions(x_run.evaluateRun.rules.versions)}",
+            f"- ルールの版：{company_report.describeVersions(x_run.evaluateRun.rules)}",
             *(f"- {each}" for each in p_problems or [NO_READING_PROBLEMS]),
         ],
         ["## 付記 rules-params.yaml の全文"],
@@ -185,8 +185,8 @@ def buildChanges(x_run: "JudgeRun") -> list[list[str]]:
                 each.after,
                 company_report.formatTime(each.beforeStartedAt),
                 company_report.formatTime(each.afterStartedAt),
-                describeVersions(each.beforeRules),
-                describeVersions(each.afterRules),
+                company_report.formatVersions(each.beforeRules),
+                company_report.formatVersions(each.afterRules),
             )
             for each in p_history.changes
         ]
@@ -219,13 +219,6 @@ def buildFetchCommands(x_run: "JudgeRun") -> list[str]:
         if each.fetchCommand()
     ]
     return p_lines or [NOTHING]
-
-
-def describeVersions(x_versions: dict[str, str | None]) -> str:
-    return "、".join(
-        f"{file} {version or evaluate_rules.VERSION_UNREADABLE}"
-        for file, version in x_versions.items()
-    )
 
 
 def listReadingProblems(x_run: "JudgeRun") -> list[str]:

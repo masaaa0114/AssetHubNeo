@@ -119,9 +119,14 @@ def listSourceLines(
 
 
 def describeVersions(x_rules: rules.Rules) -> str:
+    return formatVersions(x_rules.versions)
+
+
+def formatVersions(x_versions: dict[str, str | None]) -> str:
+    """{ルールのファイル名: 版} を1行にする。"""
     return "、".join(
         f"{file} {version or rules.VERSION_UNREADABLE}"
-        for file, version in x_rules.versions.items()
+        for file, version in x_versions.items()
     )
 
 
