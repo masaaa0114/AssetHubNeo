@@ -1,6 +1,7 @@
-"""下書きの準備と、材料の作業ファイル（005-SPEC-09、plan §1.5）。
+"""下書きの準備、材料の作業ファイル、参考の結果（005-SPEC-09、plan §1.5）。
 
 省くのは作業ファイルの文章だけで、保存した材料は変えない。
+参考の結果は AI が読むので、金額を書かない。
 通信はせず、定性評価ファイルも変えない。
 """
 
@@ -13,6 +14,9 @@ from pathlib import Path
 
 from assethub import db
 from assethub.data import store
+from assethub.evaluate import company_report, evaluation, run, saved
+from assethub.evaluate import rules as evaluate_rules
+from assethub.evaluate import service as evaluate_service
 from assethub.judge import extraction, material_store, qualitative, service
 
 # 下書きを一度に作れる会社の数。
@@ -23,6 +27,11 @@ VIEWPOINT_FILE = "buffett-analysis.md"
 MATERIAL_SUFFIX = "-material.md"
 REFERENCE_SUFFIX = "-reference.md"
 WORK_SUFFIXES = (MATERIAL_SUFFIX, qualitative.DRAFT_SUFFIX, REFERENCE_SUFFIX)
+# 参考の結果の冒頭の注意。
+REFERENCE_NOTES = (
+    "このファイルの結果は、書き写さない、計算しない、予想しない。",
+    "指定した会社の組が分析の実行と違うと、BS-2 と B-310 の結果が違うことがある。",
+)
 
 MDA = "経営者による分析"
 # 前の年も載せる部分。
@@ -68,7 +77,7 @@ class DraftRun:
 
 
 def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
-    """前の作業ファイルを消し、会社ごとの材料と空の下書きを作る。
+    """前の作業ファイルを消し、会社ごとの材料、空の下書き、参考の結果を作る。
 
     x_codes は重なりのない、MAX_COMPANIES 件以下の証券コード。
     観点のファイルか保存データが読めないときは、何も消さず、何も作らない。
@@ -87,8 +96,12 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
             p_problems.append(f"{code}: {p_codeProblems[0].reason}")
         else:
             p_codes.append(code)
+    p_dbPath = x_deps.dataDir / "assethub.db"
+    p_run = None
     try:
-        p_companies = loadCompanyMaterials(x_deps.dataDir / "assethub.db", p_codes)
+        p_companies = loadCompanyMaterials(p_dbPath, p_codes)
+        if any(materials for _, materials in p_companies.values()):
+            p_run = calculateEvaluation(x_deps, tuple(p_codes))
     except sqlite3.Error as p_err:
         return DraftRun(problems=(f"assethub.db: 読めない: {p_err}",))
 
@@ -108,11 +121,83 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
                 f"python -m assethub judge fetch {code}"
             )
             continue
+        p_failure = next((each for each in p_run.failures if each.code == code), None)
+        if p_failure is not None and not lacksSavedData(p_failure):
+            p_problems.append(f"{code}: {'、'.join(p_failure.reasons)}")
+        p_reference = buildReferenceText(code, p_name, p_run, p_failure)
         try:
-            p_paths += writeWorkFiles(p_workDir, code, p_name, p_materials)
+            p_paths += writeWorkFiles(p_workDir, code, p_name, p_materials, p_reference)
         except (OSError, UnicodeError) as p_err:
             p_problems.append(f"{code}: 結果を書けない: {p_err}")
+    if p_run is not None:
+        p_problems += map(company_report.describeProblem, p_run.rules.problems)
     return DraftRun(tuple(p_paths), tuple(p_problems))
+
+
+def calculateEvaluation(
+    x_deps: service.Deps, x_codes: tuple[str, ...]
+) -> run.EvaluateRun:
+    """指定した会社をまとめて、`evaluate` と同じ計算をする。何も書かない。
+
+    保存データを開けなければ sqlite3.Error。
+    """
+    p_companies, p_failures = evaluate_service.loadCompanies(
+        x_deps.dataDir / "assethub.db", x_codes
+    )
+    p_run = run.EvaluateRun(
+        startedAt=x_deps.clock.now(),
+        codes=x_codes,
+        evaluations=(),
+        comparisons=(),
+        failures=p_failures,
+        rules=evaluate_rules.readRules(x_deps.contextDir),
+    )
+    return evaluate_service.calculateRun(p_run, p_companies)[0]
+
+
+def lacksSavedData(x_failure: run.FailedCompany) -> bool:
+    """保存した財務か株価がないことだけが理由の失敗か。下書きの失敗にはしない。"""
+    return set(x_failure.reasons) <= {saved.NO_FINANCIALS, saved.NO_PRICES}
+
+
+def buildReferenceText(
+    x_code: str,
+    x_name: str,
+    x_run: run.EvaluateRun,
+    x_failure: run.FailedCompany | None,
+) -> str:
+    """AI に読ませる財務と価格の結果。判定の記号、状態の名前、区分だけを書く。"""
+    p_head = [f"# 参考の結果: {x_code} {x_name}".rstrip(), "", *REFERENCE_NOTES, ""]
+    if x_failure is None:
+        p_evaluation = next(
+            each for each in x_run.evaluations if each.saved.company.code == x_code
+        )
+        p_body = buildReferenceResult(p_evaluation)
+    else:
+        p_body = [f"判定を出せない: {'、'.join(x_failure.reasons)}"]
+        if lacksSavedData(x_failure):
+            p_body.append(
+                f"次の命令を実行してください: python -m assethub data fetch {x_code}"
+            )
+    return "\n".join([*p_head, *p_body]) + "\n"
+
+
+def buildReferenceResult(x_evaluation: evaluation.Evaluation) -> list[str]:
+    """B-310、価格の区分、28項目の判定。実績値と理由の文は書かない。"""
+    p_valuation = x_evaluation.valuation
+    # 区分がないときの理由の文は使わず、状態の名前だけを書く。
+    p_zone = p_valuation.zone or f"出せない（{p_valuation.fair.status}）"
+    return [
+        f"- B-310（合格ライン）: {x_evaluation.total.status}",
+        f"- 価格の区分: {p_zone}",
+        "",
+        "## 28項目の判定",
+        "",
+        *(
+            f"- {each.rule_id} {each.label}: {each.mark or each.status}"
+            for each in x_evaluation.judgements
+        ),
+    ]
 
 
 def loadCompanyMaterials(
@@ -146,15 +231,18 @@ def writeWorkFiles(
     x_code: str,
     x_name: str,
     x_materials: tuple[material_store.YearMaterial, ...],
-) -> tuple[Path, Path]:
-    """1社の、材料の作業ファイルと空の下書き。"""
+    x_reference: str,
+) -> tuple[Path, Path, Path]:
+    """1社の、材料の作業ファイル、空の下書き、参考の結果。"""
     p_materialPath = x_workDir / f"{x_code}{MATERIAL_SUFFIX}"
     p_draftPath = x_workDir / f"{x_code}{qualitative.DRAFT_SUFFIX}"
+    p_referencePath = x_workDir / f"{x_code}{REFERENCE_SUFFIX}"
     p_text = buildMaterialText(x_code, x_name, x_materials)
     x_workDir.mkdir(parents=True, exist_ok=True)
     p_materialPath.write_text(p_text, encoding="utf-8")
     qualitative.writeFile(p_draftPath, buildBlankDraft())
-    return p_materialPath, p_draftPath
+    p_referencePath.write_text(x_reference, encoding="utf-8")
+    return p_materialPath, p_draftPath, p_referencePath
 
 
 def buildBlankDraft() -> dict:
