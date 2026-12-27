@@ -33,6 +33,8 @@ FILTERS = (("①", "business"), ("②", "moat"), ("③", "management"))
 UNMET_GRADES = ("△", "×", "？")
 # 価格が「引っかかった項目」になる価格の区分。
 CAUGHT_ZONES = ("ウォッチ", valuation.ABOVE_FAIR_ZONE[0])
+# 「引っかかった項目」になる B-310 の結果（安全の×があれば、結果によらず入れる）。
+PROBLEM_TOTALS = (judging.NOT_MET, judging.UNDETERMINABLE)
 DRAFT_MARK = "未確定の下書き"
 # 列の上位側の向き。
 BETTER_BY_LABEL = {each.label: each.better for each in comparison.COLUMN_RULES}
@@ -150,12 +152,15 @@ def explainVerdict(x_evaluation, x_assessment, x_verdict, x_criteria, x_signals)
         p_uncaught = []
         if x_evaluation.valuation.zone not in CAUGHT_ZONES:
             p_uncaught.append(p_price)
-        p_total = x_evaluation.total
-        p_problemTotals = (judging.NOT_MET, judging.UNDETERMINABLE)
-        if p_total.status not in p_problemTotals and not p_total.failedSafety:
+        if not hasTotalProblem(x_evaluation.total):
             p_uncaught.append(p_totalResult)
         p_caught = tuple(each for each in p_reasons if each not in p_uncaught)
     return Explanation(p_reasons, p_caught)
+
+
+def hasTotalProblem(x_total):
+    """B-310 の結果が、引っかかった項目になるか。"""
+    return x_total.status in PROBLEM_TOTALS or bool(x_total.failedSafety)
 
 
 def describeTotalResult(x_evaluation):
