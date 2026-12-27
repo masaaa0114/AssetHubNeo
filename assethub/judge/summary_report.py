@@ -245,8 +245,10 @@ def listReadingProblems(x_run: "JudgeRun") -> list[str]:
     ]
     return [
         *(company_report.describeProblem(each) for each in p_problems),
+        # YAML の誤りの理由は何行にもなるので、1件を1行にする。
         *(
-            f"{verdict.UNREADABLE_ASSESSMENT}（{each.assessmentProblem}）"
+            f"{verdict.UNREADABLE_ASSESSMENT}"
+            f"（{' '.join(each.assessmentProblem.split())}）"
             for each in x_run.companies
             if each.assessmentProblem
         ),
