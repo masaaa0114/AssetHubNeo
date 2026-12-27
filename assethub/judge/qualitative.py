@@ -1,6 +1,20 @@
-"""定性評価の欄の定義と検査（005-SPEC-12、005-SPEC-13）。"""
+"""定性評価の欄の定義、検査、ファイルの読み書き、下書きの保存。
 
+005-SPEC-11〜005-SPEC-13。
+"""
+
+import os
+import sqlite3
+import uuid
+from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from assethub import db
+from assethub.data import store
+from assethub.judge.service import Deps
 
 
 @dataclass(frozen=True)
@@ -76,6 +90,179 @@ FIELDS = {
 
 # 欄がないことを表す値。
 MISSING = object()
+
+# 定性評価ファイルのキー。この順に書く（spec §3）。
+FILE_KEYS = (
+    "code",
+    "name",
+    "status",
+    "updated_at",
+    "confirmed_at",
+    "confirmed_period_end",
+    "draft",
+    "confirmed",
+)
+# この長さを超える文章と、改行のある文章は「|」の形で書く。
+LONG_TEXT_LENGTH = 40
+
+
+@dataclass(frozen=True)
+class Assessment:
+    """定性評価ファイルの中身。値は全部、書かれた文字のまま。"""
+
+    code: str
+    name: str
+    status: str
+    updatedAt: str
+    confirmedAt: str
+    confirmedPeriodEnd: str
+    # 欄がないか空なら None。中身の形は checkAssessment で確かめる。
+    draft: object
+    confirmed: object
+
+
+class UnreadableAssessment(Exception):
+    def __init__(self, x_reason: str):
+        super().__init__(x_reason)
+        self.reason = x_reason
+
+
+class TextLoader(yaml.BaseLoader):
+    """全部の値を文字として読み、同じキーの重なりをエラーにする。"""
+
+    def construct_mapping(self, x_node, x_deep=False):
+        p_mapping = super().construct_mapping(x_node, deep=x_deep)
+        if len(p_mapping) != len(x_node.value):
+            raise yaml.constructor.ConstructorError(
+                problem="同じキーが重なっている", problem_mark=x_node.start_mark
+            )
+        return p_mapping
+
+
+class TextDumper(yaml.SafeDumper):
+    pass
+
+
+def representText(x_dumper: yaml.SafeDumper, x_text: str) -> yaml.ScalarNode:
+    p_style = None
+    if "\x85" in x_text:
+        # この区切りは、ほかの形だと読み直すと改行に変わる。
+        p_style = '"'
+    elif "\n" in x_text or len(x_text) > LONG_TEXT_LENGTH:
+        p_style = "|"
+    return x_dumper.represent_scalar("tag:yaml.org,2002:str", x_text, style=p_style)
+
+
+TextDumper.add_representer(str, representText)
+
+
+def saveDraft(x_deps: Deps, x_code: str) -> tuple[FieldProblem, ...]:
+    """下書きの作業ファイルを検査し、定性評価ファイルの draft を置き換える。
+
+    空なら成功。失敗のときは何も変えない。ファイルの失敗は、name がファイル名。
+    """
+    # パスに使う前に確かめる（「../」などでほかの場所を見に行かない）。
+    if not (x_code.isascii() and x_code.isalnum()):
+        return (FieldProblem(x_code, "証券コードが英数字ではない"),)
+
+    p_workPath = x_deps.dataDir / "judge" / "work" / f"{x_code}-draft.yaml"
+    try:
+        p_draft = loadYaml(p_workPath)
+    except FileNotFoundError:
+        return (FieldProblem(p_workPath.name, "作業ファイルがない"),)
+    except UnreadableAssessment as p_err:
+        return (FieldProblem(p_workPath.name, p_err.reason),)
+    p_problems = checkAssessment(p_draft)
+    if p_problems:
+        return p_problems
+
+    p_path = x_deps.dataDir / "judge" / "qualitative" / f"{x_code}.yaml"
+    try:
+        p_saved = loadMapping(p_path)
+    except UnreadableAssessment as p_err:
+        return (FieldProblem(p_path.name, p_err.reason),)
+
+    # 確定の欄は、読んだ値のまま書き戻す。
+    p_content = dict.fromkeys(FILE_KEYS, "")
+    p_content.update(p_saved or {})
+    p_content["code"] = x_code
+    p_content["name"] = findCompanyName(x_deps.dataDir, x_code) or p_content["name"]
+    p_content["status"] = "draft"
+    p_content["updated_at"] = x_deps.clock.now().isoformat(timespec="seconds")
+    p_content["draft"] = p_draft
+    try:
+        writeFile(p_path, p_content)
+    except (OSError, UnicodeError) as p_err:
+        return (FieldProblem(p_path.name, f"書けない: {p_err}"),)
+    return ()
+
+
+def findCompanyName(x_dataDir: Path, x_code: str) -> str:
+    """保存した一覧の社名。読めないか一覧になければ空。"""
+    try:
+        with closing(db.connectReadOnly(x_dataDir / "assethub.db")) as p_conn:
+            p_company = store.load_companies(p_conn).get(x_code)
+    except sqlite3.Error:
+        return ""
+    return "" if p_company is None else p_company.name
+
+
+def readFile(x_path: Path) -> Assessment | None:
+    """定性評価ファイル。なければ None。読めなければ UnreadableAssessment。"""
+    p_content = loadMapping(x_path)
+    if p_content is None:
+        return None
+    return Assessment(
+        code=p_content.get("code", ""),
+        name=p_content.get("name", ""),
+        status=p_content.get("status", ""),
+        updatedAt=p_content.get("updated_at", ""),
+        confirmedAt=p_content.get("confirmed_at", ""),
+        confirmedPeriodEnd=p_content.get("confirmed_period_end", ""),
+        draft=p_content.get("draft") or None,
+        confirmed=p_content.get("confirmed") or None,
+    )
+
+
+def loadMapping(x_path: Path) -> dict | None:
+    """定性評価ファイルのキーと値。なければ None。"""
+    try:
+        p_content = loadYaml(x_path)
+    except FileNotFoundError:
+        return None
+    if not isinstance(p_content, dict):
+        raise UnreadableAssessment("読めない: 項目の組ではない")
+    return p_content
+
+
+def loadYaml(x_path: Path) -> object:
+    """ファイルがなければ FileNotFoundError。読めなければ UnreadableAssessment。"""
+    try:
+        # utf-8-sig は、利用者のエディタが付けた BOM を除く。
+        return yaml.load(x_path.read_text(encoding="utf-8-sig"), Loader=TextLoader)
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError, yaml.YAMLError, RecursionError) as p_err:
+        raise UnreadableAssessment(f"読めない: {p_err}") from p_err
+
+
+def writeFile(x_path: Path, x_content: dict) -> None:
+    """同じフォルダの一時ファイルに書き終えてから、名前を変える。"""
+    p_text = yaml.dump(
+        x_content,
+        Dumper=TextDumper,
+        allow_unicode=True,
+        sort_keys=False,
+        width=float("inf"),
+    )
+    x_path.parent.mkdir(parents=True, exist_ok=True)
+    p_tempPath = x_path.with_name(f".{x_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        p_tempPath.write_text(p_text, encoding="utf-8")
+        os.replace(p_tempPath, x_path)
+    finally:
+        # 名前を変えた後は、もう無い。失敗と中断では書きかけを消す。
+        p_tempPath.unlink(missing_ok=True)
 
 
 def checkAssessment(x_data: object) -> tuple[FieldProblem, ...]:
