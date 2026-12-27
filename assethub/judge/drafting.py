@@ -14,9 +14,7 @@ from pathlib import Path
 
 from assethub import db
 from assethub.data import store
-from assethub.evaluate import company_report, evaluation, run, saved
-from assethub.evaluate import rules as evaluate_rules
-from assethub.evaluate import service as evaluate_service
+from assethub.evaluate import company_report, evaluation, run
 from assethub.judge import extraction, material_store, qualitative, service
 
 # 下書きを一度に作れる会社の数。
@@ -102,7 +100,7 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
     try:
         p_companies = loadCompanyMaterials(p_dbPath, p_codes)
         if any(materials for _, materials in p_companies.values()):
-            p_evaluateRun = calculateEvaluation(x_deps, tuple(p_codes))
+            p_evaluateRun = service.calculateEvaluation(x_deps, tuple(p_codes))
     except sqlite3.Error as p_err:
         return DraftRun(problems=(f"assethub.db: 読めない: {p_err}",))
 
@@ -125,7 +123,7 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
         p_failure = next(
             (each for each in p_evaluateRun.failures if each.code == code), None
         )
-        if p_failure is not None and not lacksSavedData(p_failure):
+        if p_failure is not None and not service.lacksSavedData(p_failure.reasons):
             p_problems.append(f"{code}: {'、'.join(p_failure.reasons)}")
         p_reference = buildReferenceText(code, p_name, p_evaluateRun, p_failure)
         try:
@@ -135,32 +133,6 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
     if p_evaluateRun is not None:
         p_problems += map(company_report.describeProblem, p_evaluateRun.rules.problems)
     return DraftRun(tuple(p_paths), tuple(p_problems))
-
-
-def calculateEvaluation(
-    x_deps: service.Deps, x_codes: tuple[str, ...]
-) -> run.EvaluateRun:
-    """指定した会社をまとめて、`evaluate` と同じ計算をする。何も書かない。
-
-    保存データを開けなければ sqlite3.Error。
-    """
-    p_companies, p_failures = evaluate_service.loadCompanies(
-        x_deps.dataDir / "assethub.db", x_codes
-    )
-    p_run = run.EvaluateRun(
-        startedAt=x_deps.clock.now(),
-        codes=x_codes,
-        evaluations=(),
-        comparisons=(),
-        failures=p_failures,
-        rules=evaluate_rules.readRules(x_deps.contextDir),
-    )
-    return evaluate_service.calculateRun(p_run, p_companies)[0]
-
-
-def lacksSavedData(x_failure: run.FailedCompany) -> bool:
-    """保存した財務か株価がないことだけが理由の失敗か。下書きの失敗にはしない。"""
-    return set(x_failure.reasons) <= {saved.NO_FINANCIALS, saved.NO_PRICES}
 
 
 def buildReferenceText(
@@ -178,7 +150,7 @@ def buildReferenceText(
         p_body = buildReferenceResult(p_evaluation)
     else:
         p_body = [f"判定を出せない: {'、'.join(x_failure.reasons)}"]
-        if lacksSavedData(x_failure):
+        if service.lacksSavedData(x_failure.reasons):
             p_body.append(
                 f"次の命令を実行してください: python -m assethub data fetch {x_code}"
             )

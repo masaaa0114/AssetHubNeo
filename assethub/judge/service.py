@@ -1,16 +1,37 @@
-"""`judge` の命令が使う場所と時計、結果のファイルの書き方、保存と確定のログ。
+"""`judge` の命令が使う場所と時計、分析の流れ、結果のファイルの書き方、
+保存と確定のログ。
 
 鍵も通信も持たないので、`.env` も設定も読まない。
 """
 
+import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from assethub import db
 from assethub.clock import Clock
+from assethub.evaluate import rules as evaluate_rules
+from assethub.evaluate import run, saved
 from assethub.evaluate import service as evaluate_service
-from assethub.judge import qualitative
+from assethub.evaluate.evaluation import Evaluation
+from assethub.judge import (
+    criteria,
+    history,
+    material_store,
+    qualitative,
+    signals,
+    verdict,
+)
+from assethub.judge import rules as judge_rules
+
+# 型の名前は、同じ名前の欄（evaluation など）に隠れないように直接読み込む。
+from assethub.judge.criteria import Finding
+from assethub.judge.material_store import YearMaterial
+from assethub.judge.qualitative import Assessment
+from assethub.judge.verdict import Verdict
 from assethub.logs import DayLog
 
 FILE_TIME_FORMAT = "%Y-%m-%d_%H%M%S"
@@ -35,6 +56,165 @@ class QualitativeCommand:
 
 SAVE_DRAFT = QualitativeCommand("save-draft", "下書きの保存", qualitative.DRAFT_SUFFIX)
 CONFIRM = QualitativeCommand("confirm", "確定", ".yaml")
+
+
+@dataclass(frozen=True)
+class JudgedCompany:
+    """分析した1社。失敗の会社は、評価より後ろの欄が空（plan §1.8 の表）。"""
+
+    code: str
+    # 一覧になければ None。
+    name: str | None
+    sector: str | None
+    evaluation: Evaluation | None = None
+    assessment: Assessment | None = None
+    materials: tuple[YearMaterial, ...] = ()
+    criteria: tuple[Finding, ...] = ()
+    signals: tuple[Finding, ...] = ()
+    # 区分を付けない失敗の会社は None。
+    verdict: Verdict | None = None
+    failureReasons: tuple[str, ...] = ()
+
+    def fetchCommand(self) -> str | None:
+        """保存した財務か株価がない会社に案内する命令。ほかの会社は None。"""
+        if self.evaluation is None and lacksSavedData(self.failureReasons):
+            return f"python -m assethub data fetch {self.code}"
+        return None
+
+
+@dataclass(frozen=True)
+class JudgeRun:
+    """1回の分析の結果。"""
+
+    evaluateRun: run.EvaluateRun
+    # 指定の順。
+    companies: tuple[JudgedCompany, ...]
+    sectors: tuple[verdict.SectorOutcome, ...]
+    history: history.HistoryResult
+    judgeRules: judge_rules.JudgeRules
+
+
+def runJudge(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
+    """指定の順に分析する。同じコードは最初の1回だけ扱う。何も書かない。"""
+    p_codes = tuple(dict.fromkeys(x_codes))
+    try:
+        p_evaluateRun = calculateEvaluation(x_deps, p_codes)
+    except sqlite3.Error:
+        p_failures = tuple(
+            run.FailedCompany(code, None, None, (evaluate_service.NOT_OPENED,))
+            for code in p_codes
+        )
+        p_evaluateRun = replace(buildEmptyRun(x_deps, p_codes), failures=p_failures)
+    p_judgeRules = judge_rules.readJudgeRules(x_deps.contextDir)
+    p_evaluations = {
+        each.saved.company.code: each for each in p_evaluateRun.evaluations
+    }
+    p_failed = {each.code: each for each in p_evaluateRun.failures}
+    p_companies = tuple(
+        judgeCompany(x_deps, p_evaluations[code], p_evaluateRun.rules, p_judgeRules)
+        if code in p_evaluations
+        else buildFailedCompany(p_failed[code], p_judgeRules)
+        for code in p_codes
+    )
+    p_history = history.compareWithPrevious(
+        x_deps.dataDir / "judge" / "runs",
+        p_evaluateRun.startedAt,
+        p_evaluateRun.rules.versions,
+        p_companies,
+    )
+    return JudgeRun(
+        p_evaluateRun,
+        p_companies,
+        verdict.concludeSectors(p_companies),
+        p_history,
+        p_judgeRules,
+    )
+
+
+def buildEmptyRun(x_deps: Deps, x_codes: tuple[str, ...]) -> run.EvaluateRun:
+    """ルールを読んだだけの、`evaluate` の実行の結果。"""
+    return run.EvaluateRun(
+        startedAt=x_deps.clock.now(),
+        codes=x_codes,
+        evaluations=(),
+        comparisons=(),
+        failures=(),
+        rules=evaluate_rules.readRules(x_deps.contextDir),
+    )
+
+
+def calculateEvaluation(x_deps: Deps, x_codes: tuple[str, ...]) -> run.EvaluateRun:
+    """指定した会社をまとめて、`evaluate` と同じ計算をする。何も書かない。
+
+    保存データを開けなければ sqlite3.Error。
+    """
+    p_companies, p_failures = evaluate_service.loadCompanies(
+        x_deps.dataDir / "assethub.db", x_codes
+    )
+    p_run = replace(buildEmptyRun(x_deps, x_codes), failures=p_failures)
+    return evaluate_service.calculateRun(p_run, p_companies)[0]
+
+
+def judgeCompany(
+    x_deps: Deps,
+    x_evaluation: Evaluation,
+    x_rules: evaluate_rules.Rules,
+    x_judgeRules: judge_rules.JudgeRules,
+) -> JudgedCompany:
+    """評価できた1社の定性評価と材料を読み、基準、合図、区分を出す。
+
+    思わぬ失敗は、この会社だけを失敗にする。
+    """
+    p_company = x_evaluation.saved.company
+    try:
+        p_assessment = qualitative.readFile(
+            qualitative.getQualitativePath(x_deps.dataDir, p_company.code)
+        )
+        with closing(db.connectReadOnly(x_deps.dataDir / "assethub.db")) as p_conn:
+            p_materials = material_store.loadMaterials(p_conn, p_company.code)
+        return JudgedCompany(
+            p_company.code,
+            p_company.name,
+            p_company.sector33,
+            evaluation=x_evaluation,
+            assessment=p_assessment,
+            materials=p_materials,
+            criteria=criteria.judgeCriteria(
+                x_evaluation, p_assessment, x_rules, x_judgeRules
+            ),
+            signals=signals.judgeSignals(
+                x_evaluation, p_assessment, x_rules, x_judgeRules
+            ),
+            verdict=verdict.decideVerdict(x_evaluation, p_assessment, x_judgeRules),
+        )
+    except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
+        return JudgedCompany(
+            p_company.code,
+            p_company.name,
+            p_company.sector33,
+            failureReasons=(evaluate_service.describeUnexpected(p_err),),
+        )
+
+
+def buildFailedCompany(
+    x_failure: run.FailedCompany, x_judgeRules: judge_rules.JudgeRules
+) -> JudgedCompany:
+    """評価できなかった会社。保存がないだけなら「判定できない（データ不足）」。"""
+    p_verdict = None
+    if lacksSavedData(x_failure.reasons):
+        p_verdict = verdict.decideWithoutData(x_judgeRules)
+    return JudgedCompany(
+        x_failure.code,
+        x_failure.name,
+        x_failure.sector,
+        verdict=p_verdict,
+        failureReasons=x_failure.reasons,
+    )
+
+
+def lacksSavedData(x_reasons: tuple[str, ...]) -> bool:
+    """失敗の理由が、保存した財務か株価がないことだけか。"""
+    return set(x_reasons) <= {saved.NO_FINANCIALS, saved.NO_PRICES}
 
 
 def runSaveDraft(x_deps: Deps, x_code: str) -> tuple[qualitative.FieldProblem, ...]:

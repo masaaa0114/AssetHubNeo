@@ -115,6 +115,16 @@ def decideVerdict(x_evaluation, x_assessment, x_judgeRules):
     return build(WAITING, p_ratingText, x_targetPrice=p_price)
 
 
+def decideWithoutData(x_judgeRules):
+    """保存した財務か株価がない会社の区分。評価も仮の結果もない。"""
+    p_unreadable = criteria.describeUnreadable(
+        [x_judgeRules.get(ruleId) for ruleId in VERDICT_RULE_IDS]
+    )
+    if p_unreadable:
+        return Verdict(None, None, None, None, None, p_unreadable)
+    return Verdict(UNDETERMINABLE, None, None, None, None, figures.MISSING)
+
+
 @dataclass(frozen=True)
 class Explanation:
     """区分の理由。spec §3「区分の理由」の順。"""
