@@ -1,13 +1,14 @@
 """005: 区分、買収基準、合図のルールの読み取りと、会社の買収基準。"""
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from assethub.evaluate import rules as evaluate_rules
-from assethub.judge import criteria, rules
-from tests.judge_builders import JUDGE_RULE_LINES, buildEvaluation
+from assethub.judge import criteria, qualitative, rules
+from tests.judge_builders import JUDGE_RULE_LINES, buildAssessment, buildEvaluation
 
 REPOSITORY_CONTEXT_DIR = Path(__file__).resolve().parent.parent / "context"
 
@@ -296,3 +297,223 @@ def test_005_AC_32_05_the_size_of_profit_is_a_number_without_a_judgement(
     assert p_finding.status == "判定なし"
     assert p_finding.basis.startswith("2025年度の税引前利益：")
     assert x_text in p_finding.basis
+
+
+# #3〜#6 と該当の数。
+FIVE_YEARS = TEN_YEARS[-5:]
+
+
+def buildBalances(x_longDebts=None):
+    """BS-9、BS-10、BS-14 が ○ の5年分。x_longDebts は {年度: 長期借入金}。"""
+    p_longDebts = x_longDebts or {}
+    return {
+        year: {
+            "operating_income": 1000,
+            "income_before_tax": 800,
+            "net_income": 500,
+            "equity": 2000,
+            "total_liabilities": 1000,
+            "net_assets": 2000,
+            "treasury_shares": 0,
+            "long_term_borrowings": p_longDebts.get(year, 1000),
+        }
+        for year in FIVE_YEARS
+    }
+
+
+def buildSavedAssessment(x_confirmed, x_draft=None):
+    """確定した内容 x_confirmed と下書き x_draft を持つ定性評価。"""
+    return qualitative.Assessment(
+        code="1001",
+        name="架空商事",
+        status="draft" if x_confirmed is None else "confirmed",
+        updatedAt="",
+        confirmedAt="",
+        confirmedPeriodEnd="",
+        draft=x_draft,
+        confirmed=x_confirmed,
+    )
+
+
+def buildGraded(x_management="○", x_business="○"):
+    p_content = buildAssessment()
+    p_content["filters"]["management"]["grade"] = x_management
+    p_content["filters"]["business"]["grade"] = x_business
+    return buildSavedAssessment(p_content)
+
+
+def judgeAll(
+    x_dir,
+    x_years=None,
+    x_assessment=None,
+    x_judgeChanges=None,
+    x_judgements=None,
+    **x_evaluation,
+):
+    """{番号: Finding}。x_judgements は {番号: 差し替える欄}。"""
+    p_years = buildBalances() if x_years is None else x_years
+    p_evaluation, p_rules = buildEvaluation(x_dir / "data", p_years, **x_evaluation)
+    if x_judgements:
+        p_evaluation = replace(
+            p_evaluation,
+            judgements=tuple(
+                replace(each, **x_judgements.get(each.rule_id, {}))
+                for each in p_evaluation.judgements
+            ),
+        )
+    p_contextDir = makeContext(x_dir / "judge-context", x_judgeChanges)
+    p_judgeRules = rules.readJudgeRules(p_contextDir)
+    p_findings = criteria.judgeCriteria(
+        p_evaluation, x_assessment, p_rules, p_judgeRules
+    )
+    return {each.ruleId: each for each in p_findings}
+
+
+def test_005_SPEC_21_the_six_criteria_are_in_order(tmp_path):
+    p_findings = judgeAll(tmp_path, x_assessment=buildGraded())
+
+    assert [(each.ruleId, each.label) for each in p_findings.values()] == [
+        ("#1", "利益の規模"),
+        ("#2", "安定した収益力"),
+        ("#3", "借金をほとんど使わずに高い ROE"),
+        ("#4", "経営陣"),
+        ("#5", "シンプルな事業"),
+        ("#6", "価格"),
+    ]
+    assert not any(each.isDraft for each in p_findings.values())
+
+
+def test_005_AC_32_06_all_three_items_passed_is_met(tmp_path):
+    p_finding = judgeAll(tmp_path)["#3"]
+
+    assert p_finding.status == "該当"
+    assert "BS-14、BS-9、BS-10" in p_finding.basis
+
+
+def test_005_AC_32_07_a_border_mark_is_not_met(tmp_path):
+    # 返済年数が4年を超える年度が2つで、BS-9 は △。
+    p_years = buildBalances({2021: 2500, 2022: 2500})
+
+    p_finding = judgeAll(tmp_path, p_years)["#3"]
+
+    assert p_finding.status == "該当しない"
+    assert "BS-9（△）" in p_finding.basis
+    assert "BS-14" not in p_finding.basis
+    assert "BS-10" not in p_finding.basis
+
+
+UNKNOWN = {"mark": None, "status": "データ不足"}
+TO_REVIEW = {"mark": None, "status": "要確認"}
+
+
+@pytest.mark.parametrize(
+    ("x_judgements", "x_status", "x_text"),
+    [
+        ({"BS-14": UNKNOWN, "BS-10": {"mark": "×"}}, "該当しない", "BS-10（×）"),
+        ({"BS-9": UNKNOWN}, "データ不足", "BS-9（データ不足）"),
+        ({"BS-9": TO_REVIEW}, "要確認", "BS-9（要確認）"),
+        ({"BS-14": TO_REVIEW, "BS-9": UNKNOWN}, "データ不足", "BS-14（要確認）"),
+        (
+            {"BS-9": {"mark": None, "status": "値が未定"}},
+            "データ不足",
+            "BS-9（値が未定）",
+        ),
+    ],
+)
+def test_005_SPEC_21_unknown_items_are_judged_in_three_values(
+    tmp_path, x_judgements, x_status, x_text
+):
+    p_finding = judgeAll(tmp_path, x_judgements=x_judgements)["#3"]
+
+    assert p_finding.status == x_status
+    assert x_text in p_finding.basis
+
+
+def test_005_SPEC_21_an_unreadable_item_rule_is_shown(tmp_path):
+    p_finding = judgeAll(tmp_path, x_ruleChanges={"BS-9": "{view: [安全]}"})["#3"]
+
+    assert p_finding.status == "ルールを読み取れない"
+    assert f"context/{PARAMS_FILE}、BS-9" in p_finding.basis
+
+
+def test_005_SPEC_21_an_unreadable_B_451_stops_only_the_third(tmp_path):
+    p_findings = judgeAll(tmp_path, x_judgeChanges={"B-451": None})
+
+    assert p_findings["#3"].status == "ルールを読み取れない"
+    assert f"context/{PARAMS_FILE}、B-451" in p_findings["#3"].basis
+    assert p_findings["#2"].status == "該当"
+    assert p_findings["#6"].status == "該当"
+
+
+def test_005_SPEC_21_an_excluded_sector_is_out_of_scope_for_the_third(tmp_path):
+    p_findings = judgeAll(tmp_path, x_assessment=buildGraded(), x_sector="銀行業")
+
+    assert p_findings["#3"].status == "対象外"
+    assert p_findings["#3"].basis
+    assert p_findings["#4"].status == "該当"
+    assert p_findings["#6"].status == "該当しない"
+    assert "対象外" in p_findings["#6"].basis
+
+
+@pytest.mark.parametrize(
+    ("x_grade", "x_status"),
+    [
+        ("◎", "該当"),
+        ("○", "該当"),
+        ("△", "該当しない"),
+        ("×", "該当しない"),
+        ("？", "該当しない"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("x_ruleId", "x_field", "x_text"),
+    [
+        ("#4", "x_management", "フィルター③"),
+        ("#5", "x_business", "フィルター①"),
+    ],
+)
+def test_005_AC_32_04_the_confirmed_filter_decides(
+    tmp_path, x_grade, x_status, x_ruleId, x_field, x_text
+):
+    p_assessment = buildGraded(**{x_field: x_grade})
+
+    p_finding = judgeAll(tmp_path, x_assessment=p_assessment)[x_ruleId]
+
+    assert p_finding.status == x_status
+    assert f"{x_text}：{x_grade}" in p_finding.basis
+
+
+@pytest.mark.parametrize(
+    "x_assessment", [None, buildSavedAssessment(None, buildAssessment())]
+)
+def test_005_SPEC_21_without_confirmation_it_waits(tmp_path, x_assessment):
+    p_findings = judgeAll(tmp_path, x_assessment=x_assessment)
+
+    for ruleId in ("#4", "#5"):
+        assert p_findings[ruleId].status == "確定待ち"
+        assert p_findings[ruleId].basis
+
+
+def test_005_SPEC_21_three_prices_are_met(tmp_path):
+    p_finding = judgeAll(tmp_path)["#6"]
+
+    assert p_finding.status == "該当"
+    for text in ("適正価格", "打診買い価格", "本命価格"):
+        assert text in p_finding.basis
+
+
+def test_005_SPEC_21_without_prices_it_is_not_met(tmp_path):
+    p_years = buildBalances()
+    del p_years[2025]["net_income"]
+
+    p_finding = judgeAll(tmp_path, p_years)["#6"]
+
+    assert p_finding.status == "該当しない"
+    assert "データ不足" in p_finding.basis
+
+
+def test_005_SPEC_21_the_count_does_not_include_the_first(tmp_path):
+    p_findings = judgeAll(tmp_path, x_assessment=buildGraded(x_business="△"))
+
+    assert p_findings["#1"].status == "判定なし"
+    assert criteria.countMet(tuple(p_findings.values())) == 4
