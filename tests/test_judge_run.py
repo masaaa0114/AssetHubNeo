@@ -9,7 +9,13 @@ from decimal import Decimal
 import pytest
 
 from assethub import config, db
-from assethub.judge import criteria, material_store, service
+from assethub.judge import (
+    company_report,
+    criteria,
+    material_store,
+    qualitative,
+    service,
+)
 from tests import evaluate_builders, judge_builders
 
 SECTOR = "非鉄金属"
@@ -552,3 +558,280 @@ def test_005_SPEC_03_the_run_is_compared_with_the_previous_run(tmp_path):
     assert (p_change.before, p_change.after) == ("投資対象", "判定できない")
     assert p_change.afterStartedAt == p_run.evaluateRun.startedAt
     assert p_change.afterRules == p_run.evaluateRun.rules.versions
+
+
+CHAPTERS = [
+    "## 1. 総合判定",
+    "## 2. 事業のシンプルさと将来性",
+    "## 3. 市場シェアと価格決定力",
+    "## 4. 経済的な堀",
+    "## 5. 競合他社との比較",
+    "## 6. 財務の健全性と稼ぐ力",
+    "## 7. まとめ",
+    "## 8. 買い時の値段",
+]
+APPENDICES = [
+    "## 付記A データ不足の項目と、判定できなくなる項目",
+    "## 付記B 使った数字と出どころ",
+]
+# 文章の欄の名前の先頭と、その文章が出る章。
+CHAPTER_OF_FIELD = {
+    "overview": "## 1.",
+    "filters": "## 1.",
+    "business": "## 2.",
+    "market": "## 3.",
+    "moat": "## 4.",
+    "competition": "## 5.",
+    "finance": "## 6.",
+    "summary": "## 7.",
+    "signals": "## 8.",
+}
+
+
+def buildMarkedContent(x_prefix):
+    """文章の欄ごとに、欄の名前の入った違う文章を持つ定性評価の中身。"""
+    p_content = judge_builders.buildAssessment()
+    for name, field in qualitative.FIELDS.items():
+        if field.kind == "文章":
+            *p_parents, p_key = name.split(".")
+            p_target = p_content
+            for parent in p_parents:
+                p_target = p_target[parent]
+            p_target[p_key] = f"{x_prefix}-{name}"
+    for p_key in ("strengths", "concerns"):
+        p_content["summary"][p_key] = [
+            f"{x_prefix}-summary.{p_key}-{number}" for number in (1, 2, 3)
+        ]
+    return p_content
+
+
+def listMarkedTexts(x_content):
+    """(章, 文章) の組。"""
+    p_pairs = []
+    for name, field in qualitative.FIELDS.items():
+        p_value = qualitative.findValue(x_content, name)
+        p_chapter = CHAPTER_OF_FIELD.get(name.split(".")[0])
+        if field.kind == "文章":
+            p_pairs.append((p_chapter, p_value))
+        elif name.startswith("summary."):
+            p_pairs.extend((p_chapter, item) for item in p_value)
+    return p_pairs
+
+
+def buildReport(x_dataDir, x_code="5801"):
+    p_run = runJudge(x_dataDir, x_code)
+    return company_report.buildCompanyReport(p_run, p_run.companies[0])
+
+
+def listHeadings(x_report):
+    return [line for line in x_report.splitlines() if line.startswith("## ")]
+
+
+def findChapter(x_report, x_start):
+    """x_start で始まる見出しの章の文字。見出しが "" なら、章より前。"""
+    p_blocks = x_report.split("\n## ")
+    if not x_start:
+        return p_blocks[0]
+    return next(
+        f"## {block}" for block in p_blocks[1:] if f"## {block}".startswith(x_start)
+    )
+
+
+def test_005_AC_18_01_the_report_has_the_eight_chapters_with_the_confirmed_texts(
+    tmp_path,
+):
+    savePricedData(tmp_path)
+    p_content = buildMarkedContent("確定文")
+    # 改行、| 、# のある文章も、書かれた文字のまま。
+    p_content["business"]["model"] = "1行目 | 区切り\n## 2行目\n\n4行目\n"
+    saveQualitative(tmp_path, "5801", draft=p_content, confirmed=p_content)
+
+    p_report = buildReport(tmp_path)
+
+    assert p_report.startswith("# 架空の5801社（5801）")
+    assert listHeadings(p_report) == [*CHAPTERS, *APPENDICES]
+    p_heading = findChapter(p_report, "")
+    assert "- 分析日：2026-12-27" in p_heading
+    assert "- データの年度：" in p_heading
+    assert "- 取得元：" in p_heading
+    assert "- ルールの版：rules-params.yaml 2" in p_heading
+    assert "- 区分：" in p_heading
+    assert "仮の結果" not in p_report
+    for chapter, text in listMarkedTexts(p_content):
+        for line in text.split("\n"):
+            assert line in findChapter(p_report, chapter)
+    for chapter in CHAPTERS:
+        assert "（確定）" in findChapter(p_report, chapter)
+    assert "未確定の下書き" not in p_report
+    assert "下書きなし" not in p_report
+    p_first = findChapter(p_report, "## 1.")
+    assert "投資魅力度評価（確定）：A" in p_first
+    for mark in ("①", "②", "③"):
+        assert f"{mark} " in p_first
+    assert "堀の総合評価（確定）：深い" in findChapter(p_report, "## 4.")
+    assert "（確定）：ある" in findChapter(p_report, "## 4.")
+    assert "（確定）：非該当" in findChapter(p_report, "## 8.")
+    assert "### ルールの番号と版" in findChapter(p_report, "## 付記B")
+
+
+@pytest.mark.parametrize("x_hasData", [True, False])
+def test_005_AC_18_02_a_company_without_a_draft_says_so_in_every_chapter(
+    tmp_path, x_hasData
+):
+    if x_hasData:
+        savePricedData(tmp_path)
+    else:
+        saveData(tmp_path, {"5801": SECTOR})
+
+    p_report = buildReport(tmp_path)
+
+    assert listHeadings(p_report) == [*CHAPTERS, *APPENDICES]
+    for chapter in CHAPTERS:
+        assert "下書きなし" in findChapter(p_report, chapter)
+    assert "（確定）" not in p_report
+    assert "（未確定の下書き）" not in p_report
+    assert "読み取れない" not in findChapter(p_report, "## 2.")
+    p_heading = findChapter(p_report, "")
+    assert "- 区分：判定できない" in p_heading
+    assert "確定待ち" in p_heading
+    assert "- 仮の結果：B-310：" in p_heading
+    assert "価格の区分" in p_heading
+
+
+def test_005_AC_18_03_a_rejected_company_has_all_the_chapters(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "C")
+
+    p_report = buildReport(tmp_path)
+
+    assert listHeadings(p_report) == [*CHAPTERS, *APPENDICES]
+    p_heading = findChapter(p_report, "")
+    assert "- 区分：見送り" in p_heading
+    assert "引っかかった項目" in p_heading
+    assert "5段階評価：C" in p_heading
+    for chapter in CHAPTERS:
+        assert "（確定）" in findChapter(p_report, chapter)
+
+
+def test_005_AC_18_05_an_unconfirmed_draft_is_shown_with_a_mark(tmp_path):
+    savePricedData(tmp_path)
+    p_content = buildMarkedContent("下書き文")
+    saveQualitative(
+        tmp_path,
+        "5801",
+        status="draft",
+        confirmed_at="",
+        draft=p_content,
+        confirmed="",
+    )
+
+    p_report = buildReport(tmp_path)
+
+    for chapter, text in listMarkedTexts(p_content):
+        assert text in findChapter(p_report, chapter)
+    for chapter in CHAPTERS:
+        assert "（未確定の下書き）" in findChapter(p_report, chapter)
+    assert "（確定）" not in p_report
+    assert "確定していない新しい下書きがある" not in p_report
+
+
+def test_005_AC_15_04_only_the_confirmed_texts_and_one_line_for_a_new_draft(
+    tmp_path,
+):
+    savePricedData(tmp_path)
+    p_confirmed = buildMarkedContent("確定文")
+    saveQualitative(tmp_path, "5801", draft=p_confirmed, confirmed=p_confirmed)
+    remakeDraft(tmp_path, "5801", buildMarkedContent("新しい下書き文"))
+
+    p_report = buildReport(tmp_path)
+
+    assert p_report.count("確定していない新しい下書きがある") == 1
+    assert "確定していない新しい下書きがある" in findChapter(p_report, "")
+    assert "確定文-business.model" in p_report
+    assert "新しい下書き文" not in p_report
+    assert "（未確定の下書き）" not in findChapter(p_report, "## 2.")
+
+
+def test_005_AC_08_01_a_confirmed_estimate_is_shown_with_its_source(tmp_path):
+    savePricedData(tmp_path)
+    p_content = judge_builders.buildAssessment()
+    p_content["market"]["estimates"] = [
+        judge_builders.buildEstimate("市場シェア", "3割", "https://example.com/share"),
+        judge_builders.buildEstimate("順位", "調べたが出典が見つからない", ""),
+        judge_builders.buildEstimate("市場の大きさ", "1兆円", "架空の業界資料"),
+    ]
+    remakeDraft(tmp_path, "5801", p_content)
+    confirmDraft(tmp_path, "5801")
+
+    p_chapter = findChapter(buildReport(tmp_path), "## 3.")
+
+    assert (
+        "市場シェア（確定）：3割（推定、出典：https://example.com/share）" in p_chapter
+    )
+    assert "市場の大きさ（確定）：1兆円（推定、出典：架空の業界資料）" in p_chapter
+    p_lines = p_chapter.splitlines()
+    assert "- 順位（確定）：調べたが出典が見つからない" in p_lines
+
+
+def test_005_AC_18_06_the_price_column_shows_the_zone_without_a_symbol(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    p_tentative = runJudge(tmp_path, "5801").companies[0].evaluation.valuation.tentative
+    saveClose(tmp_path, "5801", int(p_tentative.value))
+    assert runJudge(tmp_path, "5801").companies[0].evaluation.valuation.zone == "買い"
+
+    p_chapter = findChapter(buildReport(tmp_path), "## 1.")
+
+    [p_line] = [line for line in p_chapter.splitlines() if "④ 割安な価格" in line]
+    assert p_line.startswith("- ④ 割安な価格：買い（株価：")
+    assert "適正価格：" in p_line
+    assert "打診買い価格：" in p_line
+    assert not set("◎○△×") & set(p_line)
+
+
+def test_005_SPEC_16_the_report_marks_a_newer_period_with_both_dates(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveQualitative(tmp_path, "5801", confirmed_period_end="2025-03-31")
+
+    p_heading = findChapter(buildReport(tmp_path), "")
+
+    assert "確定の後に新しい決算がある" in p_heading
+    assert "2025-03-31" in p_heading
+    assert "2026-03-31" in p_heading
+
+
+def test_005_SPEC_25_an_unreadable_assessment_is_not_shown_as_no_draft(tmp_path):
+    savePricedData(tmp_path)
+    judge_builders.saveYaml(
+        judge_builders.getQualitativePath(tmp_path, "5801"), "rating: ["
+    )
+
+    p_report = buildReport(tmp_path)
+
+    assert listHeadings(p_report) == [*CHAPTERS, *APPENDICES]
+    for chapter in CHAPTERS:
+        assert "読み取れない" in findChapter(p_report, chapter)
+    assert "下書きなし" not in p_report
+    assert "5801.yaml: 読めない" in findChapter(p_report, "")
+    assert "株価：" in findChapter(p_report, "## 1.")
+
+
+def test_005_SPEC_25_broken_parts_of_a_draft_are_shown_as_no_draft(tmp_path):
+    savePricedData(tmp_path)
+    p_content = judge_builders.buildAssessment()
+    del p_content["business"]
+    p_content["moat"] = "書きかけ"
+    p_content["summary"] = {"strengths": "書きかけ", "concerns": []}
+    p_content["market"]["estimates"] = [
+        "書きかけ",
+        judge_builders.buildEstimate("順位", "出典のない順位", ""),
+    ]
+    saveQualitative(tmp_path, "5801", draft=p_content, confirmed="")
+
+    p_report = buildReport(tmp_path)
+
+    for chapter in ("## 2.", "## 3.", "## 4.", "## 7."):
+        assert "下書きなし" in findChapter(p_report, chapter)
+    # 出典のない値は載せない。
+    assert "出典のない順位" not in p_report
+    assert "書きかけ" not in p_report
