@@ -486,12 +486,15 @@ def buildYearMaterial(x_year, x_texts):
     return material_store.YearMaterial(date(x_year, 3, 31), p_docId, p_parts)
 
 
-def buildJudgeRules(x_dir, x_changes=None):
+def buildJudgeRules(x_dir, x_changes=None, x_hasComparison=True):
     """JUDGE_RULE_LINES を書いた rules-params.yaml を読んだ JudgeRules。
 
     x_changes は {番号: 書く文字 か None（行なし）}。B-507 は読み取れないになる。
+    x_hasComparison が False なら、rules-comparison.md を書かない。
     """
     x_dir.mkdir(exist_ok=True)
+    if x_hasComparison:
+        evaluate_builders.writeComparisonDocument(x_dir)
     p_lines = {**JUDGE_RULE_LINES, **(x_changes or {})}
     p_params = "".join(
         f"{p_ruleId}: {p_line}\n"
