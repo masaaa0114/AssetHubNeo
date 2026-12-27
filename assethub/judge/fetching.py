@@ -4,7 +4,7 @@
 """
 
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -103,14 +103,18 @@ def fetchCompanies(
     p_dbPath = x_deps.settings.data_dir / "assethub.db"
     # 保存データは data の命令が作る。ここでは新しく作らない。
     if not p_dbPath.exists():
-        return failAll(
-            x_log, x_codes, partial(buildDataFetchReason, "保存データがない")
+        return logFailed(
+            x_log,
+            tuple(
+                buildFailed(code, buildDataFetchReason("保存データがない", code))
+                for code in x_codes
+            ),
         )
     try:
         p_conn = db.connect(p_dbPath)
     except sqlite3.Error as p_err:
         p_reason = f"保存データを開けない: {type(p_err).__name__}"
-        return failAll(x_log, x_codes, lambda x_code: p_reason)
+        return logFailed(x_log, tuple(buildFailed(code, p_reason) for code in x_codes))
     p_client = data_service.createClient(
         x_deps, "EDINET", x_deps.settings.edinet_interval
     )
@@ -126,16 +130,13 @@ def fetchCompanies(
     return tuple(p_companies)
 
 
-def failAll(
-    x_log: evaluate_service.SafeLog,
-    x_codes: list[str],
-    x_buildReason: Callable[[str], str],
+def logFailed(
+    x_log: evaluate_service.SafeLog, x_companies: tuple[CompanyFetch, ...]
 ) -> tuple[CompanyFetch, ...]:
-    """全社を失敗にする。x_buildReason は証券コードから理由を作る。"""
-    p_companies = tuple(buildFailed(code, x_buildReason(code)) for code in x_codes)
-    for company in p_companies:
+    """取得を始められなかった全社の失敗をログに残し、そのまま返す。"""
+    for company in x_companies:
         logCompany(x_log, company)
-    return p_companies
+    return x_companies
 
 
 def logCompany(x_log: evaluate_service.SafeLog, x_company: CompanyFetch) -> None:
