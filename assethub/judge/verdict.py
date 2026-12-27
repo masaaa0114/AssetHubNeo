@@ -109,9 +109,8 @@ def buildProvisional(x_evaluation):
 def describeTotal(x_evaluation):
     """B-310 が出せない理由と、足りない項目と年度。"""
     p_status = x_evaluation.total.status
-    p_text = f"B-310：{p_status}"
     if p_status == figures.EXCLUDED:
-        return f"{p_text}（{criteria.EXCLUDED_BASIS}）"
+        return f"B-310：{p_status}（{criteria.EXCLUDED_BASIS}）"
     p_judgements = x_evaluation.judgements
     if p_status == figures.UNREADABLE_RULE:
         # 全部の項目が止まっていなければ、読めないのは B-310 の線。
@@ -128,7 +127,7 @@ def describeTotal(x_evaluation):
         and each.status != figures.NOT_JUDGED
         and each.rule_id not in UNGRADED_IDS
     ]
-    return "、".join([p_text, *p_lacking])
+    return "、".join([f"B-310：{p_status}", *p_lacking])
 
 
 def describeFigure(x_figure):
