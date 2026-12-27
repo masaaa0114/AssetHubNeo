@@ -3,6 +3,7 @@
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -28,6 +29,14 @@ NOT_SAVED = (
     "企業の一覧が保存されていない。先に次の命令を実行してください: "
     "python -m assethub data list"
 )
+# 定性評価ファイルを書く命令の、名前と言葉、実行する関数。
+QUALITATIVE_COMMANDS = {
+    command.name: (command, function)
+    for command, function in (
+        (service.SAVE_DRAFT, service.runSaveDraft),
+        (service.CONFIRM, service.runConfirm),
+    )
+}
 
 
 def main(
@@ -47,12 +56,8 @@ def main(
         p_fetchDeps = buildFetchDeps() if x_deps is None else x_deps
         return runFetch(p_fetchDeps, x_argv[1:])
     p_deps = buildDeps() if x_deps is None else x_deps
-    if x_argv[0] == "save-draft":
-        p_problems = service.runSaveDraft(p_deps, x_argv[1])
-        return showResult(p_deps, x_argv[1], service.SAVE_DRAFT, p_problems)
-    if x_argv[0] == "confirm":
-        p_problems = service.runConfirm(p_deps, x_argv[1])
-        return showResult(p_deps, x_argv[1], service.CONFIRM, p_problems)
+    if x_argv[0] in QUALITATIVE_COMMANDS:
+        return runQualitative(p_deps, x_argv[1], *QUALITATIVE_COMMANDS[x_argv[0]])
     return runList(p_deps, sectors.findSector(x_argv[1]))
 
 
@@ -60,14 +65,14 @@ def findUsageError(x_argv: list[str]) -> str | None:
     """書き方の誤りの理由。誤りがなければ None。"""
     if not x_argv:
         return "命令の語がない"
-    if x_argv[0] not in ("list", "fetch", "save-draft", "confirm"):
+    if x_argv[0] not in ("list", "fetch", *QUALITATIVE_COMMANDS):
         return f"知らない命令の語: {x_argv[0]}"
     p_args = x_argv[1:]
     if any(p_arg.startswith("-") for p_arg in p_args):
         return "- で始まる指定はない"
     if x_argv[0] == "fetch":
         return None if p_args else "証券コードを指定してください"
-    if x_argv[0] in ("save-draft", "confirm"):
+    if x_argv[0] in QUALITATIVE_COMMANDS:
         return None if len(p_args) == 1 else "証券コードを1つ指定してください"
     if len(p_args) != 1:
         return "業種名を1つ指定してください"
@@ -113,16 +118,17 @@ def runFetch(x_deps: data_service.Deps, x_codes: list[str]) -> int:
     return 1 if any(company.failures for company in p_run.companies) else 0
 
 
-def showResult(
+def runQualitative(
     x_deps: service.Deps,
     x_code: str,
     x_command: service.QualitativeCommand,
-    x_problems: tuple[qualitative.FieldProblem, ...],
+    x_function: Callable[[service.Deps, str], tuple[qualitative.FieldProblem, ...]],
 ) -> int:
-    """保存か確定の結果を出す。失敗は、ファイル名、欄の名前、理由。"""
-    for problem in x_problems:
+    """保存か確定をして、結果を出す。失敗は、ファイル名、欄の名前、理由。"""
+    p_problems = x_function(x_deps, x_code)
+    for problem in p_problems:
         print(service.describeProblem(x_code, x_command, problem), file=sys.stderr)
-    if x_problems:
+    if p_problems:
         return 1
     p_path = qualitative.getQualitativePath(x_deps.dataDir, x_code)
     print(f"{x_command.done}をしました: {p_path}")
