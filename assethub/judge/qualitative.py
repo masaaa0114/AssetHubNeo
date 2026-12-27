@@ -9,12 +9,16 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
 from assethub import db
 from assethub.data import store
-from assethub.judge.service import Deps
+
+if TYPE_CHECKING:
+    # service がこのモジュールを呼ぶので、実行時には読み込まない（循環を避ける）。
+    from assethub.judge.service import Deps
 
 
 @dataclass(frozen=True)
@@ -156,7 +160,7 @@ def representText(x_dumper: yaml.SafeDumper, x_text: str) -> yaml.ScalarNode:
 TextDumper.add_representer(str, representText)
 
 
-def saveDraft(x_deps: Deps, x_code: str) -> tuple[FieldProblem, ...]:
+def saveDraft(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
     """下書きの作業ファイルを検査し、定性評価ファイルの draft を置き換える。
 
     空なら成功。失敗のときは何も変えない。ファイルの失敗は、name がファイル名。
