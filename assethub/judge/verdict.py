@@ -128,9 +128,10 @@ def explainVerdict(x_evaluation, x_assessment, x_verdict, x_criteria, x_signals)
     x_assessment は定性評価（なければ None）。confirmed は検査に通ったもの。
     """
     p_price = describePrice(x_evaluation, x_verdict)
+    p_totalResult = describeTotalResult(x_evaluation)
     p_reasons = (
         x_verdict.reason,
-        describeTotalResult(x_evaluation),
+        p_totalResult,
         p_price,
         *listUnmetFilters(x_assessment),
         *(
@@ -146,10 +147,14 @@ def explainVerdict(x_evaluation, x_assessment, x_verdict, x_criteria, x_signals)
     )
     p_caught = ()
     if x_verdict.kind == REJECTED:
-        p_isPriceCaught = x_evaluation.valuation.zone in CAUGHT_ZONES
-        p_caught = tuple(
-            each for each in p_reasons if p_isPriceCaught or each != p_price
-        )
+        p_uncaught = []
+        if x_evaluation.valuation.zone not in CAUGHT_ZONES:
+            p_uncaught.append(p_price)
+        p_total = x_evaluation.total
+        p_problemTotals = (judging.NOT_MET, judging.UNDETERMINABLE)
+        if p_total.status not in p_problemTotals and not p_total.failedSafety:
+            p_uncaught.append(p_totalResult)
+        p_caught = tuple(each for each in p_reasons if each not in p_uncaught)
     return Explanation(p_reasons, p_caught)
 
 
