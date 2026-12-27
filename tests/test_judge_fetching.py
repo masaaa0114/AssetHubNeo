@@ -37,8 +37,7 @@ def buildDocument(x_docId, x_year, x_parts, x_base=None, x_submittedAt=None):
 
 def buildYearDocument(x_year):
     p_sections = {
-        x_part: f"<p>{x_year}年の{x_part}。</p>"
-        for x_part in judge_builders.TEXT_ELEMENTS
+        part: f"<p>{x_year}年の{part}。</p>" for part in judge_builders.TEXT_ELEMENTS
     }
     return buildDocument(f"S{x_year}", x_year, buildParts(p_sections))
 
@@ -76,21 +75,21 @@ def dumpDb(x_dataDir):
 
 
 def test_005_AC_04_01_five_years_of_texts_are_kept_with_document_and_period(tmp_path):
-    p_documents = [buildYearDocument(x_year) for x_year in range(2022, 2027)]
+    p_documents = [buildYearDocument(year) for year in range(2022, 2027)]
 
     saveMaterials(tmp_path, p_documents)
     p_materials = loadMaterials(tmp_path)
 
-    assert [(x.periodEnd, x.docId) for x in p_materials] == [
-        (date(x_year, 3, 31), f"S{x_year}") for x_year in range(2026, 2021, -1)
+    assert [(each.periodEnd, each.docId) for each in p_materials] == [
+        (date(year, 3, 31), f"S{year}") for year in range(2026, 2021, -1)
     ]
-    for p_material, p_year in zip(p_materials, range(2026, 2021, -1)):
-        assert set(p_material.parts) == set(extraction.PARTS)
-        for p_part in judge_builders.TEXT_ELEMENTS:
-            p_result, p_sourceId = p_material.parts[p_part]
+    for material, year in zip(p_materials, range(2026, 2021, -1)):
+        assert set(material.parts) == set(extraction.PARTS)
+        for part in judge_builders.TEXT_ELEMENTS:
+            p_result, p_sourceId = material.parts[part]
             assert p_result.status == extraction.AVAILABLE
-            assert p_result.content == f"{p_year}年の{p_part}。"
-            assert p_sourceId == f"S{p_year}"
+            assert p_result.content == f"{year}年の{part}。"
+            assert p_sourceId == f"S{year}"
 
 
 def test_005_AC_04_01_numbers_and_unavailable_parts_are_read_back_as_saved(tmp_path):
@@ -101,7 +100,7 @@ def test_005_AC_04_01_numbers_and_unavailable_parts_are_read_back_as_saved(tmp_p
     [p_material] = loadMaterials(tmp_path)
 
     assert p_material.parts == {
-        x_part: (x_result, "S2026") for x_part, x_result in p_parts.items()
+        part: (result, "S2026") for part, result in p_parts.items()
     }
     p_result = p_material.parts["大株主の状況"][0]
     assert p_result.status == extraction.UNAVAILABLE
@@ -110,12 +109,12 @@ def test_005_AC_04_01_numbers_and_unavailable_parts_are_read_back_as_saved(tmp_p
 
 
 def test_005_SPEC_04_only_the_newest_five_years_of_the_company_are_read(tmp_path):
-    saveMaterials(tmp_path, [buildYearDocument(x_year) for x_year in range(2021, 2027)])
+    saveMaterials(tmp_path, [buildYearDocument(year) for year in range(2021, 2027)])
     saveMaterials(tmp_path, [buildDocument("OTHER", 2027, buildParts({}))], "9433")
 
     p_materials = loadMaterials(tmp_path)
 
-    assert [x.docId for x in p_materials] == [
+    assert [each.docId for each in p_materials] == [
         "S2026",
         "S2025",
         "S2024",
@@ -144,11 +143,11 @@ def test_005_AC_04_05_correction_replaces_only_the_parts_it_has(tmp_path):
 
     assert (p_material.periodEnd, p_material.docId) == (date(2026, 3, 31), "S2026")
     p_corrected = {"大株主の状況", "大株主の数字"}
-    for p_part, p_found in p_material.parts.items():
-        if p_part in p_corrected:
-            assert p_found == (p_correction.parts[p_part], "C1")
+    for part, found in p_material.parts.items():
+        if part in p_corrected:
+            assert found == (p_correction.parts[part], "C1")
         else:
-            assert p_found == (p_original.parts[p_part], "S2026")
+            assert found == (p_original.parts[part], "S2026")
 
 
 def test_005_SPEC_05_newer_correction_added_later_wins_part_by_part(tmp_path):
@@ -196,7 +195,7 @@ def test_005_SPEC_05_newer_report_of_the_same_period_is_one_year(tmp_path):
 
     assert p_material.docId == "R2026"
     assert p_material.parts == {
-        x_part: (x_result, "R2026") for x_part, x_result in p_refiled.parts.items()
+        part: (result, "R2026") for part, result in p_refiled.parts.items()
     }
 
 
@@ -230,10 +229,10 @@ def test_005_SPEC_04_adding_the_tables_keeps_the_saved_data_and_evaluate(
     p_after = dumpDb(tmp_path)
 
     # 前の行は1つも変わらず、足されたのは材料の表の分だけ。
-    assert [x_line for x_line in p_after if x_line in p_before] == p_before
-    p_added = [x_line for x_line in p_after if x_line not in p_before]
+    assert [line for line in p_after if line in p_before] == p_before
+    p_added = [line for line in p_after if line not in p_before]
     assert p_added
-    assert all("judge_" in x_line for x_line in p_added)
+    assert all("judge_" in line for line in p_added)
     with closing(db.connectReadOnly(tmp_path / "assethub.db")) as p_conn:
         assert p_conn.execute("PRAGMA user_version").fetchone()[0] == 1
     p_deps = evaluate_service.Deps(tmp_path, CONTEXT_DIR, fakeClock)

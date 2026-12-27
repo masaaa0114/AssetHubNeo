@@ -96,12 +96,12 @@ def saveDocument(
         [
             (
                 x_document.docId,
-                x_part,
-                x_result.status,
-                x_result.reason,
-                toStoredContent(x_result.content),
+                part,
+                result.status,
+                result.reason,
+                toStoredContent(result.content),
             )
-            for x_part, x_result in x_document.parts.items()
+            for part, result in x_document.parts.items()
         ],
     )
 
@@ -127,27 +127,38 @@ def loadMaterials(x_conn: sqlite3.Connection, x_code: str) -> tuple[YearMaterial
     ).fetchall()
     # 同じ決算期の有価証券報告書が2件以上あれば、提出の新しいもの（002 と同じ）。
     p_bases = {
-        p_periodEnd: p_docId
-        for p_docId, p_periodEnd, p_baseDocId in p_documents
-        if p_baseDocId is None
+        periodEnd: docId
+        for docId, periodEnd, baseDocId in p_documents
+        if baseDocId is None
     }
     p_materials = []
     for periodEnd in sorted(p_bases, reverse=True)[:YEARS]:
         p_docId = p_bases[periodEnd]
-        p_parts = loadParts(x_conn, p_docId)
-        # 提出の古い順に重ねるので、新しい訂正の「値あり」が残る。
-        for correctionId, _, baseDocId in p_documents:
-            if baseDocId != p_docId:
-                continue
-            p_parts.update(
-                (x_part, x_found)
-                for x_part, x_found in loadParts(x_conn, correctionId).items()
-                if x_found[0].status == extraction.AVAILABLE
-            )
+        p_correctionIds = [
+            correctionId
+            for correctionId, _, baseDocId in p_documents
+            if baseDocId == p_docId
+        ]
+        p_parts = loadLayeredParts(x_conn, p_docId, p_correctionIds)
         p_materials.append(
             YearMaterial(date.fromisoformat(periodEnd), p_docId, p_parts)
         )
     return tuple(p_materials)
+
+
+def loadLayeredParts(
+    x_conn: sqlite3.Connection, x_docId: str, x_correctionIds: list[str]
+) -> dict[str, tuple[extraction.PartResult, str]]:
+    """元の書類に訂正を重ねた部分。x_correctionIds は提出の古い順。"""
+    p_parts = loadParts(x_conn, x_docId)
+    # 古い順に重ねるので、新しい訂正の「値あり」が残る。
+    for correctionId in x_correctionIds:
+        p_parts.update(
+            (part, found)
+            for part, found in loadParts(x_conn, correctionId).items()
+            if found[0].status == extraction.AVAILABLE
+        )
+    return p_parts
 
 
 def loadParts(
