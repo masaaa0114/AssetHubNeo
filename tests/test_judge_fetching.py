@@ -1,5 +1,6 @@
 """005: 材料の取得、保存と読み出し。"""
 
+import sqlite3
 from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
@@ -444,6 +445,212 @@ def test_005_SPEC_05_report_without_readable_data_is_not_downloaded(
         assert result.status == extraction.UNAVAILABLE
         assert "読めるデータがない" in result.reason
     assert "読めるデータがない" in p_run.path.read_text(encoding="utf-8")
+
+
+def buildCorrectionZip(x_sections):
+    return judge_builders.buildTextFiling(x_sections)[1]
+
+
+def loadContents(x_dataDir, x_part, x_code=CODE):
+    """{決算期の年: (部分の内容, 出どころの書類 ID)}。"""
+    return {
+        each.periodEnd.year: (each.parts[x_part][0].content, each.parts[x_part][1])
+        for each in loadMaterials(x_dataDir, x_code)
+    }
+
+
+def test_005_AC_04_05_correction_in_the_index_replaces_its_parts(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, [2026])
+    p_correction = judge_builders.buildCorrectionRow("C1", CODE, 2026, f"{CODE}-2026")
+    judge_builders.saveIndex(tmp_path, [*p_rows, p_correction])
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents["C1"] = buildCorrectionZip(
+        {"大株主の状況": "<p>直した大株主。</p>"}
+    )
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert loadContents(tmp_path, "大株主の状況") == {2026: ("直した大株主。", "C1")}
+    assert loadContents(tmp_path, "事業の内容") == {
+        2026: (f"{CODE}-2026の事業の内容。", f"{CODE}-2026")
+    }
+    assert p_run.companies[0].failures == ()
+
+
+def test_005_AC_04_05_only_the_new_correction_is_downloaded(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, range(2025, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+    runFetch(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+    p_correction = judge_builders.buildCorrectionRow("C1", CODE, 2025, f"{CODE}-2025")
+    judge_builders.saveIndex(tmp_path, [p_correction])
+    p_zip = buildCorrectionZip({"経営方針": "<p>直した方針。</p>"})
+    p_opener = judge_builders.DocumentOpener(fakeClock, {"C1": p_zip})
+
+    runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_opener.docIds == ["C1"]
+    assert loadContents(tmp_path, "経営方針") == {
+        2026: (f"{CODE}-2026の経営方針。", f"{CODE}-2026"),
+        2025: ("直した方針。", "C1"),
+    }
+
+
+def test_005_SPEC_05_failed_correction_keeps_the_saved_content(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    runFetch(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+    p_correction = judge_builders.buildCorrectionRow("C1", CODE, 2026, f"{CODE}-2026")
+    judge_builders.saveIndex(tmp_path, [p_correction])
+    p_before = dumpDb(tmp_path)
+    p_opener = judge_builders.DocumentOpener(fakeClock, {"C1": ConnectionResetError()})
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert dumpDb(tmp_path) == p_before
+    [p_company] = p_run.companies
+    assert p_company.periodEnds == (date(2026, 3, 31),)
+    [p_failure] = p_company.failures
+    assert p_failure.periodEnd == date(2026, 3, 31)
+    assert "EDINET の取得に失敗" in p_failure.reason
+    assert "失敗1件" in p_run.path.read_text(encoding="utf-8")
+
+
+def test_005_SPEC_05_new_year_with_a_failed_correction_is_left_out(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, range(2025, 2027))
+    p_correction = judge_builders.buildCorrectionRow("C1", CODE, 2026, f"{CODE}-2026")
+    judge_builders.saveIndex(tmp_path, [*p_rows, p_correction])
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents["C1"] = ConnectionResetError()
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert [each.docId for each in loadMaterials(tmp_path)] == [f"{CODE}-2025"]
+    assert p_run.companies[0].periodEnds == (date(2025, 3, 31),)
+
+
+def test_005_AC_11_02_failed_company_is_shown_and_the_others_are_saved(
+    tmp_path, fakeClock
+):
+    p_codes = [CODE, OTHER_CODE, THIRD_CODE]
+    p_rows = [row for code in p_codes for row in buildReports(code, [2025, 2026])]
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents[f"{OTHER_CODE}-2026"] = ConnectionResetError()
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, p_codes)
+
+    p_saved = {
+        code: [each.docId for each in loadMaterials(tmp_path, code)] for code in p_codes
+    }
+    assert p_saved == {
+        CODE: [f"{CODE}-2026", f"{CODE}-2025"],
+        OTHER_CODE: [f"{OTHER_CODE}-2025"],
+        THIRD_CODE: [f"{THIRD_CODE}-2026", f"{THIRD_CODE}-2025"],
+    }
+    assert [bool(each.failures) for each in p_run.companies] == [False, True, False]
+    [p_failure] = p_run.companies[1].failures
+    assert p_failure.periodEnd == date(2026, 3, 31)
+    assert "EDINET の取得に失敗" in p_failure.reason
+    assert "ConnectionResetError" in p_failure.reason
+    p_text = p_run.path.read_text(encoding="utf-8")
+    assert "成功2件、失敗1件" in p_text
+    assert f"| {OTHER_CODE} | 2026-03-31 | {p_failure.reason} |" in p_text
+
+
+def test_005_SPEC_04_company_without_a_report_in_the_index_shows_data_fetch(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(OTHER_CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE, OTHER_CODE])
+
+    assert p_opener.docIds == [f"{OTHER_CODE}-2026"]
+    [p_failure] = p_run.companies[0].failures
+    assert p_failure.periodEnd is None
+    assert f"python -m assethub data fetch {CODE}" in p_failure.reason
+    assert p_run.companies[1].failures == ()
+    assert p_failure.reason in p_run.path.read_text(encoding="utf-8")
+
+
+def test_005_SPEC_04_without_the_key_only_documents_to_download_fail(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(CODE, range(2025, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+    saveRawFile(tmp_path, f"{CODE}-2025", judge_builders.buildDocumentZip("生ファイル"))
+    p_opener = judge_builders.DocumentOpener(fakeClock, {})
+    p_deps = judge_builders.buildFetchDeps(fakeClock, p_opener, tmp_path, x_key=None)
+
+    p_run = fetching.runFetch(p_deps, [CODE])
+
+    assert p_opener.docIds == []
+    assert [each.docId for each in loadMaterials(tmp_path)] == [f"{CODE}-2025"]
+    [p_failure] = p_run.companies[0].failures
+    assert p_failure.periodEnd == date(2026, 3, 31)
+    assert p_failure.reason == "足りない設定：ASSETHUB_EDINET_API_KEY"
+
+
+def test_005_SPEC_04_without_the_database_nothing_is_created_in_its_place(
+    tmp_path, fakeClock
+):
+    p_opener = judge_builders.DocumentOpener(fakeClock, {})
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert not (tmp_path / "assethub.db").exists()
+    assert p_opener.docIds == []
+    [p_failure] = p_run.companies[0].failures
+    assert f"python -m assethub data fetch {CODE}" in p_failure.reason
+
+
+def test_005_SPEC_08_company_stopped_on_the_way_is_not_changed(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, [2026]) + buildReports(OTHER_CODE, [2025, 2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+    # 新しい年度を読んだ後、古い年度で中断する。
+    p_opener.documents[f"{OTHER_CODE}-2025"] = KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        runFetch(fakeClock, p_opener, tmp_path, [CODE, OTHER_CODE])
+
+    assert [each.docId for each in loadMaterials(tmp_path)] == [f"{CODE}-2026"]
+    assert loadMaterials(tmp_path, OTHER_CODE) == ()
+
+
+def test_005_SPEC_08_company_that_cannot_be_saved_does_not_stop_the_others(
+    tmp_path, fakeClock, monkeypatch
+):
+    p_rows = buildReports(CODE, [2026]) + buildReports(OTHER_CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_save = material_store.saveCompany
+
+    def saveCompany(x_conn, x_code, x_documents):
+        if x_code == CODE:
+            raise sqlite3.OperationalError("database is locked")
+        p_save(x_conn, x_code, x_documents)
+
+    monkeypatch.setattr(material_store, "saveCompany", saveCompany)
+
+    p_run = runFetch(
+        fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE, OTHER_CODE]
+    )
+
+    [p_failure] = p_run.companies[0].failures
+    assert p_failure.reason == "保存に失敗: OperationalError"
+    assert [each.docId for each in loadMaterials(tmp_path, OTHER_CODE)] == [
+        f"{OTHER_CODE}-2026"
+    ]
+
+
+def test_005_SPEC_04_the_same_code_twice_is_fetched_once(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+
+    p_run = runFetch(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE, CODE])
+
+    assert [each.code for each in p_run.companies] == [CODE]
 
 
 def test_005_SPEC_04_each_run_writes_a_new_result_file(tmp_path, fakeClock):

@@ -297,6 +297,20 @@ def buildReport(x_docId, x_code, x_year, **x_overrides):
     return replace(p_row, **x_overrides)
 
 
+def buildCorrectionRow(x_docId, x_code, x_year, x_parentId):
+    """書類の索引の、x_year 年3月期の有価証券報告書の訂正の行。決算期は空。"""
+    return buildReport(
+        x_docId,
+        x_code,
+        x_year,
+        doc_type="130",
+        parent_doc_id=x_parentId,
+        period_start=None,
+        period_end=None,
+        submitted_at=datetime(x_year, 8, 1, 9, 0, tzinfo=JST),
+    )
+
+
 def saveIndex(x_dataDir, x_rows):
     """書類の索引に行を足す。withdrawn の行は、取下げの知らせになる。"""
     with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
@@ -333,10 +347,10 @@ class DocumentOpener(FakeOpener):
         return super().open(x_request, timeout)
 
 
-def buildFetchDeps(x_clock, x_opener, x_dataDir):
-    """偽の時計と通信と鍵を使う、材料の取得の部品。"""
+def buildFetchDeps(x_clock, x_opener, x_dataDir, x_key=FAKE_EDINET_KEY):
+    """偽の時計と通信と鍵を使う、材料の取得の部品。x_key が None なら鍵がない。"""
     p_settings = config.Settings(
-        edinet_api_key=FAKE_EDINET_KEY,
+        edinet_api_key=x_key,
         jquants_api_key=None,
         edinet_interval=3,
         jquants_interval=2,
