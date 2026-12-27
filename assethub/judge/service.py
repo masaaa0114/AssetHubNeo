@@ -181,17 +181,7 @@ def judgeCompany(
     p_company = x_evaluation.saved.company
     try:
         p_path = qualitative.getQualitativePath(x_deps.dataDir, p_company.code)
-        p_assessment = None
-        p_confirmedPeriodEnd = None
-        p_problem = None
-        try:
-            p_assessment, p_confirmedPeriodEnd = readAssessment(p_path)
-        except qualitative.UnreadableAssessment as p_err:
-            p_problem = f"{p_path.name}: {p_err.reason}"
-        p_newPeriodMark = None
-        p_latestPeriodEnd = x_evaluation.saved.latestPeriodEnd
-        if p_confirmedPeriodEnd and p_latestPeriodEnd > p_confirmedPeriodEnd:
-            p_newPeriodMark = NewPeriodMark(p_confirmedPeriodEnd, p_latestPeriodEnd)
+        p_assessment, p_confirmedPeriodEnd, p_problem = loadAssessment(p_path)
         if p_problem:
             p_verdict = verdict.decideUnreadableAssessment(x_judgeRules)
         else:
@@ -212,7 +202,9 @@ def judgeCompany(
                 x_evaluation, p_assessment, x_rules, x_judgeRules
             ),
             verdict=p_verdict,
-            newPeriodMark=p_newPeriodMark,
+            newPeriodMark=markNewPeriod(
+                p_confirmedPeriodEnd, x_evaluation.saved.latestPeriodEnd
+            ),
             hasNewDraft=hasNewDraft(p_assessment),
             assessmentProblem=p_problem,
         )
@@ -223,6 +215,25 @@ def judgeCompany(
             p_company.sector33,
             failureReasons=(evaluate_service.describeUnexpected(p_err),),
         )
+
+
+def loadAssessment(
+    x_path: Path,
+) -> tuple[Assessment | None, date | None, str | None]:
+    """(定性評価, 確定したときの決算期, 読めないときのファイル名と理由)。"""
+    try:
+        return (*readAssessment(x_path), None)
+    except qualitative.UnreadableAssessment as p_err:
+        return None, None, f"{x_path.name}: {p_err.reason}"
+
+
+def markNewPeriod(
+    x_confirmedPeriodEnd: date | None, x_latestPeriodEnd: date
+) -> NewPeriodMark | None:
+    """確定したときより新しい決算期があれば、印。"""
+    if x_confirmedPeriodEnd is None or x_latestPeriodEnd <= x_confirmedPeriodEnd:
+        return None
+    return NewPeriodMark(x_confirmedPeriodEnd, x_latestPeriodEnd)
 
 
 def readAssessment(x_path: Path) -> tuple[Assessment | None, date | None]:
