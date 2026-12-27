@@ -21,6 +21,196 @@ def assertUnavailable(x_result):
     assert x_result.content is None
 
 
+ALPHA = judge_builders.buildCompanyMember("Alpha")
+BETA = judge_builders.buildCompanyMember("Beta")
+LABELS = {ALPHA: "甲事業", BETA: "乙事業"}
+PROFIT = "jppfs_cor:OperatingIncome"
+ROW = "セグメント利益又は損失（△）"
+SINGLE = "jpcrp_cor:DescriptionOfFactThatCompanysBusinessComprisesSingleSegment"
+SINGLE_IFRS = (
+    "jpigp_cor:DescriptionOfFactThatCompanysBusinessComprisesSingleSegmentIFRS"
+)
+
+
+def sales(x_member, x_value, **x_options):
+    return judge_builders.buildSegmentFact(
+        judge_builders.SALES, x_value, x_member, **x_options
+    )
+
+
+def profit(x_member, x_value, x_rowName=ROW, **x_options):
+    return judge_builders.buildSegmentFact(
+        PROFIT, x_value, x_member, x_rowName, **x_options
+    )
+
+
+def extractSegments(x_facts, x_labels=LABELS):
+    p_filing, p_zip = judge_builders.buildSegmentFiling(x_facts, x_labels)
+    return extraction.extractParts(p_filing, p_zip)["事業ごとの業績"]
+
+
+def segment(x_name, x_sales, x_profit, x_profitName=ROW):
+    return {
+        "name": x_name,
+        "sales": x_sales,
+        "profit": x_profit,
+        "profit_name": x_profitName,
+    }
+
+
+def test_005_AC_05_01_takes_current_sales_and_profit_of_each_business():
+    p_result = extractSegments(
+        [
+            sales(ALPHA, 1, x_year="Prior1Year"),
+            profit(ALPHA, 2, x_year="Prior1Year"),
+            sales(ALPHA, 60_000_000_000),
+            sales(BETA, 40_000_000_000),
+            profit(ALPHA, 6_000_000_000),
+            profit(BETA, -500_000_000),
+        ]
+    )
+
+    assert p_result.status == "値あり"
+    assert p_result.content == {
+        "single": False,
+        "segments": [
+            segment("甲事業", "60000000000", "6000000000"),
+            segment("乙事業", "40000000000", "-500000000"),
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "x_betaProfit, x_profitName",
+    [([], None), ([profit(BETA, None)], ROW)],
+    ids=["no_fact", "nil"],
+)
+def test_005_AC_05_02_missing_profit_is_null_not_zero(x_betaProfit, x_profitName):
+    p_result = extractSegments(
+        [sales(ALPHA, 600), sales(BETA, 0), profit(ALPHA, 0), *x_betaProfit]
+    )
+
+    assert p_result.content["segments"] == [
+        segment("甲事業", "600", "0"),
+        segment("乙事業", "0", None, x_profitName),
+    ]
+
+
+@pytest.mark.parametrize("x_concept", [SINGLE, SINGLE_IFRS])
+def test_005_AC_05_03_single_segment_company_is_not_a_failure(x_concept):
+    p_fact = judge_builders.buildSegmentFact(x_concept, "単一セグメントです。")
+
+    p_result = extractSegments([p_fact])
+
+    assert p_result.status == "値あり"
+    assert p_result.content == {"single": True, "segments": []}
+
+
+@pytest.mark.parametrize(
+    "x_facts",
+    [
+        [],
+        [judge_builders.buildSegmentFact(SINGLE, "単一。", x_year="Prior1Year")],
+    ],
+    ids=["nothing", "prior_year_only"],
+)
+def test_005_AC_05_03_no_business_and_no_single_fact_is_not_enough_data(x_facts):
+    p_result = extractSegments(x_facts)
+
+    assertUnavailable(p_result)
+    assert "データ不足" in p_result.reason
+
+
+@pytest.mark.parametrize(
+    "x_concept",
+    [
+        "jpcrp_cor:RevenuesFromExternalCustomers",
+        "jpigp_cor:SalesToExternalCustomersIFRS",
+        "jpigp_cor:RevenueFromExternalCustomersIFRS",
+    ],
+)
+def test_005_AC_05_04_external_sales_with_other_and_without_adjustments(x_concept):
+    p_other = judge_builders.OTHER_MEMBER
+    p_excluded = [
+        f"jpcrp_cor:{p_name}Member"
+        for p_name in (
+            "ReportableSegments",
+            "TotalOfReportableSegmentsAndOthers",
+            "ReconcilingItems",
+            "UnallocatedAmountsAndElimination",
+            "CorporateShared",
+        )
+    ]
+    p_facts = [
+        judge_builders.buildSegmentFact("jpcrp_cor:NetSalesAll", 999, ALPHA),
+        judge_builders.buildSegmentFact(x_concept, 600, ALPHA),
+        judge_builders.buildSegmentFact(x_concept, 400, p_other),
+        *(judge_builders.buildSegmentFact(x_concept, 1000, m) for m in p_excluded),
+        profit(ALPHA, 60),
+        profit(p_other, 4),
+        *(profit(m, 5) for m in p_excluded),
+    ]
+
+    p_result = extractSegments(p_facts)
+
+    assert p_result.content["segments"] == [
+        segment("甲事業", "600", "60"),
+        segment("その他", "400", "4"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "x_rowName", ["セグメント利益", "セグメント損失（△）", "セグメント損益（注）"]
+)
+def test_005_AC_05_01_profit_name_is_the_row_name(x_rowName):
+    p_facts = [
+        sales(ALPHA, 100),
+        judge_builders.buildSegmentFact(
+            "jppfs_cor:OrdinaryIncome", 7, ALPHA, "経常利益"
+        ),
+        judge_builders.buildSegmentFact(
+            "jppfs_cor:IncomeBeforeIncomeTaxes", 9, ALPHA, x_rowName
+        ),
+    ]
+
+    p_result = extractSegments(p_facts)
+
+    assert p_result.content["segments"] == [segment("甲事業", "100", "9", x_rowName)]
+
+
+def test_005_AC_05_04_values_with_another_axis_are_not_used():
+    p_extra = ("jpcrp_cor:SequentialNumbersAxis", "jpcrp_cor:Row1Member")
+
+    p_result = extractSegments(
+        [sales(ALPHA, 1, x_extraMember=p_extra), sales(ALPHA, 600)]
+    )
+
+    assert p_result.content["segments"] == [segment("甲事業", "600", None, None)]
+
+
+@pytest.mark.parametrize(
+    "x_facts",
+    [
+        [profit(ALPHA, 5), profit(judge_builders.OTHER_MEMBER, 1)],
+        [sales(ALPHA, None), profit(ALPHA, 5)],
+    ],
+    ids=["no_external_sales", "nil_sales"],
+)
+def test_005_AC_05_03_business_without_external_sales_is_not_single(x_facts):
+    # 005-SPEC-06: 銀行の形。事業はあるが外部の顧客への売上高がない。
+    p_result = extractSegments(x_facts)
+
+    assertUnavailable(p_result)
+    assert "データ不足" in p_result.reason
+
+
+def test_005_AC_05_01_business_without_japanese_name_is_not_guessed():
+    p_result = extractSegments([sales(ALPHA, 600), sales(BETA, 400)], {ALPHA: "甲"})
+
+    assertUnavailable(p_result)
+    assert "事業の名前" in p_result.reason
+
+
 def test_005_AC_04_02_parts_list_has_texts_and_numbers():
     assert extraction.PARTS == (
         *judge_builders.TEXT_ELEMENTS,
