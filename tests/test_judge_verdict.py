@@ -6,6 +6,7 @@ B-310 の結果、打診買い価格、株価は、計算した結果を差し�
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -668,4 +669,105 @@ def test_005_SPEC_27_a_stopped_column_shows_the_reason_beside_the_others(tmp_pat
     assert "ROE" in listLabels(p_standing.strengths)
     assert p_standing.notes == (
         "ルールを読み取れない（context/rules-params.yaml、common.long_years）",
+    )
+
+
+def buildJudged(
+    x_dir, x_code, x_rating="A", x_close="900", x_fair="1000", x_sector="卸売業"
+):
+    """業種の結論が読む、分析した会社の項目。打診買い価格は1000。
+
+    x_rating が A で x_close が1000以下なら「投資対象」、超えれば「価格待ち」。
+    x_rating が B なら「見送り」、None なら「判定できない」。
+    """
+    p_dir = x_dir / x_code
+    p_dir.mkdir()
+    p_evaluation = buildCase(p_dir, x_close=x_close)
+    p_fair = figures.Figure(Decimal(x_fair), figures.HAS_VALUE)
+    p_valuation = replace(p_evaluation.valuation, fair=p_fair)
+    p_evaluation = replace(p_evaluation, valuation=p_valuation)
+    p_assessment = None if x_rating is None else buildSavedAssessment(x_rating)
+    p_verdict = decide(p_dir, p_evaluation, p_assessment)
+    return SimpleNamespace(
+        code=x_code, sector=x_sector, evaluation=p_evaluation, verdict=p_verdict
+    )
+
+
+def buildFailed(x_code, x_sector="卸売業"):
+    """区分を出せない失敗の会社。"""
+    return SimpleNamespace(code=x_code, sector=x_sector, evaluation=None, verdict=None)
+
+
+def test_005_AC_23_01_targets_are_ordered_by_the_discount(tmp_path):
+    # 割安度は (100−80)÷100＝20% と、(1000−600)÷1000＝40%。
+    p_companies = (
+        buildJudged(tmp_path, "1001", "S", x_close="80", x_fair="100"),
+        buildJudged(tmp_path, "1002", "A", x_close="600", x_fair="1000"),
+    )
+
+    (p_outcome,) = verdict.concludeSectors(p_companies)
+
+    assert p_outcome == verdict.SectorOutcome("卸売業", ("1002", "1001"), False)
+    assert [each.verdict.rating for each in p_companies] == ["S", "A"]
+
+
+def test_005_SPEC_28_equal_discounts_keep_the_given_order(tmp_path):
+    p_companies = (
+        buildJudged(tmp_path, "1002", x_close="800"),
+        buildJudged(tmp_path, "1001", x_close="800"),
+    )
+
+    (p_outcome,) = verdict.concludeSectors(p_companies)
+
+    assert p_outcome.targets == ("1002", "1001")
+
+
+@pytest.mark.parametrize("x_count", [1, 3])
+def test_005_AC_23_02_all_rejected_means_no_targets(tmp_path, x_count):
+    p_companies = tuple(
+        buildJudged(tmp_path, str(1001 + i), "B") for i in range(x_count)
+    )
+
+    p_outcomes = verdict.concludeSectors(p_companies)
+
+    assert p_outcomes == (verdict.SectorOutcome("卸売業", (), True),)
+
+
+@pytest.mark.parametrize(
+    ("x_testId", "x_rating", "x_close"),
+    [
+        # 005-AC-23-03: 1社が「価格待ち」。
+        ("005-AC-23-03", "A", "1001"),
+        # 005-AC-23-04: 1社が「判定できない」。
+        ("005-AC-23-04", None, "900"),
+    ],
+)
+def test_005_AC_23_03_and_005_AC_23_04_one_other_kind_hides_no_targets(
+    tmp_path, x_testId, x_rating, x_close
+):
+    p_companies = (
+        buildJudged(tmp_path, "1001", "B"),
+        buildJudged(tmp_path, "1002", "B"),
+        buildJudged(tmp_path, "1003", x_rating, x_close=x_close),
+    )
+
+    p_outcomes = verdict.concludeSectors(p_companies)
+
+    assert p_outcomes == (verdict.SectorOutcome("卸売業", (), False),), x_testId
+
+
+def test_005_SPEC_28_a_failed_company_hides_no_targets_in_its_sector_only(tmp_path):
+    p_companies = (
+        buildJudged(tmp_path, "1001", "B"),
+        buildJudged(tmp_path, "1002", "B", x_sector="小売業"),
+        buildFailed("1003"),
+        # 一覧にない会社は、どの業種にも入らない。
+        buildFailed("9999", x_sector=None),
+    )
+
+    p_outcomes = verdict.concludeSectors(p_companies)
+
+    assert p_outcomes == (
+        verdict.SectorOutcome("卸売業", (), False),
+        verdict.SectorOutcome("小売業", (), True),
     )
