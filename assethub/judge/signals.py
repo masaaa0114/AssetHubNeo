@@ -69,29 +69,19 @@ def judgeRetained(x_evaluation, x_rules, x_judgeRules):
     def build(x_status, x_basis):
         return criteria.Finding("B-705", "利益剰余金", x_status, x_basis)
 
-    if x_evaluation.isExcluded:
-        return build(figures.EXCLUDED, criteria.EXCLUDED_BASIS)
-    p_entries = (x_rules.get("B-306"), x_judgeRules.get("B-705"))
-    p_unreadable = criteria.describeUnreadable(p_entries)
-    if p_unreadable:
-        return build(figures.UNREADABLE_RULE, p_unreadable)
-    p_periods = p_entries[1].values["consecutive_periods"]
+    p_line = x_judgeRules.get("B-705")
+    p_stop = findStop(x_evaluation, x_rules, p_line)
+    if p_stop:
+        return build(*p_stop)
+    p_periods = p_line.values["consecutive_periods"]
     p_saved = x_evaluation.saved
     with figures.exactContext():
         p_conditions = [
             checkDrop(p_saved, year)
             for year in indicators.listRecentYears(p_saved, p_periods)
         ]
-    p_basis = "、".join(each.basis for each in p_conditions)
     # 当てはまらない年が1つでもあれば、ほかの年が分からなくても続かない。
-    if any(each.applies is False for each in p_conditions):
-        return build(criteria.NOT_MET, p_basis)
-    p_unknown = [each for each in p_conditions if each.applies is None]
-    if p_unknown:
-        p_statuses = {status for each in p_unknown for status in each.statuses}
-        p_status = criteria.decideUnknownStatus(p_statuses)
-        return build(p_status, f"分からない条件がある。{p_basis}")
-    return build(criteria.MET, p_basis)
+    return build(*combineConditions(p_conditions, x_decisive=False))
 
 
 def checkDrop(x_saved, x_year):
@@ -126,12 +116,10 @@ def judgeDollarTest(x_evaluation, x_rules, x_judgeRules):
     def build(x_status, x_basis):
         return criteria.Finding("B-706", "1ドル・テスト", x_status, x_basis)
 
-    if x_evaluation.isExcluded:
-        return build(figures.EXCLUDED, criteria.EXCLUDED_BASIS)
-    p_entries = (x_rules.get("B-306"), x_judgeRules.get("B-706"))
-    p_unreadable = criteria.describeUnreadable(p_entries)
-    if p_unreadable:
-        return build(figures.UNREADABLE_RULE, p_unreadable)
+    p_line = x_judgeRules.get("B-706")
+    p_stop = findStop(x_evaluation, x_rules, p_line)
+    if p_stop:
+        return build(*p_stop)
     p_test = next(each for each in x_evaluation.judgements if each.rule_id == "CF-4")
     if p_test.status == figures.UNREADABLE_RULE:
         return build(figures.UNREADABLE_RULE, "、".join(p_test.reasons))
@@ -141,7 +129,7 @@ def judgeDollarTest(x_evaluation, x_rules, x_judgeRules):
         return build(criteria.decideUnknownStatus({p_test.status}), p_basis)
     if p_result.status != figures.HAS_VALUE:
         return build(p_result.status, p_basis)
-    p_isUnder = p_result.value < p_entries[1].values["below"]
+    p_isUnder = p_result.value < p_line.values["below"]
     return build(criteria.MET if p_isUnder else criteria.NOT_MET, p_basis)
 
 
@@ -154,27 +142,47 @@ def judgeDebt(x_evaluation, x_rules, x_judgeRules):
     def build(x_status, x_basis):
         return criteria.Finding("B-704", "借金", x_status, x_basis)
 
-    if x_evaluation.isExcluded:
-        return build(figures.EXCLUDED, criteria.EXCLUDED_BASIS)
-    p_entries = (x_rules.get("B-306"), x_judgeRules.get("B-704"))
-    p_unreadable = criteria.describeUnreadable(p_entries)
-    if p_unreadable:
-        return build(figures.UNREADABLE_RULE, p_unreadable)
-    p_line = p_entries[1].values
+    p_line = x_judgeRules.get("B-704")
+    p_stop = findStop(x_evaluation, x_rules, p_line)
+    if p_stop:
+        return build(*p_stop)
     with figures.exactContext():
         p_conditions = (
-            checkRepaymentYears(x_evaluation.saved, p_line),
-            checkDebtRatio(x_evaluation.saved, p_line),
+            checkRepaymentYears(x_evaluation.saved, p_line.values),
+            checkDebtRatio(x_evaluation.saved, p_line.values),
         )
-    p_basis = "、".join(each.basis for each in p_conditions)
-    if any(each.applies for each in p_conditions):
-        return build(criteria.MET, p_basis)
-    p_unknown = [each for each in p_conditions if each.applies is None]
+    return build(*combineConditions(p_conditions, x_decisive=True))
+
+
+def findStop(x_evaluation, x_rules, x_line):
+    """数字で判定しない場合の (状態, 根拠)。判定できれば None。
+
+    x_line は、その合図のルール。
+    """
+    if x_evaluation.isExcluded:
+        return figures.EXCLUDED, criteria.EXCLUDED_BASIS
+    p_unreadable = criteria.describeUnreadable((x_rules.get("B-306"), x_line))
+    if p_unreadable:
+        return figures.UNREADABLE_RULE, p_unreadable
+    return None
+
+
+def combineConditions(x_conditions, x_decisive):
+    """条件をまとめた (状態, 根拠)。
+
+    x_decisive が True ならどれかが当てはまれば該当、False なら全部が当てはまれば
+    該当。x_decisive の条件が1つでもあれば、分からない条件があっても決まる。
+    """
+    p_basis = "、".join(each.basis for each in x_conditions)
+    p_decided = criteria.MET if x_decisive else criteria.NOT_MET
+    if any(each.applies is x_decisive for each in x_conditions):
+        return p_decided, p_basis
+    p_unknown = [each for each in x_conditions if each.applies is None]
     if p_unknown:
         p_statuses = {status for each in p_unknown for status in each.statuses}
         p_status = criteria.decideUnknownStatus(p_statuses)
-        return build(p_status, f"分からない条件がある。{p_basis}")
-    return build(criteria.NOT_MET, p_basis)
+        return p_status, f"分からない条件がある。{p_basis}"
+    return criteria.NOT_MET if x_decisive else criteria.MET, p_basis
 
 
 def checkRepaymentYears(x_saved, x_line):
