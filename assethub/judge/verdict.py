@@ -82,14 +82,13 @@ def decideVerdict(x_evaluation, x_assessment, x_judgeRules):
             x_kind, p_rating, x_treatedAs, x_targetPrice, p_provisional, x_reason
         )
 
-    p_entries = [x_judgeRules.get(ruleId) for ruleId in VERDICT_RULE_IDS]
-    p_unreadable = criteria.describeUnreadable(p_entries)
+    p_unreadable = describeUnreadableRules(x_judgeRules)
     if p_unreadable:
         return build(None, p_unreadable)
     if p_rating is None:
         return build(UNDETERMINABLE, criteria.AWAITING)
 
-    p_investable, p_rejected, _ = p_entries
+    p_investable, p_rejected, _ = listVerdictRules(x_judgeRules)
     p_ratingText = f"5段階評価：{p_rating}"
     if p_rating in p_rejected.names:
         return build(REJECTED, p_ratingText)
@@ -117,12 +116,20 @@ def decideVerdict(x_evaluation, x_assessment, x_judgeRules):
 
 def decideWithoutData(x_judgeRules):
     """保存した財務か株価がない会社の区分。評価も仮の結果もない。"""
-    p_unreadable = criteria.describeUnreadable(
-        [x_judgeRules.get(ruleId) for ruleId in VERDICT_RULE_IDS]
-    )
+    p_unreadable = describeUnreadableRules(x_judgeRules)
     if p_unreadable:
         return Verdict(None, None, None, None, None, p_unreadable)
     return Verdict(UNDETERMINABLE, None, None, None, None, figures.MISSING)
+
+
+def listVerdictRules(x_judgeRules):
+    """VERDICT_RULE_IDS の順のルール。"""
+    return [x_judgeRules.get(ruleId) for ruleId in VERDICT_RULE_IDS]
+
+
+def describeUnreadableRules(x_judgeRules):
+    """区分を出せないルールの読み取りの失敗。全部読めれば空。"""
+    return criteria.describeUnreadable(listVerdictRules(x_judgeRules))
 
 
 @dataclass(frozen=True)
