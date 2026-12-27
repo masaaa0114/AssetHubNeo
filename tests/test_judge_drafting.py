@@ -237,9 +237,8 @@ def test_005_SPEC_09_missing_part_shows_reason():
 
 def test_005_SPEC_09_saved_materials_keep_full_text(tmp_path):
     p_content = "今の文。\n売上高|1,234"
-    p_parts = {
-        MDA: extraction.PartResult(extraction.AVAILABLE, "", p_content),
-    }
+    p_material = judge_builders.buildYearMaterial(2026, {MDA: p_content})
+    p_parts = {part: result for part, (result, _) in p_material.parts.items()}
     p_time = datetime(2026, 6, 25, 9, 0, tzinfo=JST)
     p_document = material_store.MaterialDocument(
         "S100", judge_builders.PERIOD_END, None, p_time, p_time, p_parts
