@@ -382,7 +382,10 @@ def test_005_AC_19_03_unmet_criteria_and_signals_are_reasons_and_keep_the_kind(
 
     assert p_verdict.kind == "投資対象"
     p_text = "\n".join(p_explanation.reasons)
-    assert "買収基準 #2 安定した収益力：該当しない（赤字の年度：2023年度" in p_text
+    assert (
+        "買収基準 #2 安定した収益力：該当しない（5年で計算、赤字の年度：2023年度"
+        in p_text
+    )
     assert "決算の合図 B-707 増資と借り換え：該当（架空の根拠）" in p_text
     # 該当する基準と、該当しない合図は出さない。
     assert "#4" not in p_text

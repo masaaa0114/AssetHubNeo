@@ -1,8 +1,19 @@
-"""会社の区分（005-SPEC-19、005-SPEC-20）。"""
+"""会社の区分と理由、優れている点と劣っている点。
+
+005-SPEC-19、005-SPEC-20、005-SPEC-23、005-SPEC-27。
+"""
 
 from dataclasses import dataclass
 
-from assethub.evaluate import figures, judging, rules
+from assethub.evaluate import (
+    company_report,
+    comparison,
+    figures,
+    judging,
+    markdown,
+    rules,
+    valuation,
+)
 from assethub.judge import criteria, qualitative
 
 TARGET = "投資対象"
@@ -17,6 +28,14 @@ UNGRADED_IDS = frozenset(
     [each.rule_id for each in judging.SHOWN_RULES]
     + [each.rule_id for each in judging.LONG_RULES if not each.isGraded]
 )
+# 理由に出すフィルター。(①②③の記号, 定性評価の欄)。
+FILTERS = (("①", "business"), ("②", "moat"), ("③", "management"))
+UNMET_GRADES = ("△", "×", "？")
+# 価格が「引っかかった項目」になる価格の区分。
+CAUGHT_ZONES = ("ウォッチ", valuation.ABOVE_FAIR_ZONE[0])
+DRAFT_MARK = "未確定の下書き"
+# 列の上位側の向き。
+BETTER_BY_LABEL = {each.label: each.better for each in comparison.COLUMN_RULES}
 
 
 @dataclass(frozen=True)
@@ -92,6 +111,157 @@ def decideVerdict(x_evaluation, x_assessment, x_judgeRules):
     if x_evaluation.saved.latestPrice.close <= p_price.value:
         return build(TARGET, p_ratingText)
     return build(WAITING, p_ratingText, x_targetPrice=p_price)
+
+
+@dataclass(frozen=True)
+class Explanation:
+    """区分の理由。spec §3「区分の理由」の順。"""
+
+    reasons: tuple[str, ...]
+    # 「見送り」の引っかかった項目。ほかの区分では空。
+    caught: tuple[str, ...]
+
+
+def explainVerdict(x_evaluation, x_assessment, x_verdict, x_criteria, x_signals):
+    """x_criteria と x_signals は Finding の並び。区分は変えない。
+
+    x_assessment は定性評価（なければ None）。confirmed は検査に通ったもの。
+    """
+    p_price = describePrice(x_evaluation, x_verdict)
+    p_reasons = (
+        x_verdict.reason,
+        describeTotalResult(x_evaluation),
+        p_price,
+        *listUnmetFilters(x_assessment),
+        *(
+            f"買収基準 {describeFinding(each)}"
+            for each in x_criteria
+            if each.status == criteria.NOT_MET
+        ),
+        *(
+            f"決算の合図 {describeFinding(each)}"
+            for each in x_signals
+            if each.status == criteria.MET
+        ),
+    )
+    p_caught = ()
+    if x_verdict.kind == REJECTED:
+        p_isPriceCaught = x_evaluation.valuation.zone in CAUGHT_ZONES
+        p_caught = tuple(
+            each for each in p_reasons if p_isPriceCaught or each != p_price
+        )
+    return Explanation(p_reasons, p_caught)
+
+
+def describeTotalResult(x_evaluation):
+    """B-310 の結果と、×の「安全」の項目。"""
+    p_total = x_evaluation.total
+    p_text = f"B-310：{p_total.status}"
+    if not p_total.failedSafety:
+        return p_text
+    p_labels = {each.rule_id: each.label for each in x_evaluation.judgements}
+    p_failed = "・".join(f"{each} {p_labels[each]}" for each in p_total.failedSafety)
+    return f"{p_text}、安全の×：{p_failed}"
+
+
+def describePrice(x_evaluation, x_verdict):
+    """株価と打診買い価格。"""
+    p_close = company_report.formatSaved(
+        x_evaluation.saved.latestPrice.close, figures.PRICE
+    )
+    p_tentative = x_evaluation.valuation.tentative
+    if p_tentative.status == figures.HAS_VALUE:
+        p_value = markdown.formatFigure(p_tentative, figures.VALUE_PER_SHARE)
+    else:
+        p_value = describeFigure(p_tentative)
+    p_label = "打診買い価格"
+    if x_verdict.kind == WAITING:
+        p_label = "対象になる価格（打診買い価格）"
+    return f"株価：{p_close}、{p_label}：{p_value}"
+
+
+def listUnmetFilters(x_assessment):
+    """確定した △、×、？ のフィルター。下書きは使わない。"""
+    if x_assessment is None or x_assessment.confirmed is None:
+        return []
+    p_grades = (
+        (mark, qualitative.findValue(x_assessment.confirmed, f"filters.{name}.grade"))
+        for mark, name in FILTERS
+    )
+    return [
+        f"フィルター{mark}：{grade}"
+        for mark, grade in p_grades
+        if grade in UNMET_GRADES
+    ]
+
+
+def describeFinding(x_finding):
+    p_text = (
+        f"{x_finding.ruleId} {x_finding.label}：{x_finding.status}（{x_finding.basis}）"
+    )
+    if x_finding.isDraft:
+        p_text += f"（{DRAFT_MARK}）"
+    return p_text
+
+
+@dataclass(frozen=True)
+class ComparedItem:
+    """優れている点か劣っている点の1つ。"""
+
+    label: str
+    unit: str
+    value: figures.Figure
+    rank: int
+    median: figures.Figure
+    difference: figures.Figure
+
+
+@dataclass(frozen=True)
+class Standing:
+    """同じ業種の中の位置。"""
+
+    strengths: tuple[ComparedItem, ...]
+    concerns: tuple[ComparedItem, ...]
+    # 2つの欄に出す、比べられない理由と順位を出さない理由。
+    notes: tuple[str, ...]
+
+
+def describeStanding(x_code, x_comparisons):
+    """x_comparisons は業種ごとの SectorComparison。"""
+    p_comparison = next(
+        (each for each in x_comparisons if x_code in each.included), None
+    )
+    # 同じ業種の指定がない会社と対象外の会社は、どの比較にも入らない。
+    if p_comparison is None:
+        return Standing((), (), (comparison.NOTHING_TO_COMPARE,))
+    p_strengths = []
+    p_concerns = []
+    with figures.exactContext():
+        for column in p_comparison.columns:
+            if x_code not in column.ranks:
+                continue
+            p_value = column.values[x_code].value
+            p_median = column.median.value
+            p_item = ComparedItem(
+                column.label,
+                column.unit,
+                column.values[x_code],
+                column.ranks[x_code],
+                column.median,
+                column.differences[x_code],
+            )
+            p_better = BETTER_BY_LABEL[column.label]
+            if p_better(p_value, p_median):
+                p_strengths.append(p_item)
+            elif p_better(p_median, p_value):
+                p_concerns.append(p_item)
+    # 値のある会社が足りない列は、順位が止まったのではない。
+    p_notes = dict.fromkeys(
+        column.problem
+        for column in p_comparison.columns
+        if column.median.status == figures.UNREADABLE_RULE
+    )
+    return Standing(tuple(p_strengths), tuple(p_concerns), tuple(p_notes))
 
 
 def buildProvisional(x_evaluation):
