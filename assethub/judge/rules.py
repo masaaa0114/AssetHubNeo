@@ -28,7 +28,19 @@ class JudgeRules:
 def readJudgeRules(x_contextDir):
     p_entries = readItems(base.readText(x_contextDir / base.PARAMS_FILE))
     p_entries[SAFETY_RULE_ID] = readSafetyRule(x_contextDir / base.BUFFETT_FILE)
+    p_entries[base.COMPARISON_FILE] = readComparisonRule(
+        x_contextDir / base.COMPARISON_FILE
+    )
     return JudgeRules(p_entries)
+
+
+def readComparisonRule(x_path):
+    """rules-comparison.md。数値は使わず、版が読めるかだけを見る（004-SPEC-04）。"""
+    if base.readDocumentVersion(x_path) is None:
+        return base.RuleProblem(
+            base.COMPARISON_FILE, base.ALL_RULES, base.VERSION_UNREADABLE
+        )
+    return base.RuleValues({})
 
 
 def readItems(x_text):
