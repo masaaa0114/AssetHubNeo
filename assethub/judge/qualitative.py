@@ -1,6 +1,6 @@
-"""定性評価の欄の定義、検査、ファイルの読み書き、下書きの保存。
+"""定性評価の欄の定義、検査、ファイルの読み書き、下書きの保存、確定。
 
-005-SPEC-11〜005-SPEC-13。
+005-SPEC-11〜005-SPEC-15。
 """
 
 import copy
@@ -166,9 +166,9 @@ def saveDraft(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
 
     空なら成功。失敗のときは何も変えない。ファイルの失敗は、name がファイル名。
     """
-    # パスに使う前に確かめる（「../」などでほかの場所を見に行かない）。
-    if not (x_code.isascii() and x_code.isalnum()):
-        return (FieldProblem(x_code, "証券コードが英数字ではない"),)
+    p_codeProblems = checkCode(x_code)
+    if p_codeProblems:
+        return p_codeProblems
 
     p_workPath = x_deps.dataDir / "judge" / "work" / f"{x_code}-draft.yaml"
     try:
@@ -181,25 +181,20 @@ def saveDraft(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
     if p_problems:
         return p_problems
 
-    p_path = x_deps.dataDir / "judge" / "qualitative" / f"{x_code}.yaml"
+    p_path = getQualitativePath(x_deps.dataDir, x_code)
     try:
         p_saved = loadMapping(p_path)
     except UnreadableAssessment as p_err:
         return (FieldProblem(p_path.name, p_err.reason),)
 
     # 確定の欄は、読んだ値のまま書き戻す。
-    p_content = dict.fromkeys(FILE_KEYS, "")
-    p_content.update(p_saved or {})
+    p_content = buildContent(p_saved or {})
     p_content["code"] = x_code
     p_content["name"] = findCompanyName(x_deps.dataDir, x_code) or p_content["name"]
     p_content["status"] = "draft"
-    p_content["updated_at"] = x_deps.clock.now().isoformat(timespec="seconds")
+    p_content["updated_at"] = formatNow(x_deps)
     p_content["draft"] = p_draft
-    try:
-        writeFile(p_path, p_content)
-    except (OSError, UnicodeError) as p_err:
-        return (FieldProblem(p_path.name, f"書けない: {p_err}"),)
-    return ()
+    return writeQualitative(p_path, p_content)
 
 
 def confirm(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
@@ -207,10 +202,11 @@ def confirm(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
 
     空なら成功。失敗のときは何も変えない。ファイルの失敗は、name がファイル名。
     """
-    if not (x_code.isascii() and x_code.isalnum()):
-        return (FieldProblem(x_code, "証券コードが英数字ではない"),)
+    p_codeProblems = checkCode(x_code)
+    if p_codeProblems:
+        return p_codeProblems
 
-    p_path = x_deps.dataDir / "judge" / "qualitative" / f"{x_code}.yaml"
+    p_path = getQualitativePath(x_deps.dataDir, x_code)
     try:
         p_saved = loadMapping(p_path)
     except UnreadableAssessment as p_err:
@@ -229,19 +225,45 @@ def confirm(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
     except sqlite3.Error as p_err:
         return (FieldProblem("assethub.db", f"読めない: {p_err}"),)
 
-    p_now = x_deps.clock.now().isoformat(timespec="seconds")
-    p_content = dict.fromkeys(FILE_KEYS, "")
-    p_content.update(p_saved)
+    p_now = formatNow(x_deps)
+    p_content = buildContent(p_saved)
     p_content["status"] = "confirmed"
     p_content["updated_at"] = p_now
     p_content["confirmed_at"] = p_now
     p_content["confirmed_period_end"] = p_periodEnd
     # 同じ値のままだと YAML の参照になり、draft の直しが confirmed に効いてしまう。
     p_content["confirmed"] = copy.deepcopy(p_draft)
+    return writeQualitative(p_path, p_content)
+
+
+def checkCode(x_code: str) -> tuple[FieldProblem, ...]:
+    """パスに使う前に確かめる（「../」などでほかの場所を見に行かない）。"""
+    if x_code.isascii() and x_code.isalnum():
+        return ()
+    return (FieldProblem(x_code, "証券コードが英数字ではない"),)
+
+
+def getQualitativePath(x_dataDir: Path, x_code: str) -> Path:
+    return x_dataDir / "judge" / "qualitative" / f"{x_code}.yaml"
+
+
+def formatNow(x_deps: "Deps") -> str:
+    return x_deps.clock.now().isoformat(timespec="seconds")
+
+
+def buildContent(x_saved: dict) -> dict:
+    """書く内容の元。キーは FILE_KEYS の順で、保存した値を残す。"""
+    p_content = dict.fromkeys(FILE_KEYS, "")
+    p_content.update(x_saved)
+    return p_content
+
+
+def writeQualitative(x_path: Path, x_content: dict) -> tuple[FieldProblem, ...]:
+    """定性評価ファイルを書く。空なら成功。"""
     try:
-        writeFile(p_path, p_content)
+        writeFile(x_path, x_content)
     except (OSError, UnicodeError) as p_err:
-        return (FieldProblem(p_path.name, f"書けない: {p_err}"),)
+        return (FieldProblem(x_path.name, f"書けない: {p_err}"),)
     return ()
 
 
