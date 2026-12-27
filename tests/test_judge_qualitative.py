@@ -1,14 +1,18 @@
-"""005-T-10: 定性評価の欄の定義と検査。005-T-11: 読み書きと下書きの保存。"""
+"""005-T-10: 定性評価の欄の定義と検査。005-T-11: 読み書きと下書きの保存。
+
+005-T-12: 確定。
+"""
 
 import os
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from assethub import db
 from assethub.judge import qualitative
-from tests import judge_builders
+from tests import evaluate_builders, judge_builders
 
 # spec §3「定性評価の欄」の表の順。
 FIELD_NAMES = [
@@ -622,3 +626,202 @@ def test_005_AC_11_03_interrupted_second_draft_leaves_no_partial_file(
 
     assert takeSnapshot(tmp_path) == p_before
     assert readSaved(tmp_path, "1001").status == "draft"
+
+
+# ここから 005-T-12: 確定。
+
+
+def confirm(x_dataDir, x_code=CODE):
+    p_deps = judge_builders.buildJudgeDeps(x_dataDir)
+    return qualitative.confirm(p_deps, x_code)
+
+
+def saveDatabase(x_dataDir, x_periodEnds=(), x_code=CODE):
+    """一覧の1社と、指定の決算期の財務を保存する。"""
+    with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
+        judge_builders.saveSectorCompany(
+            p_conn, x_code, "架空電工", "非鉄金属", False, False
+        )
+        for periodEnd in x_periodEnds:
+            evaluate_builders.saveYear(p_conn, x_code, periodEnd)
+
+
+def test_005_AC_12_01_confirm_changes_status_from_draft_to_confirmed(tmp_path):
+    saveWork(tmp_path)
+    assert saveDraft(tmp_path) == ()
+    assert readSaved(tmp_path).status == "draft"
+
+    assert confirm(tmp_path) == ()
+
+    p_saved = readSaved(tmp_path)
+    assert p_saved.status == "confirmed"
+    assert p_saved.updatedAt == NOW_TEXT
+    assert p_saved.draft == judge_builders.buildAssessment()
+    assert p_saved.confirmed == judge_builders.buildAssessment()
+
+
+def test_005_AC_12_01_draft_and_confirmed_are_written_separately(tmp_path):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE, status="draft"))
+
+    assert confirm(tmp_path) == ()
+
+    # YAML の参照（&、*）になると、draft の直しが confirmed にも効いてしまう。
+    p_path = judge_builders.getQualitativePath(tmp_path, CODE)
+    p_text = p_path.read_text("utf-8")
+    assert "&id" not in p_text
+    assert "*id" not in p_text
+    p_path.write_text(p_text.replace("rating: A", "rating: D", 1), encoding="utf-8")
+    p_saved = readSaved(tmp_path)
+    assert p_saved.draft["rating"] == "D"
+    assert p_saved.confirmed["rating"] == "A"
+
+
+def test_005_AC_13_01_edited_draft_is_confirmed(tmp_path):
+    p_content = judge_builders.buildQualitative(CODE, status="draft", confirmed="")
+    p_content["draft"]["moat"]["depth"] = "普通"
+    saveExisting(tmp_path, p_content)
+
+    assert confirm(tmp_path) == ()
+
+    assert readSaved(tmp_path).confirmed["moat"]["depth"] == "普通"
+
+
+def test_005_AC_14_01_confirmed_time_remains(tmp_path):
+    saveExisting(
+        tmp_path,
+        judge_builders.buildQualitative(
+            CODE, status="draft", confirmed_at="", confirmed_period_end=""
+        ),
+    )
+
+    assert confirm(tmp_path) == ()
+
+    p_saved = readSaved(tmp_path)
+    assert p_saved.confirmedAt == NOW_TEXT
+    assert p_saved.updatedAt == NOW_TEXT
+    # ほかの項目は変えない。
+    assert p_saved.code == CODE
+    assert p_saved.name == "架空の会社"
+
+
+def test_005_SPEC_14_newest_saved_period_end_is_written(tmp_path):
+    saveDatabase(tmp_path, (date(2025, 3, 31), date(2026, 3, 31), date(2024, 3, 31)))
+    saveExisting(
+        tmp_path, judge_builders.buildQualitative(CODE, confirmed_period_end="")
+    )
+
+    assert confirm(tmp_path) == ()
+
+    assert readSaved(tmp_path).confirmedPeriodEnd == "2026-03-31"
+
+
+@pytest.mark.parametrize("x_hasDatabase", [False, True])
+def test_005_SPEC_14_period_end_is_empty_without_saved_financials(
+    tmp_path, x_hasDatabase
+):
+    if x_hasDatabase:
+        saveDatabase(tmp_path)
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+
+    assert confirm(tmp_path) == ()
+
+    assert readSaved(tmp_path).confirmedPeriodEnd == ""
+    # 保存データを作らない。
+    assert (tmp_path / "assethub.db").exists() == x_hasDatabase
+
+
+def assertNotConfirmed(x_dataDir, x_expected):
+    """確定が失敗し、x_expected の (名前, 理由の一部) が出て、何も変わらない。"""
+    p_before = takeSnapshot(x_dataDir)
+
+    p_problems = confirm(x_dataDir)
+
+    assert [p_problem.name for p_problem in p_problems] == [
+        p_name for p_name, _ in x_expected
+    ]
+    for p_problem, (_, p_reason) in zip(p_problems, x_expected, strict=True):
+        assert p_reason in p_problem.reason
+    assert takeSnapshot(x_dataDir) == p_before
+
+
+def test_005_AC_14_02_missing_field_is_not_confirmed(tmp_path):
+    p_content = judge_builders.buildQualitative(CODE)
+    del p_content["draft"]["moat"]["depth"]
+    saveExisting(tmp_path, p_content)
+
+    assertNotConfirmed(tmp_path, [("moat.depth", "ない")])
+    assert readSaved(tmp_path).confirmed == p_content["confirmed"]
+
+
+def test_005_SPEC_15_without_file_nothing_is_created(tmp_path):
+    assertNotConfirmed(tmp_path, [(f"{CODE}.yaml", "ファイルがない")])
+
+
+@pytest.mark.parametrize("x_content", ["draft: [\n", "code: 1\ncode: 1\n", ""])
+def test_005_SPEC_15_unreadable_file_is_not_changed(tmp_path, x_content):
+    saveExisting(tmp_path, x_content)
+
+    assertNotConfirmed(tmp_path, [(f"{CODE}.yaml", "読めない")])
+
+
+@pytest.mark.parametrize("x_content", ["code: 5803\n", "code: 5803\ndraft:\n"])
+def test_005_SPEC_15_without_draft_nothing_changes(tmp_path, x_content):
+    saveExisting(tmp_path, x_content)
+
+    assertNotConfirmed(tmp_path, [(f"{CODE}.yaml", "draft がない")])
+
+
+def test_005_SPEC_14_unreadable_saved_data_changes_nothing(tmp_path):
+    (tmp_path / "assethub.db").write_text("SQLite ではない" * 100, encoding="utf-8")
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+
+    assertNotConfirmed(tmp_path, [("assethub.db", "読めない")])
+
+
+def test_005_SPEC_15_write_failure_is_returned_and_changes_nothing(
+    tmp_path, monkeypatch
+):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+
+    def failReplace(x_source, x_target):
+        raise PermissionError("架空の失敗")
+
+    monkeypatch.setattr(os, "replace", failReplace)
+
+    assertNotConfirmed(tmp_path, [(f"{CODE}.yaml", "書けない")])
+
+
+@pytest.mark.parametrize("x_code", ["../5803", "58\\03", "", "５８０３"])
+def test_005_SPEC_15_code_other_than_alphanumerics_is_rejected(tmp_path, x_code):
+    p_problems = confirm(tmp_path, x_code)
+
+    assert [(p.name, p.reason) for p in p_problems] == [
+        (x_code, "証券コードが英数字ではない")
+    ]
+    assert takeSnapshot(tmp_path) == {}
+
+
+@pytest.mark.parametrize("x_failure", ["check", "interrupt"])
+def test_005_AC_15_02_failed_redraft_keeps_confirmed(tmp_path, monkeypatch, x_failure):
+    saveWork(tmp_path)
+    assert saveDraft(tmp_path) == ()
+    assert confirm(tmp_path) == ()
+    p_work = judge_builders.buildAssessment()
+    p_work["rating"] = "C"
+
+    if x_failure == "check":
+        del p_work["overview"]
+        saveWork(tmp_path, p_work)
+        assert saveDraft(tmp_path) != ()
+    else:
+        saveWork(tmp_path, p_work)
+
+        def stopWriting(x_path, x_text, *x_args, **x_kwargs):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as p_patch:
+            p_patch.setattr(Path, "write_text", stopWriting)
+            with pytest.raises(KeyboardInterrupt):
+                saveDraft(tmp_path)
+
+    assert readSaved(tmp_path).confirmed["rating"] == "A"
