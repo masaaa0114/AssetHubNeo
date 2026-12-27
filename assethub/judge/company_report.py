@@ -22,6 +22,7 @@ NEW_PERIOD = "確定の後に新しい決算がある"
 NEW_DRAFT = "確定していない新しい下書きがある"
 MISSING = "データ不足"
 NO_MATERIALS = "材料を取得していない"
+NOT_IN_DOCUMENT = "書類に値がない"
 SINGLE_BUSINESS = "単一の事業"
 ABSENT_BUSINESS = "この年度の書類にこの事業がない"
 HOLDING_MISMATCH = "個人の合計と合わない"
@@ -358,7 +359,7 @@ def formatRatio(x_top: Decimal, x_bottom: Decimal) -> str:
 
 
 def formatAmount(
-    x_value: str | None, x_unit: str, x_reason: str = "書類に値がない"
+    x_value: str | None, x_unit: str, x_reason: str = NOT_IN_DOCUMENT
 ) -> str:
     """材料の数字（文字の10進数）。ないものは 0 にせず、理由を出す。"""
     if x_value is None:
@@ -482,10 +483,13 @@ def buildOfficers(x_company: "JudgedCompany") -> list[list[str]]:
 
 
 def buildPayRow(x_row: dict) -> tuple[str, str, str]:
-    p_people = x_row["people"]
-    if p_people is None:
-        p_people = describeMissing("書類に値がない")
-    return x_row["category"], formatAmount(x_row["amount"], figures.YEN), p_people
+    p_amount = formatAmount(x_row["amount"], figures.YEN)
+    return x_row["category"], p_amount, describeText(x_row["people"])
+
+
+def describeText(x_value: str | None) -> str:
+    """材料の文字。人数は丸めも単位もなく、書類の数のまま出す。"""
+    return describeMissing(NOT_IN_DOCUMENT) if x_value is None else x_value
 
 
 def buildHoldingRow(x_row: dict) -> tuple[str, str]:
@@ -501,10 +505,8 @@ def buildHoldingRow(x_row: dict) -> tuple[str, str]:
 
 
 def buildHolderRow(x_row: dict) -> tuple[str, str]:
-    p_name = x_row["name"]
-    if p_name is None:
-        p_name = describeMissing("書類に値がない")
-    return p_name, formatAmount(x_row["ratio"], figures.PERCENT)
+    p_ratio = formatAmount(x_row["ratio"], figures.PERCENT)
+    return describeText(x_row["name"]), p_ratio
 
 
 def buildSummary(x_texts: Texts) -> list[list[str]]:
