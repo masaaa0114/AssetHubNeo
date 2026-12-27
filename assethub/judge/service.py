@@ -33,7 +33,7 @@ class QualitativeCommand:
     fileSuffix: str
 
 
-SAVE_DRAFT = QualitativeCommand("save-draft", "下書きの保存", "-draft.yaml")
+SAVE_DRAFT = QualitativeCommand("save-draft", "下書きの保存", qualitative.DRAFT_SUFFIX)
 CONFIRM = QualitativeCommand("confirm", "確定", ".yaml")
 
 

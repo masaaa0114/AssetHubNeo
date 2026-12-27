@@ -96,6 +96,9 @@ FIELDS = {
 # 欄がないことを表す値。
 MISSING = object()
 
+# 下書きの作業ファイルの名前の、証券コードより後ろ。
+DRAFT_SUFFIX = "-draft.yaml"
+
 # 定性評価ファイルのキー。この順に書く（spec §3）。
 FILE_KEYS = (
     "code",
@@ -170,7 +173,7 @@ def saveDraft(x_deps: "Deps", x_code: str) -> tuple[FieldProblem, ...]:
     if p_codeProblems:
         return p_codeProblems
 
-    p_workPath = x_deps.dataDir / "judge" / "work" / f"{x_code}-draft.yaml"
+    p_workPath = getWorkDir(x_deps.dataDir) / f"{x_code}{DRAFT_SUFFIX}"
     try:
         p_draft = loadYaml(p_workPath)
     except FileNotFoundError:
@@ -241,6 +244,11 @@ def checkCode(x_code: str) -> tuple[FieldProblem, ...]:
     if x_code.isascii() and x_code.isalnum():
         return ()
     return (FieldProblem(x_code, "証券コードが英数字ではない"),)
+
+
+def getWorkDir(x_dataDir: Path) -> Path:
+    """AI が読み書きする作業ファイルのフォルダ。"""
+    return x_dataDir / "judge" / "work"
 
 
 def getQualitativePath(x_dataDir: Path, x_code: str) -> Path:

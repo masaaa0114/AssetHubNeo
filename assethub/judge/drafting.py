@@ -21,9 +21,8 @@ MAX_COMPANIES = 10
 VIEWPOINT_FILE = "buffett-analysis.md"
 # judge draft が作り直す作業ファイルの、証券コードより後ろ。
 MATERIAL_SUFFIX = "-material.md"
-DRAFT_SUFFIX = "-draft.yaml"
 REFERENCE_SUFFIX = "-reference.md"
-WORK_SUFFIXES = (MATERIAL_SUFFIX, DRAFT_SUFFIX, REFERENCE_SUFFIX)
+WORK_SUFFIXES = (MATERIAL_SUFFIX, qualitative.DRAFT_SUFFIX, REFERENCE_SUFFIX)
 
 MDA = "経営者による分析"
 # 前の年も載せる部分。
@@ -93,7 +92,7 @@ def prepareDrafts(x_deps: service.Deps, x_codes: list[str]) -> DraftRun:
     except sqlite3.Error as p_err:
         return DraftRun(problems=(f"assethub.db: 読めない: {p_err}",))
 
-    p_workDir = x_deps.dataDir / "judge" / "work"
+    p_workDir = qualitative.getWorkDir(x_deps.dataDir)
     try:
         removeWorkFiles(p_workDir)
     except OSError as p_err:
@@ -150,7 +149,7 @@ def writeWorkFiles(
 ) -> tuple[Path, Path]:
     """1社の、材料の作業ファイルと空の下書き。"""
     p_materialPath = x_workDir / f"{x_code}{MATERIAL_SUFFIX}"
-    p_draftPath = x_workDir / f"{x_code}{DRAFT_SUFFIX}"
+    p_draftPath = x_workDir / f"{x_code}{qualitative.DRAFT_SUFFIX}"
     p_text = buildMaterialText(x_code, x_name, x_materials)
     x_workDir.mkdir(parents=True, exist_ok=True)
     p_materialPath.write_text(p_text, encoding="utf-8")
