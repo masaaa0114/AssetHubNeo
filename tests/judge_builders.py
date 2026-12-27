@@ -527,6 +527,25 @@ def buildEvaluation(
     return evaluation.evaluateCompany(p_saved, p_rules, None), p_rules
 
 
+def saveJudgeContext(x_contextDir, x_changes=None):
+    """`judge run` が読む、3つのルールのファイル。
+
+    x_changes は buildJudgeRules と同じで、7項目の行だけに効く。
+    """
+    x_contextDir.mkdir(parents=True, exist_ok=True)
+    evaluate_builders.buildReportRules(x_contextDir)
+    p_lines = {**JUDGE_RULE_LINES, **(x_changes or {})}
+    p_judgeText = "".join(
+        f"{p_ruleId}: {p_line}\n"
+        for p_ruleId, p_line in p_lines.items()
+        if p_line is not None
+    )
+    p_path = x_contextDir / "rules-params.yaml"
+    p_path.write_text(
+        p_path.read_text(encoding="utf-8") + p_judgeText, encoding="utf-8"
+    )
+
+
 def saveSectorCompany(
     x_conn, x_code, x_name, x_sector, x_hasFinancials=True, x_hasPrices=True
 ):
