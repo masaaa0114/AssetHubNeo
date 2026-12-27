@@ -236,25 +236,24 @@ def describeStanding(x_code, x_comparisons):
         return Standing((), (), (comparison.NOTHING_TO_COMPARE,))
     p_strengths = []
     p_concerns = []
-    with figures.exactContext():
-        for column in p_comparison.columns:
-            if x_code not in column.ranks:
-                continue
-            p_value = column.values[x_code].value
-            p_median = column.median.value
-            p_item = ComparedItem(
-                column.label,
-                column.unit,
-                column.values[x_code],
-                column.ranks[x_code],
-                column.median,
-                column.differences[x_code],
-            )
-            p_better = BETTER_BY_LABEL[column.label]
-            if p_better(p_value, p_median):
-                p_strengths.append(p_item)
-            elif p_better(p_median, p_value):
-                p_concerns.append(p_item)
+    for column in p_comparison.columns:
+        # 値のない項目と、順位を出さない項目は入れない。
+        if x_code not in column.ranks:
+            continue
+        p_item = ComparedItem(
+            column.label,
+            column.unit,
+            column.values[x_code],
+            column.ranks[x_code],
+            column.median,
+            column.differences[x_code],
+        )
+        p_value, p_median = p_item.value.value, column.median.value
+        p_better = BETTER_BY_LABEL[column.label]
+        if p_better(p_value, p_median):
+            p_strengths.append(p_item)
+        elif p_better(p_median, p_value):
+            p_concerns.append(p_item)
     # 値のある会社が足りない列は、順位が止まったのではない。
     p_notes = dict.fromkeys(
         column.problem
