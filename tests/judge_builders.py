@@ -527,13 +527,14 @@ def buildEvaluation(
     return evaluation.evaluateCompany(p_saved, p_rules, None), p_rules
 
 
-def saveJudgeContext(x_contextDir, x_changes=None):
+def saveJudgeContext(x_contextDir, x_changes=None, x_evaluateChanges=None):
     """`judge run` が読む、3つのルールのファイル。
 
     x_changes は buildJudgeRules と同じで、7項目の行だけに効く。
+    x_evaluateChanges は evaluate_builders.buildRules の x_changes と同じ。
     """
     x_contextDir.mkdir(parents=True, exist_ok=True)
-    evaluate_builders.buildReportRules(x_contextDir)
+    evaluate_builders.buildReportRules(x_contextDir, x_evaluateChanges)
     p_lines = {**JUDGE_RULE_LINES, **(x_changes or {})}
     p_judgeText = "".join(
         f"{p_ruleId}: {p_line}\n"
@@ -544,6 +545,30 @@ def saveJudgeContext(x_contextDir, x_changes=None):
     p_path.write_text(
         p_path.read_text(encoding="utf-8") + p_judgeText, encoding="utf-8"
     )
+
+
+def savePricedCompany(x_conn, x_code, x_sector):
+    """打診買い価格を出せる5年度分の財務と、1日分の株価を持つ会社。"""
+    saveSectorCompany(
+        x_conn, x_code, f"架空の{x_code}社", x_sector, x_hasFinancials=False
+    )
+    p_values = {
+        "net_income": 100_000,
+        "equity": 1_000_000,
+        "cash_and_deposits": 3_000_000,
+        "securities": 0,
+        "short_term_borrowings": 0,
+        "commercial_papers": 0,
+        "current_portion_of_long_term_borrowings": 0,
+        "long_term_borrowings": 0,
+        "bonds": 0,
+        "lease_obligations": 0,
+        "shares_issued": 100,
+        "treasury_share_count": 0,
+        "dividends_paid": 10_000,
+    }
+    for year in range(PERIOD_END.year - 4, PERIOD_END.year + 1):
+        evaluate_builders.saveYear(x_conn, x_code, date(year, 3, 31), p_values)
 
 
 def saveSectorCompany(

@@ -3,6 +3,8 @@
 import json
 import socket
 from contextlib import closing
+from datetime import date
+from decimal import Decimal
 
 import pytest
 
@@ -57,6 +59,254 @@ def listFiles(x_dir):
         for path in x_dir.rglob("*")
         if path.is_file() and path.parent.name != "logs"
     }
+
+
+def savePricedData(x_dataDir, x_code="5801"):
+    """B-310 を満たし、打診買い価格が出る会社。"""
+    judge_builders.saveJudgeContext(
+        x_dataDir / "context",
+        x_evaluateChanges={"B-310": "{pass_rate: 0.01, min_judged: 1}"},
+    )
+    with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
+        judge_builders.savePricedCompany(p_conn, x_code, SECTOR)
+
+
+def saveClose(x_dataDir, x_code, x_close):
+    """より新しい取引日の株価を足す。"""
+    p_price = evaluate_builders.buildPrice(date(2026, 12, 25), str(x_close))
+    with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
+        evaluate_builders.savePrices(p_conn, x_code, [p_price])
+
+
+def buildContent(x_rating):
+    """定性評価の中身。5段階評価だけを指定する。"""
+    return {**judge_builders.buildAssessment(), "rating": x_rating}
+
+
+def saveConfirmed(x_dataDir, x_code, x_rating):
+    """下書きと確定が同じ内容の定性評価ファイル。"""
+    return saveQualitative(
+        x_dataDir,
+        x_code,
+        draft=buildContent(x_rating),
+        confirmed=buildContent(x_rating),
+    )
+
+
+def remakeDraft(x_dataDir, x_code, x_content):
+    """下書きの作業ファイルを作り直して保存する。"""
+    p_path = judge_builders.getDraftWorkPath(x_dataDir, x_code)
+    judge_builders.saveYaml(p_path, x_content)
+    p_deps = judge_builders.buildJudgeDeps(x_dataDir)
+    assert service.runSaveDraft(p_deps, x_code) == ()
+
+
+def confirmDraft(x_dataDir, x_code):
+    p_deps = judge_builders.buildJudgeDeps(x_dataDir)
+    assert service.runConfirm(p_deps, x_code) == ()
+
+
+def listFinance(x_company):
+    """財務の判定と、3つの価格。"""
+    p_valuation = x_company.evaluation.valuation
+    return (
+        x_company.evaluation.judgements,
+        x_company.evaluation.total,
+        p_valuation.fair,
+        p_valuation.tentative,
+        p_valuation.main,
+    )
+
+
+def test_005_AC_09_01_rewritten_texts_keep_the_judgements_and_prices(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    p_before = runJudge(tmp_path, "5801").companies[0]
+    p_content = buildContent("A")
+    p_content["overview"] = "営業利益は999兆円。株価は1円が妥当。"
+    p_content["finance"] = {"comment": "赤字が続く。", "management": "借金が多い。"}
+
+    remakeDraft(tmp_path, "5801", p_content)
+    confirmDraft(tmp_path, "5801")
+    p_after = runJudge(tmp_path, "5801").companies[0]
+
+    assert p_after.assessment.confirmed["overview"] == p_content["overview"]
+    assert listFinance(p_after) == listFinance(p_before)
+    assert p_after.verdict == p_before.verdict
+
+
+def test_005_AC_15_01_a_new_draft_does_not_replace_the_confirmed_rating(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+
+    remakeDraft(tmp_path, "5801", buildContent("C"))
+    p_company = runJudge(tmp_path, "5801").companies[0]
+
+    assert p_company.verdict.rating == "A"
+    assert p_company.verdict.kind in ("投資対象", "価格待ち")
+    assert p_company.assessment.confirmed["rating"] == "A"
+    assert p_company.hasNewDraft
+
+
+def test_005_AC_15_03_a_reconfirmed_draft_is_used(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    remakeDraft(tmp_path, "5801", buildContent("C"))
+
+    confirmDraft(tmp_path, "5801")
+    p_company = runJudge(tmp_path, "5801").companies[0]
+
+    assert (p_company.verdict.kind, p_company.verdict.rating) == ("見送り", "C")
+    assert not p_company.hasNewDraft
+
+
+@pytest.mark.parametrize(
+    "x_overrides",
+    [
+        {"draft": ""},
+        {"status": "draft", "confirmed": "", "confirmed_period_end": ""},
+    ],
+)
+def test_005_SPEC_16_no_new_draft_without_a_draft_and_a_confirmation(
+    tmp_path, x_overrides
+):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveQualitative(tmp_path, "5801", **x_overrides)
+
+    assert not runJudge(tmp_path, "5801").companies[0].hasNewDraft
+
+
+def test_005_AC_16_01_new_prices_are_combined_with_the_confirmed_rating(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    p_tentative = runJudge(tmp_path, "5801").companies[0].evaluation.valuation.tentative
+
+    saveClose(tmp_path, "5801", int(p_tentative.value) - 1)
+    p_cheap = runJudge(tmp_path, "5801").companies[0]
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        p_price = evaluate_builders.buildPrice(
+            date(2026, 12, 26), str(int(p_tentative.value) * 2)
+        )
+        evaluate_builders.savePrices(p_conn, "5801", [p_price])
+    p_expensive = runJudge(tmp_path, "5801").companies[0]
+
+    assert (p_cheap.verdict.kind, p_cheap.verdict.rating) == ("投資対象", "A")
+    assert (p_expensive.verdict.kind, p_expensive.verdict.rating) == ("価格待ち", "A")
+
+
+def test_005_AC_26_01_a_changed_ratio_moves_the_verdict_without_code_changes(
+    tmp_path,
+):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    p_tentative = runJudge(tmp_path, "5801").companies[0].evaluation.valuation.tentative
+    # 0.75 の価格より安く、0.70 の価格より高い株価。
+    saveClose(tmp_path, "5801", int(p_tentative.value * Decimal("0.96")))
+    p_before = runJudge(tmp_path, "5801").companies[0]
+
+    p_path = tmp_path / "context" / "rules-params.yaml"
+    p_text = p_path.read_text(encoding="utf-8")
+    p_changed = p_text.replace("tentative_ratio: 0.75", "tentative_ratio: 0.70")
+    p_path.write_text(p_changed, encoding="utf-8")
+    p_after = runJudge(tmp_path, "5801").companies[0]
+
+    assert p_before.verdict.kind == "投資対象"
+    assert p_after.verdict.kind == "価格待ち"
+    assert p_after.verdict.targetPrice.value < p_tentative.value
+
+
+def test_005_AC_17_01_a_newer_period_than_the_confirmed_one_is_marked(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveQualitative(tmp_path, "5801", confirmed_period_end="2026-03-31")
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        evaluate_builders.saveYear(p_conn, "5801", date(2027, 3, 31))
+
+    p_company = runJudge(tmp_path, "5801").companies[0]
+
+    assert p_company.verdict.rating == "B"
+    assert p_company.verdict.kind == "見送り"
+    assert p_company.newPeriodMark == service.NewPeriodMark(
+        date(2026, 3, 31), date(2027, 3, 31)
+    )
+
+
+@pytest.mark.parametrize("x_periodEnd", ["2026-03-31", "", "2027-03-31"])
+def test_005_AC_17_02_no_mark_without_a_newer_period(tmp_path, x_periodEnd):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveQualitative(tmp_path, "5801", confirmed_period_end=x_periodEnd)
+
+    p_company = runJudge(tmp_path, "5801").companies[0]
+
+    assert p_company.verdict.rating == "B"
+    assert p_company.newPeriodMark is None
+
+
+def buildBrokenRating():
+    return {**judge_builders.buildAssessment(), "rating": "E"}
+
+
+@pytest.mark.parametrize(
+    ("x_content", "x_reason"),
+    [
+        ("rating: [", "読めない"),
+        ("- 一覧\n", "項目の組ではない"),
+        (
+            judge_builders.buildQualitative("5801", confirmed=buildBrokenRating()),
+            "confirmed の rating: 選択肢にない値",
+        ),
+        (
+            judge_builders.buildQualitative("5801", confirmed="書きかけ"),
+            "confirmed の rating: ない",
+        ),
+        (
+            judge_builders.buildQualitative("5801", confirmed_period_end="3月"),
+            "confirmed_period_end が日付ではない",
+        ),
+    ],
+)
+def test_005_AC_12_02_an_unreadable_assessment_stops_only_that_verdict(
+    tmp_path, x_content, x_reason
+):
+    saveData(tmp_path, {"5801": SECTOR, "5802": SECTOR})
+    p_path = judge_builders.getQualitativePath(tmp_path, "5801")
+    judge_builders.saveYaml(p_path, x_content)
+    p_before = p_path.read_bytes()
+    saveQualitative(tmp_path, "5802")
+
+    p_run = runJudge(tmp_path, "5801", "5802")
+
+    p_company = findCompany(p_run, "5801")
+    assert (p_company.verdict.kind, p_company.verdict.reason) == (
+        "判定できない",
+        "定性評価ファイルを読めない",
+    )
+    assert p_company.verdict.rating is None
+    assert p_company.verdict.provisional is None
+    assert p_company.assessmentProblem.startswith("5801.yaml: ")
+    assert x_reason in p_company.assessmentProblem
+    assert p_company.assessment is None
+    assert p_company.failureReasons == ()
+    assert p_company.evaluation.judgements
+    assert (len(p_company.criteria), len(p_company.signals)) == (6, 5)
+    assert p_company.newPeriodMark is None
+    assert not p_company.hasNewDraft
+    assert p_path.read_bytes() == p_before
+    p_other = findCompany(p_run, "5802")
+    assert p_other.verdict.rating == "B"
+    assert p_other.assessmentProblem is None
+
+
+def test_005_SPEC_17_unreadable_verdict_rules_come_first(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR}, {"C-201": None})
+    judge_builders.saveYaml(
+        judge_builders.getQualitativePath(tmp_path, "5801"), "rating: ["
+    )
+
+    p_company = runJudge(tmp_path, "5801").companies[0]
+
+    assert p_company.verdict.kind is None
+    assert "C-201" in p_company.verdict.reason
+    assert p_company.assessmentProblem.startswith("5801.yaml: ")
 
 
 def test_005_AC_02_01_a_saved_company_gets_no_fetch_guidance(tmp_path):
