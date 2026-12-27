@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from assethub import __main__ as entry
 from assethub import db
 from assethub.clock import JST
+from assethub.data import service as data_service
 from assethub.evaluate import service as evaluate_service
 from assethub.integrations import edinet
-from assethub.judge import extraction, fetching, material_store
+from assethub.judge import cli, extraction, fetching, material_store
 from tests import evaluate_builders, judge_builders
 
 CODE = "5803"
@@ -266,10 +268,12 @@ def runFetch(x_clock, x_opener, x_dataDir, x_codes):
     return fetching.runFetch(p_deps, x_codes)
 
 
-def saveRawFile(x_dataDir, x_docId, x_content):
+def saveRawFile(x_dataDir, x_docId, x_content, x_fetchedAt="20261201T100000"):
     p_folder = x_dataDir / "raw" / "edinet"
     p_folder.mkdir(parents=True, exist_ok=True)
-    (p_folder / f"20261201T100000_{x_docId}.zip").write_bytes(x_content)
+    p_path = p_folder / f"{x_fetchedAt}_{x_docId}.zip"
+    p_path.write_bytes(x_content)
+    return p_path
 
 
 def test_005_AC_04_01_fetch_saves_five_years_of_six_parts(tmp_path, fakeClock):
@@ -664,3 +668,257 @@ def test_005_SPEC_04_each_run_writes_a_new_result_file(tmp_path, fakeClock):
 
     assert p_first.path != p_second.path
     assert p_first.path.read_text(encoding="utf-8") == p_firstText
+
+
+# ここから、`judge fetch` の命令。
+
+FETCH_USAGE = "python -m assethub judge fetch <証券コード>..."
+
+
+def runCommand(x_clock, x_opener, x_dataDir, x_codes):
+    p_deps = judge_builders.buildFetchDeps(x_clock, x_opener, x_dataDir)
+    return entry.main(["judge", "fetch", *x_codes], p_deps)
+
+
+def readLogLines(x_dataDir):
+    """全部のログの行を [重さ, 場所, 内容] にする。"""
+    return [
+        line.split("\t")[1:]
+        for path in sorted((x_dataDir / "logs").glob("*.log"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def readResultFile(x_dataDir):
+    [p_path] = (x_dataDir / "judge" / "fetch").glob("*.md")
+    return p_path, p_path.read_text(encoding="utf-8")
+
+
+def saveThreeCompanies(x_dataDir):
+    p_codes = [CODE, OTHER_CODE, THIRD_CODE]
+    p_rows = [row for code in p_codes for row in buildReports(code, [2025, 2026])]
+    judge_builders.saveIndex(x_dataDir, p_rows)
+    return p_codes, p_rows
+
+
+def test_005_AC_11_01_command_shows_years_no_failure_and_the_result_file(
+    tmp_path, fakeClock, capsys
+):
+    p_codes, p_rows = saveThreeCompanies(tmp_path)
+
+    p_code = runCommand(
+        fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [*p_codes, CODE]
+    )
+
+    p_output = capsys.readouterr()
+    p_path, p_document = readResultFile(tmp_path)
+    assert p_code == 0
+    assert p_output.err == ""
+    p_lines = p_output.out.splitlines()
+    for code in p_codes:
+        assert p_lines.count(f"{code}: 使った決算期 2026-03-31、2025-03-31") == 1
+    assert "成功3件、失敗0件" in p_lines
+    assert f"結果ファイル: {p_path}" in p_lines
+    assert "失敗0件" in p_document
+
+
+def test_005_AC_11_02_command_shows_the_failed_company_and_ends_with_code_1(
+    tmp_path, fakeClock, capsys
+):
+    p_codes, p_rows = saveThreeCompanies(tmp_path)
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents[f"{OTHER_CODE}-2026"] = ConnectionResetError()
+
+    p_code = runCommand(fakeClock, p_opener, tmp_path, p_codes)
+
+    p_lines = capsys.readouterr().out.splitlines()
+    assert p_code == 1
+    assert "成功2件、失敗1件" in p_lines
+    [p_failureLine] = [line for line in p_lines if line.startswith("失敗: ")]
+    assert p_failureLine.startswith(
+        f"失敗: {OTHER_CODE} 決算期 2026-03-31 EDINET の取得に失敗"
+    )
+    assert f"{OTHER_CODE}: 使った決算期 2025-03-31" in p_lines
+    for code in (CODE, THIRD_CODE):
+        assert len(loadMaterials(tmp_path, code)) == 2
+
+
+@pytest.mark.parametrize(
+    "x_argv",
+    [["fetch"], ["fetch", "--all"], ["fetch", CODE, "-v"]],
+)
+def test_005_SPEC_02_wrong_fetch_command_prepares_nothing(monkeypatch, capsys, x_argv):
+    def failToBuild():
+        raise AssertionError("書き方の誤りでは、何も用意しない")
+
+    monkeypatch.setattr(cli, "buildDeps", failToBuild)
+    monkeypatch.setattr(cli, "buildFetchDeps", failToBuild, raising=False)
+
+    p_code = entry.main(["judge", *x_argv])
+
+    p_output = capsys.readouterr()
+    assert p_code == 2
+    assert FETCH_USAGE in p_output.err
+    assert "知らない命令の語" not in p_output.err
+    assert p_output.out == ""
+
+
+def test_005_SPEC_04_command_builds_the_key_and_the_network_from_the_settings(
+    tmp_path, monkeypatch
+):
+    p_key = judge_builders.FAKE_EDINET_KEY
+    (tmp_path / ".env").write_text(
+        f"ASSETHUB_EDINET_API_KEY={p_key}\n", encoding="utf-8"
+    )
+    p_config = Path(__file__).resolve().parents[1] / "config" / "data.toml"
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "data.toml").write_bytes(p_config.read_bytes())
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+
+    p_deps = cli.buildFetchDeps()
+
+    assert p_deps.settings.edinet_api_key == p_key
+    assert p_deps.settings.data_dir == tmp_path / "data"
+    assert p_deps.settings.edinet_interval == 3
+    assert p_deps.opener is not None
+
+
+def test_005_SPEC_31_fetch_logs_start_end_success_and_failure(tmp_path, fakeClock):
+    p_codes, p_rows = saveThreeCompanies(tmp_path)
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents[f"{OTHER_CODE}-2026"] = ConnectionResetError()
+
+    runCommand(fakeClock, p_opener, tmp_path, p_codes)
+
+    p_lines = readLogLines(tmp_path)
+    assert p_lines[0] == [
+        "情報",
+        "judge fetch",
+        f"始め: 指定 {CODE}、{OTHER_CODE}、{THIRD_CODE}",
+    ]
+    assert p_lines[-1] == ["情報", "judge fetch", "終わり: 成功2件、失敗1件"]
+    for code in (CODE, THIRD_CODE):
+        assert ["情報", code, "材料の取得 成功"] in p_lines
+    [p_error] = [line for line in p_lines if line[0] == "エラー"]
+    assert p_error[1] == OTHER_CODE
+    assert p_error[2].startswith("決算期 2026-03-31 EDINET の取得に失敗")
+    assert ["情報", OTHER_CODE, "材料の取得 成功"] not in p_lines
+
+
+def test_005_SPEC_31_logs_older_than_90_days_are_deleted_at_the_start(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    (tmp_path / "logs").mkdir()
+    # 偽の時計は 2026-12-22。9/22 は91日前、9/24 は89日前。
+    p_old = tmp_path / "logs" / "2026-09-22.log"
+    p_recent = tmp_path / "logs" / "2026-09-24.log"
+    p_old.write_text("古い\n", encoding="utf-8")
+    p_recent.write_text("残る\n", encoding="utf-8")
+
+    runCommand(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+
+    assert not p_old.exists()
+    assert p_recent.exists()
+
+
+def test_005_SPEC_31_raw_files_of_90_days_are_deleted_and_materials_stay(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(CODE, range(2025, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+    saveMaterials(tmp_path, [buildDocument(f"{CODE}-2025", 2025, buildParts({}))])
+    # 偽の時計は 2026-12-22 10:00。ちょうど90日前と、それより1秒新しい日時。
+    p_zip = judge_builders.buildDocumentZip("生ファイル")
+    p_old = saveRawFile(tmp_path, f"{CODE}-2026", p_zip, "20260923T100000")
+    p_recent = saveRawFile(tmp_path, "OTHER", p_zip, "20260923T100001")
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    p_code = runCommand(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_code == 0
+    assert not p_old.exists()
+    assert p_recent.exists()
+    # 古い生ファイルは読まず、ダウンロードし直す。
+    assert p_opener.docIds == [f"{CODE}-2026"]
+    assert [each.docId for each in loadMaterials(tmp_path)] == [
+        f"{CODE}-2026",
+        f"{CODE}-2025",
+    ]
+
+
+def test_005_SPEC_31_the_key_is_not_shown_or_written(
+    tmp_path, fakeClock, capsys, monkeypatch
+):
+    p_key = judge_builders.FAKE_EDINET_KEY
+    p_codes, p_rows = saveThreeCompanies(tmp_path)
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents[f"{OTHER_CODE}-2026"] = ConnectionResetError(f"key={p_key}")
+    p_read = data_service.readDocument
+
+    def readDocument(x_deps, x_client, x_rawFiles, x_docId, *x_args):
+        if x_docId == f"{THIRD_CODE}-2026":
+            raise data_service.DocumentError(f"理由に {p_key} が入る", "EDINET")
+        return p_read(x_deps, x_client, x_rawFiles, x_docId, *x_args)
+
+    monkeypatch.setattr(data_service, "readDocument", readDocument)
+
+    runCommand(fakeClock, p_opener, tmp_path, p_codes)
+
+    p_output = capsys.readouterr()
+    assert "理由に *** が入る" in p_output.out
+    assert p_key not in p_output.out + p_output.err
+    assert "理由に *** が入る" in readResultFile(tmp_path)[1]
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert p_key.encode() not in path.read_bytes(), path
+
+
+def test_005_SPEC_31_unwritable_log_is_reported_and_the_fetch_goes_on(
+    tmp_path, fakeClock, capsys
+):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    (tmp_path / "logs").write_text("フォルダではない", encoding="utf-8")
+
+    p_code = runCommand(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+
+    p_output = capsys.readouterr()
+    assert p_code == 0
+    assert "ログを書けない" in p_output.err
+    assert "成功1件、失敗0件" in p_output.out
+    assert len(loadMaterials(tmp_path)) == 1
+
+
+def test_005_SPEC_04_database_that_cannot_be_opened_is_reported(
+    tmp_path, fakeClock, capsys
+):
+    (tmp_path / "assethub.db").write_text("SQLite ではない", encoding="utf-8")
+    p_opener = judge_builders.DocumentOpener(fakeClock, {})
+
+    p_code = runCommand(fakeClock, p_opener, tmp_path, [CODE])
+
+    p_out = capsys.readouterr().out
+    assert p_code == 1
+    assert f"失敗: {CODE} 保存データを開けない: DatabaseError" in p_out
+    assert "保存データを開けない" in readResultFile(tmp_path)[1]
+    assert p_opener.docIds == []
+
+
+def test_005_SPEC_04_unwritable_result_file_is_reported_with_code_1(
+    tmp_path, fakeClock, capsys
+):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    (tmp_path / "judge").write_text("フォルダではない", encoding="utf-8")
+
+    p_code = runCommand(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+
+    p_output = capsys.readouterr()
+    assert p_code == 1
+    assert "結果を書けない" in p_output.err
+    assert "成功1件、失敗0件" in p_output.out
+    assert "結果ファイル:" not in p_output.out
+    assert len(loadMaterials(tmp_path)) == 1
+    assert any(line[1] == "結果ファイル" for line in readLogLines(tmp_path))
