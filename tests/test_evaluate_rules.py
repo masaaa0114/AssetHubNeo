@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from assethub.evaluate import rules
+from tests.judge_builders import JUDGE_RULE_LINES
 
 REPOSITORY_CONTEXT_DIR = Path(__file__).resolve().parent.parent / "context"
 
@@ -522,6 +523,22 @@ def test_004_SPEC_05_unknown_items_are_listed_and_the_rest_is_used(tmp_path):
     assert p_rules.problems == ()
     assert p_rules.get("PL-1").values == {"min": Decimal("0.40")}
     assert "mid" not in p_rules.get("B-501").values
+
+
+@pytest.mark.parametrize("x_isBroken", [False, True])
+def test_005_AC_26_02_items_of_the_judgement_are_left_to_judge(tmp_path, x_isBroken):
+    p_lines = (
+        dict.fromkeys(JUDGE_RULE_LINES, "壊れた値")
+        if x_isBroken
+        else (JUDGE_RULE_LINES)
+    )
+    p_items = "".join(f"{p_id}: {p_line}\n" for p_id, p_line in p_lines.items())
+
+    p_rules = readText(tmp_path, PARAMS_TEXT + p_items)
+
+    # 005-SPEC-18: 「未対応」に出さず、読み取りの失敗を評価の問題に数えない。
+    assert p_rules.unsupported == ()
+    assert p_rules.problems == ()
 
 
 @pytest.mark.parametrize("x_value", ["低い", '"0.02"', "2e-2", "未定", "[0.02]"])

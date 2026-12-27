@@ -31,6 +31,7 @@ from assethub.evaluate import (
     valuation,
 )
 from tests import evaluate_builders as builders
+from tests.judge_builders import JUDGE_RULE_LINES
 
 OKU = 100_000_000
 # 2016〜2025年度。
@@ -1848,6 +1849,38 @@ def test_004_SPEC_33_two_runs_of_the_same_data_write_the_same_documents(
     p_first = readFiles(getFolder(tmp_path))
     assert len(p_first) == 11
     assert readFiles(getFolder(tmp_path, f"{FOLDER_NAME}-2")) == p_first
+
+
+def test_005_AC_26_02_judgement_items_change_only_the_version_and_the_appendix(
+    tmp_path, fakeClock
+):
+    p_results = []
+    for name, version in (("before", "1"), ("after", "2")):
+        p_root = tmp_path / name
+        p_root.mkdir()
+        p_deps = buildDeps(p_root, fakeClock, NINE_COMPANIES)
+        if version == "2":
+            replaceRule(p_root / "context", "version: 1\n", "version: 2\n")
+            p_path = p_root / "context" / rules.PARAMS_FILE
+            p_lines = {**JUDGE_RULE_LINES, "B-706": "壊れた値"}
+            p_items = "".join(f"{key}: {line}\n" for key, line in p_lines.items())
+            p_path.write_text(
+                p_path.read_text(encoding="utf-8") + p_items, encoding="utf-8"
+            )
+
+        assert runCommand(p_deps, *NINE_COMPANIES) == 0
+
+        p_files = readFiles(getFolder(p_root))
+        p_results.append({key: data.decode("utf-8") for key, data in p_files.items()})
+
+    p_before, p_after = p_results
+    p_heading = "## 付記 rules-params.yaml の全文"
+    assert "rules-params.yaml 2" in p_after["summary.md"]
+    assert "C-201: {grades:" in p_after["summary.md"].split(p_heading)[1]
+    assert p_after.keys() == p_before.keys()
+    for name, text in p_after.items():
+        p_text = text.replace("rules-params.yaml 2", "rules-params.yaml 1")
+        assert p_text.split(p_heading)[0] == p_before[name].split(p_heading)[0], name
 
 
 def test_004_SPEC_37_leftover_temporary_folders_are_removed_by_a_run(

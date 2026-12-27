@@ -24,6 +24,18 @@ TRADE_DATE = date(2026, 12, 24)
 INDEX_DAY = date(2026, 12, 22)
 FAKE_EDINET_KEY = "fake-edinet-key"
 
+# spec §3「rules-params.yaml に足す項目」の内容。利用者が本物のファイルを
+# 書き換えてもテストが変わらないように、ここに持つ。
+JUDGE_RULE_LINES = {
+    "C-201": "{grades: [S, A], unmet_total_as: B}",
+    "C-203": "{grades: [B, C, D]}",
+    "B-450": "{income_drop: 0.30}",
+    "B-451": "{required: [BS-14, BS-9, BS-10]}",
+    "B-704": "{repay_years_over: 4, debt_ratio_over: 0.80, rising_times: 3}",
+    "B-705": "{consecutive_periods: 2}",
+    "B-706": "{below: 1.0}",
+}
+
 # 文章の部分の名前と、書類の要素名（plan §1.3）。
 TEXT_ELEMENTS = {
     "事業の内容": "DescriptionOfBusiness",
