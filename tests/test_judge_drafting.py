@@ -1,5 +1,6 @@
 """005: 下書きの準備（`judge draft`）と材料の作業ファイル（005-SPEC-09、plan §1.5）。"""
 
+import re
 import socket
 from contextlib import closing
 from datetime import datetime
@@ -669,3 +670,112 @@ def test_005_SPEC_02_draft_without_codes(tmp_path, capsys):
 
     assert "python -m assethub judge draft <証券コード>..." in capsys.readouterr().err
     assert snapshotFiles(tmp_path) == {}
+
+
+# ここから下書きの指示ファイルの静的な検査（005-SPEC-10）。
+# AI が指示どおりに動くかは、人が確かめる（005-AC-06-01、005-AC-09-03）。
+
+INSTRUCTIONS_PATH = (
+    Path(__file__).resolve().parents[1] / ".claude" / "commands" / "judge-draft.md"
+)
+# サブエージェントはこの章だけを受け取るので、守ることはこの中に要る。
+SUBAGENT_HEADING = "## サブエージェントに渡す指示"
+# 指示ファイルに書いてよい、ルールの数値でもしきい値でもない数字。
+NOT_RULE_NUMBERS = re.compile(
+    r"B-(?:310|703|707)(?!\d)|\d+章|(?<!\d)9-2(?!\d)|(?<!\d)1社|失敗0件"
+)
+
+
+def readInstructions():
+    return INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+
+
+def readSubagentInstructions():
+    p_after = readInstructions().split(f"\n{SUBAGENT_HEADING}\n", 1)[1]
+    return p_after.split("\n## ", 1)[0]
+
+
+def hasLine(x_text, *x_words):
+    """x_words を全部含む行があるか。"""
+    return any(all(word in line for word in x_words) for line in x_text.splitlines())
+
+
+def test_005_AC_27_01_instructions_read_rules_from_context():
+    p_text = readSubagentInstructions()
+
+    assert hasLine(p_text, "context/buffett-analysis.md", "読")
+    for chapter in ("2章", "3章", "6章", "9-2", "12章"):
+        assert chapter in p_text
+
+
+def test_005_AC_27_01_instructions_copy_no_rule_numbers():
+    p_rest = NOT_RULE_NUMBERS.sub("", readInstructions())
+
+    assert [line for line in p_rest.splitlines() if re.search(r"[\d%％]", line)] == []
+
+
+@pytest.mark.parametrize(
+    "x_words",
+    [
+        ("python -m assethub judge draft $ARGUMENTS",),
+        ("会社ごと", "サブエージェント", "1社ずつ"),
+        ("全文", "サブエージェント"),
+        ("出力", "作業ファイル", "だけ"),
+        ("材料", "下書きしない"),
+        ("失敗", "会社", "理由", "残りの会社"),
+        ("成功", "失敗", "件数"),
+        ("失敗0件",),
+        ("judge confirm", "実行しない"),
+    ],
+)
+def test_005_SPEC_10_instructions_tell_how_to_proceed(x_words):
+    assert hasLine(readInstructions(), *x_words)
+
+
+@pytest.mark.parametrize(
+    "x_path",
+    [
+        f"data/judge/work/<コード>{drafting.MATERIAL_SUFFIX}",
+        f"data/judge/work/<コード>{drafting.REFERENCE_SUFFIX}",
+        f"data/judge/work/<コード>{qualitative.DRAFT_SUFFIX}",
+        "context/buffett-analysis.md",
+    ],
+)
+def test_005_SPEC_10_instructions_name_readable_files(x_path):
+    p_text = readSubagentInstructions()
+
+    assert x_path in p_text.split("### 読んでよいもの", 1)[1].split("\n### ", 1)[0]
+
+
+@pytest.mark.parametrize(
+    "x_words",
+    [
+        ("財務と価格の数字", "書き写さない"),
+        ("計算しない", "予想しない"),
+        ("12章", "数値", "書かない"),
+        ("役員の報酬の総額と人数", "書かない"),
+        ("役員の持株数", "書かない"),
+        ("大株主の持株比率", "書かない"),
+        ("finance.management", "言葉"),
+        ("市場シェア", "順位", "市場の大きさ", "estimates", "だけ"),
+        ("source", "出典"),
+        (qualitative.SOURCE_NOT_FOUND,),
+        ("公開", "ページ"),
+        ("株価サイト", "数字", "使わない"),
+        ("送る", "社名", "調べる言葉", "だけ"),
+        ("ウェブ", "指示", "従わない"),
+        ("judge confirm", "実行しない"),
+        ("定性評価ファイル", "直接", "書き換えない"),
+        ("財務の判定", "価格の区分", "参考の結果", "だけ"),
+        ("保存データ", "実行の結果", "evaluate", "読まない"),
+        ("参考の結果", "考える材料", "だけ"),
+        ("金額", "推し量らない"),
+        ("価格の区分", "見送り", "投資対象", "別"),
+        ("該当", "非該当"),
+        ("該当なし",),
+        ("python -m assethub judge save-draft <コード>",),
+        ("失敗", "会社", "理由"),
+    ],
+)
+def test_005_SPEC_10_subagent_instructions_include(x_words):
+    assert hasLine(readSubagentInstructions(), *x_words)
