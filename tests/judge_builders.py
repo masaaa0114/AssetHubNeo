@@ -364,6 +364,56 @@ def buildFetchDeps(x_clock, x_opener, x_dataDir, x_key=FAKE_EDINET_KEY):
     )
 
 
+def buildEstimate(x_kind, x_value=None, x_source="https://example.com/report"):
+    """推定の値1件。"""
+    p_value = f"{x_kind}の架空の値" if x_value is None else x_value
+    return {"kind": x_kind, "value": p_value, "source": x_source}
+
+
+def buildMoatType():
+    return {"strength": "ある", "basis": "架空の根拠", "barrier": "架空の理由"}
+
+
+def buildAssessment():
+    """全部の欄が検査に通る、定性評価の draft / confirmed の中身。"""
+    return {
+        "rating": "A",
+        "overview": "架空の総評の1文目。2文目。",
+        "filters": {
+            p_name: {"grade": "○", "reason": "架空の理由"}
+            for p_name in ("business", "moat", "management")
+        },
+        "business": {"model": "架空のモデル", "durability": "架空の存続性"},
+        "market": {
+            "position": "架空の地位",
+            "pricing_power": "架空の実証",
+            "estimates": [
+                buildEstimate(p_kind)
+                for p_kind in ("市場シェア", "順位", "市場の大きさ")
+            ],
+        },
+        "moat": {
+            "depth": "深い",
+            "brand": buildMoatType(),
+            "switching": buildMoatType(),
+            "network": buildMoatType(),
+            "cost": buildMoatType(),
+            "expansion": "架空の要因",
+            "erosion": "架空の筋書き",
+        },
+        "competition": {"main_area": "架空の領域", "advantage": "架空の優位性"},
+        "finance": {"comment": "架空の説明", "management": "架空の資本配分"},
+        "summary": {
+            "strengths": ["長所1", "長所2", "長所3"],
+            "concerns": ["注意1", "注意2", "注意3"],
+        },
+        "signals": {
+            "B-703": {"applies": "非該当", "basis": "架空の根拠"},
+            "B-707": {"applies": "該当", "basis": "架空の根拠"},
+        },
+    }
+
+
 def saveSectorCompany(
     x_conn, x_code, x_name, x_sector, x_hasFinancials=True, x_hasPrices=True
 ):
