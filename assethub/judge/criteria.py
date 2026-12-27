@@ -8,6 +8,7 @@ from assethub.judge import qualitative
 MET = "該当"
 NOT_MET = "該当しない"
 AWAITING = "確定待ち"
+EXCLUDED_BASIS = "対象外の業種"
 
 # 確定したフィルターで決める基準が、該当になる判定。
 MET_GRADES = ("◎", "○")
@@ -66,7 +67,7 @@ def judgeStability(x_evaluation, x_rules, x_judgeRules):
         return Finding("#2", "安定した収益力", x_status, x_basis)
 
     if x_evaluation.isExcluded:
-        return build(figures.EXCLUDED, "対象外の業種")
+        return build(figures.EXCLUDED, EXCLUDED_BASIS)
     p_entries = (
         x_rules.get("B-306"),
         x_judgeRules.get("B-450"),
@@ -108,7 +109,7 @@ def judgeLowDebt(x_evaluation, x_judgeRules):
         return Finding("#3", "借金をほとんど使わずに高い ROE", x_status, x_basis)
 
     if x_evaluation.isExcluded:
-        return build(figures.EXCLUDED, "対象外の業種")
+        return build(figures.EXCLUDED, EXCLUDED_BASIS)
     p_entry = x_judgeRules.get("B-451")
     if isinstance(p_entry, rules.RuleProblem):
         return build(figures.UNREADABLE_RULE, figures.unreadableText(p_entry))
@@ -122,19 +123,22 @@ def judgeLowDebt(x_evaluation, x_judgeRules):
     if p_failed:
         return build(NOT_MET, f"○でない項目：{'・'.join(p_failed)}")
     p_unknown = [each for each in p_items if each.mark is None]
-    if not p_unknown:
-        return build(MET, f"{'、'.join(p_entry.names)} がすべて○")
-    p_statuses = {each.status for each in p_unknown}
+    if p_unknown:
+        return build(*describeUnknown(p_unknown))
+    return build(MET, f"{'、'.join(p_entry.names)} がすべて○")
+
+
+def describeUnknown(x_judgements):
+    """印のない項目があって決まらない基準の (状態, 根拠)。"""
+    p_statuses = {each.status for each in x_judgements}
     if figures.UNREADABLE_RULE in p_statuses:
-        p_reasons = figures.joinUnique(each.reasons for each in p_unknown)
-        return build(figures.UNREADABLE_RULE, "、".join(p_reasons))
+        p_reasons = figures.joinUnique(each.reasons for each in x_judgements)
+        return figures.UNREADABLE_RULE, "、".join(p_reasons)
     # 「値が未定」などは「データ不足」にまとめる（005 spec の3値の扱い）。
     p_isReview = p_statuses == {figures.NEEDS_REVIEW}
-    p_texts = [f"{each.rule_id}（{each.status}）" for each in p_unknown]
-    return build(
-        figures.NEEDS_REVIEW if p_isReview else figures.MISSING,
-        f"分からない項目：{'・'.join(p_texts)}",
-    )
+    p_status = figures.NEEDS_REVIEW if p_isReview else figures.MISSING
+    p_texts = [f"{each.rule_id}（{each.status}）" for each in x_judgements]
+    return p_status, f"分からない項目：{'・'.join(p_texts)}"
 
 
 def judgeFilter(x_ruleId, x_label, x_filterName, x_field, x_confirmed):
