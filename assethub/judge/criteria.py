@@ -2,10 +2,15 @@
 
 from dataclasses import dataclass
 
-from assethub.evaluate import figures, indicators, markdown, rules
+from assethub.evaluate import figures, indicators, judging, markdown, rules
+from assethub.judge import qualitative
 
 MET = "該当"
 NOT_MET = "該当しない"
+AWAITING = "確定待ち"
+
+# 確定したフィルターで決める基準が、該当になる判定。
+MET_GRADES = ("◎", "○")
 
 
 @dataclass(frozen=True)
@@ -18,6 +23,27 @@ class Finding:
     basis: str
     # 未確定の下書きの内容。
     isDraft: bool = False
+
+
+def judgeCriteria(x_evaluation, x_assessment, x_rules, x_judgeRules):
+    """番号の順の6つ。
+
+    x_assessment は定性評価（なければ None）。confirmed は検査に通ったもの。
+    """
+    p_confirmed = None if x_assessment is None else x_assessment.confirmed
+    return (
+        judgeScale(x_evaluation),
+        judgeStability(x_evaluation, x_rules, x_judgeRules),
+        judgeLowDebt(x_evaluation, x_judgeRules),
+        judgeFilter("#4", "経営陣", "フィルター③", "management", p_confirmed),
+        judgeFilter("#5", "シンプルな事業", "フィルター①", "business", p_confirmed),
+        judgePrice(x_evaluation),
+    )
+
+
+def countMet(x_findings):
+    """「〇/6 該当」の〇。判定しない #1 は数に入らない。"""
+    return sum(each.status == MET for each in x_findings)
 
 
 def judgeScale(x_evaluation):
@@ -73,6 +99,75 @@ def judgeStability(x_evaluation, x_rules, x_judgeRules):
     if p_count < p_longYears:
         p_reasons = [f"{p_count}年で計算", *p_reasons]
     return build(p_status, "、".join(p_reasons))
+
+
+def judgeLowDebt(x_evaluation, x_judgeRules):
+    """#3。B-451 の項目がすべて ○ か。×か△があれば、分からない項目があっても決まる。"""
+
+    def build(x_status, x_basis):
+        return Finding("#3", "借金をほとんど使わずに高い ROE", x_status, x_basis)
+
+    if x_evaluation.isExcluded:
+        return build(figures.EXCLUDED, "対象外の業種")
+    p_entry = x_judgeRules.get("B-451")
+    if isinstance(p_entry, rules.RuleProblem):
+        return build(figures.UNREADABLE_RULE, figures.unreadableText(p_entry))
+    p_byId = {each.rule_id: each for each in x_evaluation.judgements}
+    p_items = [p_byId[name] for name in p_entry.names]
+    p_failed = [
+        f"{each.rule_id}（{each.mark}）"
+        for each in p_items
+        if each.mark not in (None, judging.PASSED)
+    ]
+    if p_failed:
+        return build(NOT_MET, f"○でない項目：{'・'.join(p_failed)}")
+    p_unknown = [each for each in p_items if each.mark is None]
+    if not p_unknown:
+        return build(MET, f"{'、'.join(p_entry.names)} がすべて○")
+    p_statuses = {each.status for each in p_unknown}
+    if figures.UNREADABLE_RULE in p_statuses:
+        p_reasons = figures.joinUnique(each.reasons for each in p_unknown)
+        return build(figures.UNREADABLE_RULE, "、".join(p_reasons))
+    # 「値が未定」などは「データ不足」にまとめる（005 spec の3値の扱い）。
+    p_isReview = p_statuses == {figures.NEEDS_REVIEW}
+    p_texts = [f"{each.rule_id}（{each.status}）" for each in p_unknown]
+    return build(
+        figures.NEEDS_REVIEW if p_isReview else figures.MISSING,
+        f"分からない項目：{'・'.join(p_texts)}",
+    )
+
+
+def judgeFilter(x_ruleId, x_label, x_filterName, x_field, x_confirmed):
+    """#4、#5。確定したフィルターが ◎ か ○ なら該当。"""
+    if x_confirmed is None:
+        return Finding(x_ruleId, x_label, AWAITING, "確定した定性評価がない")
+    p_grade = qualitative.findValue(x_confirmed, f"filters.{x_field}.grade")
+    p_status = MET if p_grade in MET_GRADES else NOT_MET
+    return Finding(x_ruleId, x_label, p_status, f"確定した{x_filterName}：{p_grade}")
+
+
+def judgePrice(x_evaluation):
+    """#6。3つの価格が出れば該当。出ない理由を問わず、出なければ該当しない。"""
+    p_valuation = x_evaluation.valuation
+    p_prices = (
+        ("適正価格", p_valuation.fair),
+        ("打診買い価格", p_valuation.tentative),
+        ("本命価格", p_valuation.main),
+    )
+    # 3つの価格は、一緒に出るか、同じ理由で一緒に出ないかのどちらか。
+    p_fair = p_valuation.fair
+    if p_fair.status == figures.HAS_VALUE:
+        p_status = MET
+        p_basis = "、".join(
+            f"{name}：{markdown.formatFigure(price, figures.VALUE_PER_SHARE)}"
+            for name, price in p_prices
+        )
+    else:
+        p_status = NOT_MET
+        p_basis = f"3つの価格を出せない：{p_fair.status}"
+        if p_fair.reason:
+            p_basis += f"（{p_fair.reason}）"
+    return Finding("#6", "価格", p_status, p_basis)
 
 
 def readValues(x_saved, x_years, x_item):

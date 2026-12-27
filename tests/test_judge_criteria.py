@@ -316,6 +316,17 @@ def buildBalances(x_longDebts=None):
             "net_assets": 2000,
             "treasury_shares": 0,
             "long_term_borrowings": p_longDebts.get(year, 1000),
+            # ここから下は、長期の有利子負債と3つの価格に使う。
+            "short_term_borrowings": 0,
+            "commercial_papers": 0,
+            "current_portion_of_long_term_borrowings": 0,
+            "bonds": 0,
+            "lease_obligations": 0,
+            "cash_and_deposits": 3000,
+            "securities": 0,
+            "shares_issued": 100,
+            "treasury_share_count": 0,
+            "dividends_paid": 100,
         }
         for year in FIVE_YEARS
     }
