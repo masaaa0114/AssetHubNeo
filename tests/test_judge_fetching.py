@@ -1,4 +1,4 @@
-"""005: 材料の保存と読み出し。"""
+"""005: 材料の取得、保存と読み出し。"""
 
 from contextlib import closing
 from datetime import date, datetime
@@ -9,10 +9,13 @@ import pytest
 from assethub import db
 from assethub.clock import JST
 from assethub.evaluate import service as evaluate_service
-from assethub.judge import extraction, material_store
+from assethub.integrations import edinet
+from assethub.judge import extraction, fetching, material_store
 from tests import evaluate_builders, judge_builders
 
 CODE = "5803"
+OTHER_CODE = "9433"
+THIRD_CODE = "8035"
 FETCHED_AT = datetime(2026, 12, 25, 10, 0, 0, tzinfo=JST)
 CONTEXT_DIR = Path(__file__).resolve().parents[1] / "context"
 
@@ -239,3 +242,218 @@ def test_005_SPEC_04_adding_the_tables_keeps_the_saved_data_and_evaluate(
     p_run = evaluate_service.runEvaluate(p_deps, [CODE])
     assert p_run.failures == ()
     assert p_run.folder is not None
+
+
+# ここから、材料の取得（fetching）。
+
+
+def buildReports(x_code, x_years):
+    """書類の索引の行。書類 ID は「〈証券コード〉-〈年〉」。"""
+    return [
+        judge_builders.buildReport(f"{x_code}-{year}", x_code, year) for year in x_years
+    ]
+
+
+def buildOpener(x_clock, x_rows):
+    """索引の行の書類を全部返せる通信の偽物。文章は書類 ID を含む。"""
+    p_zips = {row.doc_id: judge_builders.buildDocumentZip(row.doc_id) for row in x_rows}
+    return judge_builders.DocumentOpener(x_clock, p_zips)
+
+
+def runFetch(x_clock, x_opener, x_dataDir, x_codes):
+    p_deps = judge_builders.buildFetchDeps(x_clock, x_opener, x_dataDir)
+    return fetching.runFetch(p_deps, x_codes)
+
+
+def saveRawFile(x_dataDir, x_docId, x_content):
+    p_folder = x_dataDir / "raw" / "edinet"
+    p_folder.mkdir(parents=True, exist_ok=True)
+    (p_folder / f"20261201T100000_{x_docId}.zip").write_bytes(x_content)
+
+
+def test_005_AC_04_01_fetch_saves_five_years_of_six_parts(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, range(2022, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+
+    runFetch(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+    p_materials = loadMaterials(tmp_path)
+
+    assert [(each.periodEnd, each.docId) for each in p_materials] == [
+        (date(year, 3, 31), f"{CODE}-{year}") for year in range(2026, 2021, -1)
+    ]
+    for material in p_materials:
+        for part in judge_builders.TEXT_ELEMENTS:
+            p_result, p_sourceId = material.parts[part]
+            assert p_result.content == f"{material.docId}の{part}。"
+            assert p_sourceId == material.docId
+
+
+def test_005_AC_04_03_newest_five_years_are_used_and_shown(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, range(2021, 2027))
+    p_rows += buildReports(OTHER_CODE, range(2025, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE, OTHER_CODE])
+
+    p_fiveYears = tuple(date(year, 3, 31) for year in range(2026, 2021, -1))
+    p_twoYears = (date(2026, 3, 31), date(2025, 3, 31))
+    assert [(each.code, each.periodEnds) for each in p_run.companies] == [
+        (CODE, p_fiveYears),
+        (OTHER_CODE, p_twoYears),
+    ]
+    assert f"{CODE}-2021" not in p_opener.docIds
+    assert len(p_opener.docIds) == 7
+    assert [each.periodEnd for each in loadMaterials(tmp_path)] == list(p_fiveYears)
+    p_lines = p_run.path.read_text(encoding="utf-8").splitlines()
+    assert p_run.path.parent == tmp_path / "judge" / "fetch"
+    for code, periodEnds in ((CODE, p_fiveYears), (OTHER_CODE, p_twoYears)):
+        p_used = "、".join(each.isoformat() for each in periodEnds)
+        assert f"| {code} | {p_used} |" in p_lines
+
+
+def test_005_AC_04_04_only_documents_without_material_and_raw_file_are_downloaded(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(CODE, range(2023, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_saved = [
+        buildDocument(f"{CODE}-{year}", year, buildParts({})) for year in (2025, 2024)
+    ]
+    saveMaterials(tmp_path, p_saved)
+    # 保存済みの書類を読み直すと、壊れた生ファイルで失敗する。
+    saveRawFile(tmp_path, f"{CODE}-2024", b"broken")
+    saveRawFile(tmp_path, f"{CODE}-2023", judge_builders.buildDocumentZip("生ファイル"))
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_opener.docIds == [f"{CODE}-2026"]
+    p_contents = {
+        each.docId: each.parts["事業の内容"][0].content
+        for each in loadMaterials(tmp_path)
+    }
+    assert p_contents == {
+        f"{CODE}-2026": f"{CODE}-2026の事業の内容。",
+        f"{CODE}-2025": None,
+        f"{CODE}-2024": None,
+        f"{CODE}-2023": "生ファイルの事業の内容。",
+    }
+
+
+def test_005_AC_04_04_second_fetch_downloads_nothing(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, range(2025, 2027))
+    judge_builders.saveIndex(tmp_path, p_rows)
+    runFetch(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, [CODE])
+    p_before = dumpDb(tmp_path)
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_opener.docIds == []
+    assert dumpDb(tmp_path) == p_before
+    assert p_run.companies[0].periodEnds == (date(2026, 3, 31), date(2025, 3, 31))
+
+
+def test_005_SPEC_04_withdrawn_and_undisclosed_reports_are_not_used(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(CODE, range(2024, 2027))
+    p_rows[1] = judge_builders.buildReport(f"{CODE}-2025", CODE, 2025, available=False)
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_notice = edinet.DocumentRow(f"{CODE}-2026", withdrawn=True)
+    judge_builders.saveIndex(tmp_path, [p_notice])
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_opener.docIds == [f"{CODE}-2024"]
+    assert p_run.companies[0].periodEnds == (date(2024, 3, 31),)
+
+
+def test_005_SPEC_04_downloads_are_three_seconds_apart(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, range(2025, 2027))
+    p_rows += buildReports(OTHER_CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    runFetch(fakeClock, p_opener, tmp_path, [CODE, OTHER_CODE])
+
+    assert p_opener.startTimes == [0, 3, 6]
+    assert len(list((tmp_path / "raw" / "edinet").glob("*.zip"))) == 3
+
+
+def test_005_AC_11_01_three_companies_are_saved_with_no_failure(tmp_path, fakeClock):
+    p_codes = [CODE, OTHER_CODE, THIRD_CODE]
+    p_rows = [row for code in p_codes for row in buildReports(code, [2026])]
+    judge_builders.saveIndex(tmp_path, p_rows)
+
+    p_run = runFetch(fakeClock, buildOpener(fakeClock, p_rows), tmp_path, p_codes)
+
+    for code in p_codes:
+        assert [each.docId for each in loadMaterials(tmp_path, code)] == [
+            f"{code}-2026"
+        ]
+    assert "失敗0件" in p_run.path.read_text(encoding="utf-8")
+
+
+def test_005_AC_11_01_each_company_is_saved_before_the_next(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, [2026]) + buildReports(OTHER_CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+    p_opener.documents[f"{OTHER_CODE}-2026"] = KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        runFetch(fakeClock, p_opener, tmp_path, [CODE, OTHER_CODE])
+
+    assert [each.docId for each in loadMaterials(tmp_path)] == [f"{CODE}-2026"]
+    assert loadMaterials(tmp_path, OTHER_CODE) == ()
+
+
+def test_005_SPEC_05_unavailable_part_is_shown_with_company_year_and_reason(
+    tmp_path, fakeClock
+):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_zip = judge_builders.buildDocumentZip("架空", x_without=("大株主の状況",))
+    p_opener = judge_builders.DocumentOpener(fakeClock, {f"{CODE}-2026": p_zip})
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    [p_material] = loadMaterials(tmp_path)
+    p_reason = p_material.parts["大株主の状況"][0].reason
+    p_text = p_run.path.read_text(encoding="utf-8")
+    assert f"| {CODE} | 2026-03-31 | 大株主の状況 | {p_reason} |" in p_text
+    assert "| 事業の内容 |" not in p_text
+    assert "失敗0件" in p_text
+
+
+def test_005_SPEC_05_report_without_readable_data_is_not_downloaded(
+    tmp_path, fakeClock
+):
+    p_row = judge_builders.buildReport(f"{CODE}-2026", CODE, 2026, has_xbrl=False)
+    judge_builders.saveIndex(tmp_path, [p_row])
+    p_opener = judge_builders.DocumentOpener(fakeClock, {})
+
+    p_run = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_opener.docIds == []
+    [p_material] = loadMaterials(tmp_path)
+    assert set(p_material.parts) == set(extraction.PARTS)
+    for result, _ in p_material.parts.values():
+        assert result.status == extraction.UNAVAILABLE
+        assert "読めるデータがない" in result.reason
+    assert "読めるデータがない" in p_run.path.read_text(encoding="utf-8")
+
+
+def test_005_SPEC_04_each_run_writes_a_new_result_file(tmp_path, fakeClock):
+    p_rows = buildReports(CODE, [2026])
+    judge_builders.saveIndex(tmp_path, p_rows)
+    p_opener = buildOpener(fakeClock, p_rows)
+
+    p_first = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+    p_firstText = p_first.path.read_text(encoding="utf-8")
+    p_second = runFetch(fakeClock, p_opener, tmp_path, [CODE])
+
+    assert p_first.path != p_second.path
+    assert p_first.path.read_text(encoding="utf-8") == p_firstText

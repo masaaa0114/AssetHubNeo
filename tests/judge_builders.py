@@ -1,13 +1,25 @@
 """005: 架空の保存データを一時フォルダに作る道具。"""
 
-from datetime import date
+from contextlib import closing
+from dataclasses import replace
+from datetime import date, datetime
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
-from assethub.data import xbrl
+from conftest import FakeOpener
+
+from assethub import config, db
+from assethub.clock import JST
+from assethub.data import documents, xbrl
+from assethub.data import service as data_service
+from assethub.integrations import edinet
 from tests import builders, evaluate_builders
 
 PERIOD_END = date(2026, 3, 31)
 TRADE_DATE = date(2026, 12, 24)
+# 書類一覧を引いた日（偽の時計の今日）。
+INDEX_DAY = date(2026, 12, 22)
+FAKE_EDINET_KEY = "fake-edinet-key"
 
 # 文章の部分の名前と、書類の要素名（plan §1.3）。
 TEXT_ELEMENTS = {
@@ -267,6 +279,74 @@ def buildContextXml(x_contextId, x_period, x_members=()):
         '<xbrli:identifier scheme="http://disclosure.edinet-fsa.go.jp">'
         "E99999-000</xbrli:identifier></xbrli:entity>"
         f"<xbrli:period>{p_period}</xbrli:period>{p_scenario}</xbrli:context>"
+    )
+
+
+def buildReport(x_docId, x_code, x_year, **x_overrides):
+    """書類の索引の、x_year 年3月期の有価証券報告書の行。"""
+    p_row = edinet.DocumentRow(
+        doc_id=x_docId,
+        edinet_code=f"E{x_code}0",
+        sec_code=f"{x_code}0",
+        doc_type="120",
+        period_start=date(x_year - 1, 4, 1),
+        period_end=date(x_year, 3, 31),
+        submitted_at=datetime(x_year, 6, 25, 15, 0, tzinfo=JST),
+        has_xbrl=True,
+    )
+    return replace(p_row, **x_overrides)
+
+
+def saveIndex(x_dataDir, x_rows):
+    """書類の索引に行を足す。withdrawn の行は、取下げの知らせになる。"""
+    with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
+        p_scannedAt = datetime(2026, 12, 22, 9, 0, tzinfo=JST)
+        documents.saveDay(p_conn, INDEX_DAY, x_rows, p_scannedAt)
+
+
+def buildDocumentZip(x_text, x_without=()):
+    """文章が「〈x_text〉の〈部分〉。」の書類の ZIP。x_without の部分はない。"""
+    p_sections = {
+        part: f"<p>{x_text}の{part}。</p>"
+        for part in TEXT_ELEMENTS
+        if part not in x_without
+    }
+    return buildTextFiling(p_sections)[1]
+
+
+class DocumentOpener(FakeOpener):
+    """書類の取得の偽物。呼ぶ順によらず、書類 ID に合う ZIP か例外を返す。"""
+
+    def __init__(self, x_clock, x_documents):
+        super().__init__(x_clock)
+        self.documents = x_documents
+        self.docIds = []
+
+    def open(self, x_request, timeout=None):
+        p_docId = urlsplit(x_request.full_url).path.rsplit("/", 1)[1]
+        self.docIds.append(p_docId)
+        p_found = self.documents[p_docId]
+        if isinstance(p_found, BaseException):
+            self.fail(p_found)
+        else:
+            self.reply(200, p_found, "application/octet-stream")
+        return super().open(x_request, timeout)
+
+
+def buildFetchDeps(x_clock, x_opener, x_dataDir):
+    """偽の時計と通信と鍵を使う、材料の取得の部品。"""
+    p_settings = config.Settings(
+        edinet_api_key=FAKE_EDINET_KEY,
+        jquants_api_key=None,
+        edinet_interval=3,
+        jquants_interval=2,
+        retry_waits=(5, 15, 45),
+        rate_limit_wait=65,
+        timeout=30,
+        data_dir=x_dataDir,
+    )
+    return data_service.Deps(
+        p_settings, x_clock, x_opener, x_clock.sleep, x_clock.monotonic
     )
 
 
