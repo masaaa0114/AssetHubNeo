@@ -51,13 +51,16 @@ class Texts:
             return [self.buildMissing(x_label)]
         return buildLines(f"- {x_label}（{self.mark}）：", p_value)
 
+    def listItems(self, x_name: str) -> list:
+        """一覧の欄の中身。一覧でなければ空。"""
+        p_value = qualitative.findValue(self.content, x_name)
+        return p_value if isinstance(p_value, list) else []
+
     def buildPoints(self, x_label: str, x_name: str) -> list[str]:
         """文章の一覧の欄。"""
-        p_value = qualitative.findValue(self.content, x_name)
-        p_items = p_value if isinstance(p_value, list) else []
         p_lines = [
             line
-            for item in p_items
+            for item in self.listItems(x_name)
             if isWritten(item)
             for line in buildLines("  - ", item)
         ]
@@ -67,8 +70,7 @@ class Texts:
 
     def buildEstimates(self) -> list[str]:
         """推定の値。種類の順に出し、出典のある値に「推定」と出典を付ける。"""
-        p_value = qualitative.findValue(self.content, qualitative.ESTIMATES_NAME)
-        p_items = p_value if isinstance(p_value, list) else []
+        p_items = self.listItems(qualitative.ESTIMATES_NAME)
         p_lines = []
         for kind in qualitative.ESTIMATES.choices:
             p_texts = [
@@ -109,8 +111,7 @@ def describeEstimate(x_item: dict) -> str | None:
     p_source = x_item.get("source")
     if not isWritten(p_source):
         return None
-    p_value = p_value.rstrip("\n")
-    return f"{p_value}（{ESTIMATE_MARK}、出典：{p_source.rstrip()}）"
+    return f"{p_value.rstrip()}（{ESTIMATE_MARK}、出典：{p_source.rstrip()}）"
 
 
 def chooseTexts(x_company: "JudgedCompany") -> Texts:
