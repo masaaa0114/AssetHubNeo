@@ -2,17 +2,25 @@
 
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
-from assethub import db
+from assethub import config, db
 from assethub.clock import SystemClock
+from assethub.data import service as data_service
 from assethub.data import store
-from assethub.judge import sectors, service
+from assethub.integrations.http import buildOpener
+from assethub.judge import fetching, sectors, service
+from assethub.masking import mask
 
-# context/ と data/ はリポジトリの直下（どこから実行しても同じ場所）。
+# `.env`、config/、context/、data/ はリポジトリの直下
+# （どこから実行しても同じ場所）。
 ROOT = Path(__file__).resolve().parents[2]
-COMMAND_LINE = "python -m assethub judge list <業種名>"
+COMMAND_LINE = (
+    "python -m assethub judge list <業種名>\n"
+    "        python -m assethub judge fetch <証券コード>..."
+)
 USAGE = f"使い方: {COMMAND_LINE}"
 NOT_SAVED = (
     "企業の一覧が保存されていない。先に次の命令を実行してください: "
@@ -20,14 +28,22 @@ NOT_SAVED = (
 )
 
 
-def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
-    """`judge` より後ろの語を受け取り、終了コードを返す。"""
+def main(
+    x_argv: list[str], x_deps: service.Deps | data_service.Deps | None = None
+) -> int:
+    """`judge` より後ろの語を受け取り、終了コードを返す。
+
+    鍵と通信を持つ部品（data_service.Deps）を使うのは `fetch` だけ。
+    """
     p_error = findUsageError(x_argv)
     if p_error is not None:
         # 書き方の誤りは、何も読まず、何も作らない（005-SPEC-02）。
         print(p_error, file=sys.stderr)
         print(USAGE, file=sys.stderr)
         return 2
+    if x_argv[0] == "fetch":
+        p_fetchDeps = buildFetchDeps() if x_deps is None else x_deps
+        return runFetch(p_fetchDeps, x_argv[1:])
     p_deps = buildDeps() if x_deps is None else x_deps
     return runList(p_deps, sectors.findSector(x_argv[1]))
 
@@ -36,11 +52,13 @@ def findUsageError(x_argv: list[str]) -> str | None:
     """書き方の誤りの理由。誤りがなければ None。"""
     if not x_argv:
         return "命令の語がない"
-    if x_argv[0] != "list":
+    if x_argv[0] not in ("list", "fetch"):
         return f"知らない命令の語: {x_argv[0]}"
     p_args = x_argv[1:]
     if any(p_arg.startswith("-") for p_arg in p_args):
         return "- で始まる指定はない"
+    if x_argv[0] == "fetch":
+        return None if p_args else "証券コードを指定してください"
     if len(p_args) != 1:
         return "業種名を1つ指定してください"
     if sectors.findSector(p_args[0]) is None:
@@ -51,6 +69,38 @@ def findUsageError(x_argv: list[str]) -> str | None:
 def buildDeps() -> service.Deps:
     """本物の時計と場所。設定と `.env` は読まない。"""
     return service.Deps(ROOT / "data", ROOT / "context", SystemClock())
+
+
+def buildFetchDeps() -> data_service.Deps:
+    """本物の時計、通信、待つ関数と、`.env` の鍵。"""
+    p_settings = config.load_settings(
+        ROOT / ".env", ROOT / "config" / "data.toml", ROOT / "data"
+    )
+    return data_service.Deps(
+        p_settings, SystemClock(), buildOpener(), time.sleep, time.monotonic
+    )
+
+
+def runFetch(x_deps: data_service.Deps, x_codes: list[str]) -> int:
+    """材料を取得し、会社ごとの使った年度、成否、結果のファイルを出す。"""
+    p_run = fetching.runFetch(x_deps, x_codes)
+    p_lines = [
+        f"{company.code}: 使った決算期 {fetching.describePeriods(company) or 'なし'}"
+        for company in p_run.companies
+    ]
+    p_lines.append(fetching.describeCounts(p_run.companies))
+    p_lines += [
+        f"失敗: {company.code} {fetching.describeFailure(failure)}"
+        for company in p_run.companies
+        for failure in company.failures
+    ]
+    if p_run.path is not None:
+        p_lines.append(f"結果ファイル: {p_run.path}")
+    print(mask("\n".join(p_lines), x_deps.settings.secrets()))
+    if p_run.writeError is not None:
+        print(f"結果を書けない: {p_run.writeError}", file=sys.stderr)
+        return 1
+    return 1 if any(company.failures for company in p_run.companies) else 0
 
 
 def runList(x_deps: service.Deps, x_sector: str) -> int:

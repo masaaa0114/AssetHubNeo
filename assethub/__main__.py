@@ -17,6 +17,7 @@ USAGE = (
 
 def main(
     x_argv: list[str],
+    # data の service.Deps は、`data` と `judge fetch` が使う。
     x_deps: service.Deps | evaluate_service.Deps | judge_service.Deps | None = None,
 ) -> int:
     """終了コードを返す。"""

@@ -4,7 +4,7 @@
 """
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -17,10 +17,14 @@ from assethub.data import documents
 from assethub.data import service as data_service
 from assethub.data.raw_files import RawFiles
 from assethub.evaluate import markdown
+from assethub.evaluate import service as evaluate_service
 from assethub.integrations import edinet
 from assethub.integrations.http import HttpClient
 from assethub.judge import extraction, material_store, service
 from assethub.logs import DayLog
+from assethub.masking import mask
+
+LOG_PLACE = "judge fetch"
 
 
 @dataclass(frozen=True)
@@ -50,38 +54,112 @@ class CompanyFetch:
 @dataclass(frozen=True)
 class FetchRun:
     companies: tuple[CompanyFetch, ...]
-    # 結果の文書。
-    path: Path
+    # 結果の文書。書けなければ None で、writeError に理由。
+    path: Path | None
+    writeError: str | None = None
 
 
 def runFetch(x_deps: data_service.Deps, x_codes: Sequence[str]) -> FetchRun:
-    """指定の順に各社の材料を保存し、結果の文書を作る。"""
+    """指定の順に各社の材料を保存し、結果の文書を作る。
+
+    始めに古いログと生ファイルを消し、始め、終わり、会社の成功と失敗をログに残す
+    （005-SPEC-31）。
+    """
     p_settings = x_deps.settings
     p_startedAt = x_deps.clock.now()
-    p_dayLog = DayLog(p_settings.data_dir / "logs", x_deps.clock, p_settings.secrets())
-    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_dayLog)
-    p_client = data_service.createClient(x_deps, "EDINET", p_settings.edinet_interval)
-    p_codes = list(dict.fromkeys(x_codes))
-    p_dbPath = p_settings.data_dir / "assethub.db"
-    # 保存データは data の命令が作る。ここでは新しく作らない。
-    if p_dbPath.exists():
-        with closing(db.connect(p_dbPath)) as p_conn:
-            p_companies = tuple(
-                fetchOrFail(x_deps, p_client, p_rawFiles, p_conn, code, p_startedAt)
-                for code in p_codes
-            )
-    else:
-        p_companies = tuple(
-            buildFailed(code, buildDataFetchReason("保存データがない", code))
-            for code in p_codes
-        )
-    p_path = service.writeNewFile(
-        p_settings.data_dir / "judge" / "fetch",
-        p_startedAt,
-        "fetch",
-        buildResultDocument(p_companies),
+    p_secrets = p_settings.secrets()
+    p_log = evaluate_service.SafeLog(
+        DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
     )
+    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_log)
+    p_codes = list(dict.fromkeys(x_codes))
+    p_log.deleteOld()
+    p_log.info(LOG_PLACE, f"始め: 指定 {'、'.join(p_codes)}")
+    p_rawFiles.deleteOld()
+    p_companies = fetchCompanies(x_deps, p_rawFiles, p_log, p_codes, p_startedAt)
+    p_log.info(LOG_PLACE, f"終わり: {describeCounts(p_companies)}")
+    try:
+        p_path = service.writeNewFile(
+            p_settings.data_dir / "judge" / "fetch",
+            p_startedAt,
+            "fetch",
+            mask(buildResultDocument(p_companies), p_secrets),
+        )
+    except OSError as p_err:
+        p_reason = evaluate_service.describeError(p_err)
+        p_log.error("結果ファイル", f"書けない: {p_reason}")
+        return FetchRun(p_companies, None, p_reason)
     return FetchRun(p_companies, p_path)
+
+
+def fetchCompanies(
+    x_deps: data_service.Deps,
+    x_rawFiles: RawFiles,
+    x_log: evaluate_service.SafeLog,
+    x_codes: list[str],
+    x_startedAt: datetime,
+) -> tuple[CompanyFetch, ...]:
+    """指定の順の各社の結果。保存データがないか開けなければ、全社が失敗。"""
+    p_dbPath = x_deps.settings.data_dir / "assethub.db"
+    # 保存データは data の命令が作る。ここでは新しく作らない。
+    if not p_dbPath.exists():
+        return failAll(
+            x_log, x_codes, partial(buildDataFetchReason, "保存データがない")
+        )
+    try:
+        p_conn = db.connect(p_dbPath)
+    except sqlite3.Error as p_err:
+        p_reason = f"保存データを開けない: {type(p_err).__name__}"
+        return failAll(x_log, x_codes, lambda x_code: p_reason)
+    p_client = data_service.createClient(
+        x_deps, "EDINET", x_deps.settings.edinet_interval
+    )
+    p_companies = []
+    with closing(p_conn):
+        for code in x_codes:
+            p_company = fetchOrFail(
+                x_deps, p_client, x_rawFiles, p_conn, code, x_startedAt
+            )
+            # 中断しても残るように、1社ごとに残す。
+            logCompany(x_log, p_company)
+            p_companies.append(p_company)
+    return tuple(p_companies)
+
+
+def failAll(
+    x_log: evaluate_service.SafeLog,
+    x_codes: list[str],
+    x_buildReason: Callable[[str], str],
+) -> tuple[CompanyFetch, ...]:
+    """全社を失敗にする。x_buildReason は証券コードから理由を作る。"""
+    p_companies = tuple(buildFailed(code, x_buildReason(code)) for code in x_codes)
+    for company in p_companies:
+        logCompany(x_log, company)
+    return p_companies
+
+
+def logCompany(x_log: evaluate_service.SafeLog, x_company: CompanyFetch) -> None:
+    if not x_company.failures:
+        x_log.info(x_company.code, "材料の取得 成功")
+    for failure in x_company.failures:
+        x_log.error(x_company.code, describeFailure(failure))
+
+
+def describeFailure(x_failure: FetchFailure) -> str:
+    """失敗の理由。1つの年度の失敗なら、決算期を付ける。"""
+    if x_failure.periodEnd is None:
+        return x_failure.reason
+    return f"決算期 {x_failure.periodEnd.isoformat()} {x_failure.reason}"
+
+
+def describeCounts(x_companies: tuple[CompanyFetch, ...]) -> str:
+    p_failedCount = sum(bool(company.failures) for company in x_companies)
+    return f"成功{len(x_companies) - p_failedCount}件、失敗{p_failedCount}件"
+
+
+def describePeriods(x_company: CompanyFetch) -> str:
+    """使った決算期。"""
+    return "、".join(periodEnd.isoformat() for periodEnd in x_company.periodEnds)
 
 
 def buildFailed(x_code: str, x_reason: str) -> CompanyFetch:
@@ -251,17 +329,9 @@ def buildResultDocument(x_companies: tuple[CompanyFetch, ...]) -> str:
         p_failures = markdown.buildTable(
             ["証券コード", "決算期", "理由"], p_failureRows
         )
-    p_failedCount = sum(bool(company.failures) for company in x_companies)
-    p_succeededCount = len(x_companies) - p_failedCount
     p_years = markdown.buildTable(
         ["証券コード", "使った決算期"],
-        [
-            [
-                company.code,
-                "、".join(periodEnd.isoformat() for periodEnd in company.periodEnds),
-            ]
-            for company in x_companies
-        ],
+        [[company.code, describePeriods(company)] for company in x_companies],
     )
     p_rows = [
         [company.code, found.periodEnd.isoformat(), found.part, found.reason]
@@ -276,7 +346,7 @@ def buildResultDocument(x_companies: tuple[CompanyFetch, ...]) -> str:
     return markdown.joinBlocks(
         [
             ["# 材料の取得の結果"],
-            [f"成功{p_succeededCount}件、失敗{p_failedCount}件"],
+            [describeCounts(x_companies)],
             p_years,
             ["## 失敗"],
             p_failures,
