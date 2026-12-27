@@ -1,7 +1,12 @@
-"""005-T-10: 定性評価の欄の定義と検査。"""
+"""005-T-10: 定性評価の欄の定義と検査。005-T-11: 読み書きと下書きの保存。"""
+
+import os
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
+from assethub import db
 from assethub.judge import qualitative
 from tests import judge_builders
 
@@ -283,3 +288,337 @@ def test_005_SPEC_12_all_problems_are_returned_in_field_order():
 @pytest.mark.parametrize("x_data", [None, "", [], {}])
 def test_005_SPEC_12_content_without_fields_names_every_field(x_data):
     assert listProblems(x_data) == [(p_name, "ない") for p_name in FIELD_NAMES]
+
+
+# ここから 005-T-11: 定性評価ファイルの読み書きと下書きの保存。
+
+CODE = "5803"
+NOW_TEXT = "2026-12-27T10:30:15+09:00"
+
+
+def saveWork(x_dataDir, x_content=None, x_code=CODE):
+    """下書きの作業ファイルを置く。省けば全部の欄が通る内容。"""
+    p_content = judge_builders.buildAssessment() if x_content is None else x_content
+    judge_builders.saveYaml(
+        judge_builders.getDraftWorkPath(x_dataDir, x_code), p_content
+    )
+
+
+def saveExisting(x_dataDir, x_content, x_code=CODE):
+    judge_builders.saveYaml(
+        judge_builders.getQualitativePath(x_dataDir, x_code), x_content
+    )
+
+
+def saveDraft(x_dataDir, x_code=CODE):
+    p_deps = judge_builders.buildJudgeDeps(x_dataDir)
+    return qualitative.saveDraft(p_deps, x_code)
+
+
+def readSaved(x_dataDir, x_code=CODE):
+    return qualitative.readFile(judge_builders.getQualitativePath(x_dataDir, x_code))
+
+
+def takeSnapshot(x_dir):
+    """フォルダの中の全部のファイルの {相対パス: 中身}。"""
+    return {
+        p_path.relative_to(x_dir).as_posix(): p_path.read_bytes()
+        for p_path in x_dir.rglob("*")
+        if p_path.is_file()
+    }
+
+
+def test_005_SPEC_11_new_file_is_created_as_draft(tmp_path):
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        judge_builders.saveSectorCompany(
+            p_conn, CODE, "架空電工", "非鉄金属", False, False
+        )
+    saveWork(tmp_path)
+
+    assert saveDraft(tmp_path) == ()
+
+    p_saved = readSaved(tmp_path)
+    assert p_saved.code == CODE
+    assert p_saved.name == "架空電工"
+    assert p_saved.status == "draft"
+    assert p_saved.updatedAt == NOW_TEXT
+    assert p_saved.confirmedAt == ""
+    assert p_saved.confirmedPeriodEnd == ""
+    assert p_saved.draft == judge_builders.buildAssessment()
+    assert p_saved.confirmed is None
+
+
+def test_005_SPEC_11_file_has_the_keys_of_the_spec(tmp_path):
+    saveWork(tmp_path)
+
+    saveDraft(tmp_path)
+
+    p_text = judge_builders.getQualitativePath(tmp_path, CODE).read_text("utf-8")
+    p_keys = [
+        p_line.split(":")[0]
+        for p_line in p_text.splitlines()
+        if not p_line.startswith((" ", "-"))
+    ]
+    assert p_keys == [
+        "code",
+        "name",
+        "status",
+        "updated_at",
+        "confirmed_at",
+        "confirmed_period_end",
+        "draft",
+        "confirmed",
+    ]
+    assert "架空の総評" in p_text
+
+
+def test_005_SPEC_11_name_is_empty_without_saved_data(tmp_path):
+    saveWork(tmp_path)
+
+    assert saveDraft(tmp_path) == ()
+
+    assert readSaved(tmp_path).name == ""
+    # 保存データを作らない。
+    assert not (tmp_path / "assethub.db").exists()
+
+
+def test_005_SPEC_11_only_draft_is_replaced(tmp_path):
+    p_existing = judge_builders.buildQualitative(CODE)
+    saveExisting(tmp_path, p_existing)
+    p_work = judge_builders.buildAssessment()
+    p_work["rating"] = "C"
+    saveWork(tmp_path, p_work)
+
+    assert saveDraft(tmp_path) == ()
+
+    p_saved = readSaved(tmp_path)
+    assert p_saved.draft == p_work
+    assert p_saved.status == "draft"
+    assert p_saved.updatedAt == NOW_TEXT
+    assert p_saved.confirmed == p_existing["confirmed"]
+    assert p_saved.confirmedAt == p_existing["confirmed_at"]
+    assert p_saved.confirmedPeriodEnd == p_existing["confirmed_period_end"]
+    # 保存データがなければ、前の社名を残す。
+    assert p_saved.name == "架空の会社"
+
+
+TRICKY_TEXTS = [
+    "no",
+    "0130",
+    "2026-03-31",
+    "null",
+    "~",
+    "# 注記ではない",
+    "- 一覧ではない",
+    "キー: 値",
+    "1行目\n2行目",
+    "行末の空白 \n次の行",
+    "  先頭の空白",
+    "改行で終わる\n",
+    "\n改行で始まる",
+    "復帰\r\n改行",
+    "区切り\u2028の次",
+    "別の区切り\x85の次",
+    "タブ\t付き",
+    "長い文章。" * 40,
+]
+
+
+@pytest.mark.parametrize("x_text", TRICKY_TEXTS)
+def test_005_SPEC_11_written_text_is_read_back_unchanged(tmp_path, x_text):
+    p_work = judge_builders.buildAssessment()
+    p_work["overview"] = x_text
+    p_existing = judge_builders.buildQualitative(CODE)
+    p_existing["confirmed"]["overview"] = x_text
+    saveExisting(tmp_path, p_existing)
+    saveWork(tmp_path, p_work)
+
+    assert saveDraft(tmp_path) == ()
+
+    p_saved = readSaved(tmp_path)
+    assert p_saved.draft["overview"] == x_text
+    assert p_saved.confirmed["overview"] == x_text
+
+
+@pytest.mark.parametrize("x_text", ["1行目\n2行目", "長い文章。" * 40])
+def test_005_SPEC_11_long_text_is_written_as_block(tmp_path, x_text):
+    p_work = judge_builders.buildAssessment()
+    p_work["overview"] = x_text
+    saveWork(tmp_path, p_work)
+
+    saveDraft(tmp_path)
+
+    p_text = judge_builders.getQualitativePath(tmp_path, CODE).read_text("utf-8")
+    assert "\n  overview: |-\n" in p_text
+    for p_line in x_text.split("\n"):
+        assert f"\n    {p_line}\n" in p_text
+
+
+def test_005_SPEC_11_every_value_is_read_as_text(tmp_path):
+    saveExisting(
+        tmp_path,
+        "\ufeffcode: 0130\n"
+        "name: no\n"
+        "status: draft\n"
+        "updated_at: 2026-12-27\n"
+        "confirmed_at:\n"
+        "confirmed_period_end: 2026-03-31\n"
+        "draft:\n"
+        "  overview: 123\n"
+        "  rating: yes\n"
+        "confirmed:\n",
+    )
+
+    p_saved = readSaved(tmp_path)
+
+    assert p_saved.code == "0130"
+    assert p_saved.name == "no"
+    assert p_saved.updatedAt == "2026-12-27"
+    assert p_saved.confirmedAt == ""
+    assert p_saved.confirmedPeriodEnd == "2026-03-31"
+    assert p_saved.draft == {"overview": "123", "rating": "yes"}
+    assert p_saved.confirmed is None
+
+
+def test_005_SPEC_11_missing_file_is_read_as_none(tmp_path):
+    assert readSaved(tmp_path) is None
+
+
+BROKEN_CONTENTS = [
+    "draft: [閉じていない\n",
+    "code: 5803\ncode: 5803\n",
+    "draft:\n  rating: A\n  rating: B\n",
+    "? [a, b]\n: 値\n",
+    "- 一覧\n",
+    "文章だけ\n",
+    "",
+    "a: " + "[" * 5000 + "\n",
+]
+
+
+@pytest.mark.parametrize("x_content", BROKEN_CONTENTS)
+def test_005_SPEC_11_unreadable_file_raises_with_reason(tmp_path, x_content):
+    saveExisting(tmp_path, x_content)
+
+    with pytest.raises(qualitative.UnreadableAssessment) as p_info:
+        readSaved(tmp_path)
+
+    assert p_info.value.reason
+
+
+def test_005_SPEC_11_file_not_in_utf8_is_unreadable(tmp_path):
+    p_path = judge_builders.getQualitativePath(tmp_path, CODE)
+    p_path.parent.mkdir(parents=True)
+    p_path.write_bytes("name: 架空\n".encode("cp932"))
+
+    with pytest.raises(qualitative.UnreadableAssessment):
+        readSaved(tmp_path)
+
+
+def assertNothingChanged(x_dataDir, x_expectedName, x_expectedReason):
+    """保存が失敗し、x_expectedName の理由が出て、どのファイルも変わらない。"""
+    p_before = takeSnapshot(x_dataDir)
+
+    p_problems = saveDraft(x_dataDir)
+
+    assert [p_problem.name for p_problem in p_problems] == [x_expectedName]
+    assert x_expectedReason in p_problems[0].reason
+    assert takeSnapshot(x_dataDir) == p_before
+
+
+def test_005_SPEC_11_without_work_file_nothing_changes(tmp_path):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+
+    assertNothingChanged(tmp_path, f"{CODE}-draft.yaml", "作業ファイルがない")
+
+
+@pytest.mark.parametrize("x_content", ["rating: [\n", "rating: A\nrating: B\n"])
+def test_005_SPEC_11_unreadable_work_file_changes_nothing(tmp_path, x_content):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+    saveWork(tmp_path, x_content)
+
+    assertNothingChanged(tmp_path, f"{CODE}-draft.yaml", "読めない")
+
+
+def test_005_SPEC_11_work_file_failing_the_check_changes_nothing(tmp_path):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+    p_work = judge_builders.buildAssessment()
+    p_work["rating"] = "E"
+    saveWork(tmp_path, p_work)
+
+    assertNothingChanged(tmp_path, "rating", "選択肢にない値")
+
+
+@pytest.mark.parametrize("x_content", ["draft: [\n", "code: 1\ncode: 1\n", ""])
+def test_005_SPEC_11_unreadable_existing_file_is_not_overwritten(tmp_path, x_content):
+    saveExisting(tmp_path, x_content)
+    saveWork(tmp_path)
+
+    assertNothingChanged(tmp_path, f"{CODE}.yaml", "読めない")
+
+
+@pytest.mark.parametrize("x_code", ["../5803", "58/03", "58\\03", "", "５８０３"])
+def test_005_SPEC_11_code_other_than_alphanumerics_touches_no_file(
+    tmp_path, monkeypatch, x_code
+):
+    def failOnAccess(*x_args, **x_kwargs):
+        raise AssertionError("ファイルを見に行った")
+
+    p_deps = judge_builders.buildJudgeDeps(tmp_path)
+    with monkeypatch.context() as p_patch:
+        for name in ("exists", "is_file", "stat", "open", "read_text", "mkdir"):
+            p_patch.setattr(Path, name, failOnAccess)
+        p_problems = qualitative.saveDraft(p_deps, x_code)
+
+    assert [(p.name, p.reason) for p in p_problems] == [
+        (x_code, "証券コードが英数字ではない")
+    ]
+    assert takeSnapshot(tmp_path) == {}
+
+
+def test_005_SPEC_11_code_with_letter_is_accepted(tmp_path):
+    saveWork(tmp_path, x_code="130A")
+
+    assert saveDraft(tmp_path, "130A") == ()
+
+    assert readSaved(tmp_path, "130A").code == "130A"
+
+
+def test_005_SPEC_11_write_failure_is_returned_and_changes_nothing(
+    tmp_path, monkeypatch
+):
+    saveExisting(tmp_path, judge_builders.buildQualitative(CODE))
+    saveWork(tmp_path)
+
+    def failReplace(x_source, x_target):
+        raise PermissionError("架空の失敗")
+
+    monkeypatch.setattr(os, "replace", failReplace)
+
+    assertNothingChanged(tmp_path, f"{CODE}.yaml", "書けない")
+
+
+@pytest.mark.parametrize("x_hasExisting", [False, True])
+def test_005_AC_11_03_interrupted_second_draft_leaves_no_partial_file(
+    tmp_path, monkeypatch, x_hasExisting
+):
+    p_codes = ("1001", "1002", "1003")
+    for code in p_codes:
+        saveWork(tmp_path, x_code=code)
+    if x_hasExisting:
+        saveExisting(tmp_path, judge_builders.buildQualitative("1002"), "1002")
+    assert saveDraft(tmp_path, "1001") == ()
+    p_before = takeSnapshot(tmp_path)
+    p_writeText = Path.write_text
+
+    def writeHalfThenStop(x_path, x_text, *x_args, **x_kwargs):
+        p_writeText(x_path, x_text[: len(x_text) // 2], *x_args, **x_kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as p_patch:
+        p_patch.setattr(Path, "write_text", writeHalfThenStop)
+        with pytest.raises(KeyboardInterrupt):
+            saveDraft(tmp_path, "1002")
+
+    assert takeSnapshot(tmp_path) == p_before
+    assert readSaved(tmp_path, "1001").status == "draft"

@@ -6,13 +6,15 @@ from datetime import date, datetime
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
-from conftest import FakeOpener
+import yaml
+from conftest import FakeClock, FakeOpener
 
 from assethub import config, db
 from assethub.clock import JST
 from assethub.data import documents, xbrl
 from assethub.data import service as data_service
 from assethub.integrations import edinet
+from assethub.judge import service as judge_service
 from tests import builders, evaluate_builders
 
 PERIOD_END = date(2026, 3, 31)
@@ -412,6 +414,46 @@ def buildAssessment():
             "B-707": {"applies": "該当", "basis": "架空の根拠"},
         },
     }
+
+
+def buildJudgeDeps(
+    x_dataDir, x_now=datetime(2026, 12, 27, 10, 30, 15, 500000, tzinfo=JST)
+):
+    """偽の時計を使う、judge の命令の部品。"""
+    return judge_service.Deps(x_dataDir, x_dataDir / "context", FakeClock(x_now))
+
+
+def getDraftWorkPath(x_dataDir, x_code):
+    return x_dataDir / "judge" / "work" / f"{x_code}-draft.yaml"
+
+
+def getQualitativePath(x_dataDir, x_code):
+    return x_dataDir / "judge" / "qualitative" / f"{x_code}.yaml"
+
+
+def saveYaml(x_path, x_content):
+    """x_content が文字ならそのまま、ほかは YAML にして書く。"""
+    p_text = x_content if isinstance(x_content, str) else yaml.safe_dump(x_content)
+    x_path.parent.mkdir(parents=True, exist_ok=True)
+    x_path.write_text(p_text, encoding="utf-8")
+
+
+def buildQualitative(x_code, **x_overrides):
+    """確定した評価と、それを直した下書きを持つ定性評価ファイルの中身。"""
+    p_confirmed = buildAssessment()
+    p_confirmed["rating"] = "B"
+    p_content = {
+        "code": x_code,
+        "name": "架空の会社",
+        "status": "confirmed",
+        "updated_at": "2026-10-01T09:00:00+09:00",
+        "confirmed_at": "2026-10-01T09:00:00+09:00",
+        "confirmed_period_end": "2026-03-31",
+        "draft": buildAssessment(),
+        "confirmed": p_confirmed,
+    }
+    p_content.update(x_overrides)
+    return p_content
 
 
 def saveSectorCompany(
