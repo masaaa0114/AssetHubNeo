@@ -1097,10 +1097,27 @@ def test_005_AC_31_01_the_officer_tables_show_the_values_of_the_filing(tmp_path)
         "| 役員の区分 | 持株数の合計 |",
         "| 役員 | 12,000株 |",
         "| 大株主 | 持株比率 |",
-        "| 架空信託銀行 | 12.3％ |",
+        "| 架空信託銀行 | 12.34％ |",
     ):
         assert line in p_lines
     assert p_lines.count("- 決算期：2026-03-31、書類 ID：S2026") == 3
+
+
+@pytest.mark.parametrize(
+    ("x_ratio", "x_text"),
+    [("0.1", "10.00％"), ("0.0505", "5.05％"), ("0.123450", "12.35％")],
+)
+def test_005_AC_31_01_a_holding_ratio_has_two_decimal_places(tmp_path, x_ratio, x_text):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveNumbers(
+        tmp_path,
+        2026,
+        [*judge_builders.buildHolderFacts(1, "架空信託銀行", x_ratio)],
+    )
+
+    p_lines = listChapterLines(tmp_path, "## 6.")
+
+    assert f"| 架空信託銀行 | {x_text} |" in p_lines
 
 
 def test_005_AC_31_02_a_value_that_cannot_be_taken_is_not_zero(tmp_path):
