@@ -120,13 +120,14 @@ def readSegmentValues(x_filing: xbrl.Filing) -> dict[str, dict[str, str | None]]
         if p_isStandard and p_member != OTHER_MEMBER:
             continue
         p_rowName = x_filing.row_names.get((fact.concept, p_context), "")
+        p_value = toDecimalText(fact.value)
         if fact.concept in SALES_CONCEPTS:
-            p_values = p_members.setdefault(p_member, {})
-            p_values["sales"] = toDecimalText(fact.value)
+            p_found = {"sales": p_value}
         elif any(word in p_rowName for word in PROFIT_WORDS):
-            p_values = p_members.setdefault(p_member, {})
-            p_values["profit"] = toDecimalText(fact.value)
-            p_values["profit_name"] = p_rowName
+            p_found = {"profit": p_value, "profit_name": p_rowName}
+        else:
+            continue
+        p_members.setdefault(p_member, {}).update(p_found)
     # 会社独自のメンバーは、外部の顧客への売上高を持つものだけが事業。
     return {
         member: values
