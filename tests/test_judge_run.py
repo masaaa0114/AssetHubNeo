@@ -838,3 +838,340 @@ def test_005_SPEC_25_broken_parts_of_a_draft_are_shown_as_no_draft(tmp_path):
     # 出典のない値は載せない。
     assert "出典のない順位" not in p_report
     assert "書きかけ" not in p_report
+
+
+ALPHA = judge_builders.buildCompanyMember("Alpha")
+BETA = judge_builders.buildCompanyMember("Beta")
+GAMMA = judge_builders.buildCompanyMember("Gamma")
+SEGMENT_LABELS = {ALPHA: "甲事業", BETA: "乙事業", GAMMA: "丙事業"}
+PROFIT_NAME = "セグメント利益"
+SINGLE = "jpcrp_cor:DescriptionOfFactThatCompanysBusinessComprisesSingleSegment"
+
+
+def buildSales(x_member, x_value):
+    return judge_builders.buildSegmentFact(judge_builders.SALES, x_value, x_member)
+
+
+def buildProfit(x_member, x_value):
+    return judge_builders.buildSegmentFact(
+        "jppfs_cor:OperatingIncome", x_value, x_member, PROFIT_NAME
+    )
+
+
+def saveSegments(x_dataDir, x_year, x_facts):
+    p_built = judge_builders.buildSegmentFiling(x_facts, SEGMENT_LABELS)
+    judge_builders.saveMaterial(x_dataDir, "5801", x_year, p_built)
+
+
+def saveNumbers(x_dataDir, x_year, x_facts):
+    p_built = judge_builders.buildNumberFiling(x_facts)
+    judge_builders.saveMaterial(x_dataDir, "5801", x_year, p_built)
+
+
+def listChapterLines(x_dataDir, x_start):
+    return findChapter(buildReport(x_dataDir), x_start).splitlines()
+
+
+def test_005_AC_05_01_the_business_table_shows_the_composition(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    for year in (2025, 2026):
+        saveSegments(
+            tmp_path,
+            year,
+            [
+                buildSales(ALPHA, 60_000_000_000),
+                buildSales(BETA, 40_000_000_000),
+                buildProfit(ALPHA, 6_000_000_000),
+                buildProfit(BETA, -500_000_000),
+            ],
+        )
+
+    p_lines = listChapterLines(tmp_path, "## 2.")
+
+    for line in (
+        "| 事業 | 数字 | 2025-03-31 | 2026-03-31 |",
+        "| 甲事業 | 外部の顧客への売上高 | 60,000百万円 | 60,000百万円 |",
+        "| 甲事業 | 利益（セグメント利益） | 6,000百万円 | 6,000百万円 |",
+        "| 甲事業 | 利益率 | 10.0％ | 10.0％ |",
+        "| 甲事業 | 構成比 | 60.0％ | 60.0％ |",
+        "| 乙事業 | 利益（セグメント利益） | -500百万円 | -500百万円 |",
+        "| 乙事業 | 利益率 | -1.3％ | -1.3％ |",
+        "| 乙事業 | 構成比 | 40.0％ | 40.0％ |",
+    ):
+        assert line in p_lines
+
+
+def test_005_AC_05_02_a_missing_value_is_shown_as_not_enough_data(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveSegments(
+        tmp_path,
+        2025,
+        [
+            buildSales(ALPHA, 600_000_000),
+            buildSales(BETA, None),
+            buildProfit(ALPHA, 60_000_000),
+            buildProfit(BETA, 5_000_000),
+        ],
+    )
+    saveSegments(
+        tmp_path,
+        2026,
+        [
+            buildSales(ALPHA, 600_000_000),
+            buildSales(BETA, 0),
+            buildProfit(ALPHA, None),
+            buildProfit(BETA, 5_000_000),
+        ],
+    )
+
+    p_lines = listChapterLines(tmp_path, "## 2.")
+
+    # 2025年は乙の売上がなく、2026年は甲の利益がなく、乙の売上が0。
+    p_noSales = "データ不足（書類に売上の値がない）"
+    p_noProfit = "データ不足（書類に利益の値がない）"
+    p_noMargin = "データ不足（売上か利益の値がない）"
+    p_noTotal = "データ不足（売上か合計に値がない）"
+    for line in (
+        f"| 甲事業 | 利益（セグメント利益） | 60百万円 | {p_noProfit} |",
+        f"| 甲事業 | 利益率 | 10.0％ | {p_noMargin} |",
+        f"| 甲事業 | 構成比 | {p_noTotal} | 100.0％ |",
+        f"| 乙事業 | 外部の顧客への売上高 | {p_noSales} | 0百万円 |",
+        f"| 乙事業 | 利益率 | {p_noMargin} | 計算できない |",
+        f"| 乙事業 | 構成比 | {p_noTotal} | 0.0％ |",
+    ):
+        assert line in p_lines
+
+
+def test_005_SPEC_06_a_renamed_business_gets_its_own_row(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveSegments(tmp_path, 2024, [judge_builders.buildSegmentFact(SINGLE, "単一。")])
+    saveSegments(tmp_path, 2025, [buildSales(GAMMA, 100_000_000)])
+    saveSegments(tmp_path, 2026, [buildSales(ALPHA, 200_000_000)])
+    # 事業の区分の有無を確かめられない年度。
+    saveSegments(tmp_path, 2023, [])
+
+    p_lines = listChapterLines(tmp_path, "## 2.")
+
+    p_absent = "データ不足（この年度の書類にこの事業がない）"
+    p_unknown = (
+        "データ不足（書類から取り出せない（データ不足："
+        "事業ごとの外部の顧客への売上高も、単一の事業の記載もない））"
+    )
+    for name, newest, previous in (
+        ("甲事業", "200百万円", p_absent),
+        ("丙事業", p_absent, "100百万円"),
+    ):
+        assert (
+            f"| {name} | 外部の顧客への売上高 | {p_unknown} | 単一の事業 |"
+            f" {previous} | {newest} |"
+        ) in p_lines
+
+
+def test_005_AC_05_03_a_single_business_company_says_so(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveSegments(tmp_path, 2026, [judge_builders.buildSegmentFact(SINGLE, "単一。")])
+
+    p_run = runJudge(tmp_path, "5801")
+    p_report = company_report.buildCompanyReport(p_run, p_run.companies[0])
+
+    assert p_run.companies[0].failureReasons == ()
+    p_chapter = findChapter(p_report, "## 2.")
+    assert "- 2026-03-31：単一の事業" in p_chapter.splitlines()
+    assert "データ不足" not in p_chapter
+
+
+def test_005_AC_05_04_the_table_has_other_and_no_adjustments(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveSegments(
+        tmp_path,
+        2026,
+        [
+            buildSales(ALPHA, 600_000_000),
+            buildSales(judge_builders.OTHER_MEMBER, 400_000_000),
+            buildSales("jpcrp_cor:ReconcilingItemsMember", 999_000_000),
+        ],
+    )
+
+    p_chapter = findChapter(buildReport(tmp_path), "## 2.")
+
+    p_lines = p_chapter.splitlines()
+    assert "| その他 | 外部の顧客への売上高 | 400百万円 |" in p_lines
+    assert "| 甲事業 | 構成比 | 60.0％ |" in p_lines
+    assert "999" not in p_chapter
+
+
+@pytest.mark.parametrize("x_chapter", ["## 2.", "## 6."])
+def test_005_SPEC_07_without_materials_the_tables_give_the_fetch_command(
+    tmp_path, x_chapter
+):
+    saveData(tmp_path, {"5801": SECTOR})
+
+    p_chapter = findChapter(buildReport(tmp_path), x_chapter)
+
+    assert "データ不足（材料を取得していない）" in p_chapter
+    assert "python -m assethub judge fetch 5801" in p_chapter
+
+
+def test_005_AC_09_02_the_tables_use_the_saved_figures_not_the_texts(tmp_path):
+    savePricedData(tmp_path)
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        judge_builders.savePricedCompany(p_conn, "5802", SECTOR)
+    p_content = judge_builders.buildAssessment()
+    p_content["finance"]["comment"] = "ROE は 99.9％。"
+    saveQualitative(tmp_path, "5801", draft=p_content, confirmed=p_content)
+
+    p_run = runJudge(tmp_path, "5801", "5802")
+    p_report = company_report.buildCompanyReport(p_run, p_run.companies[0])
+
+    p_chapter = findChapter(p_report, "## 6.")
+    assert "ROE は 99.9％。" in p_chapter
+    [p_row] = [line for line in p_chapter.splitlines() if line.startswith("| ROE | 1")]
+    assert "10.0％" in p_row
+    assert "99.9" not in p_row
+    assert "### 28項目の判定" in p_chapter
+    assert "- B-310（合格ライン）：" in p_chapter
+    p_peers = [
+        line
+        for line in findChapter(p_report, "## 5.").splitlines()
+        if line.startswith("| 架空の")
+    ]
+    assert len(p_peers) == 2
+    assert all("| 10.0％ |" in line for line in p_peers)
+
+
+def test_005_SPEC_25_the_competitor_table_has_each_companys_texts(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR, "5802": SECTOR, "8035": OTHER_SECTOR})
+    saveQualitative(tmp_path, "5801")
+
+    p_run = runJudge(tmp_path, "5801", "5802", "8035")
+    p_report = company_report.buildCompanyReport(p_run, p_run.companies[0])
+
+    p_lines = findChapter(p_report, "## 5.").splitlines()
+    assert (
+        "| 社名 | 決算期 | 粗利率 | 営業利益率 | ROE | 主力領域・シェア | 競争優位性 |"
+    ) in p_lines
+    [p_own, p_peer] = [line for line in p_lines if line.startswith("| 架空の")]
+    assert p_own.startswith("| 架空の5801社 | 2026-03-31 |")
+    assert p_own.endswith("| 架空の領域（確定） | 架空の優位性（確定） |")
+    assert p_peer.startswith("| 架空の5802社 |")
+    assert p_peer.endswith("| 下書きなし | 下書きなし |")
+    # 表があるので、自社の文章は表の列だけに出る。
+    assert not [line for line in p_lines if line.startswith("- ")]
+
+
+def test_005_SPEC_25_without_a_peer_the_own_texts_stay_with_the_notice(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR, "8035": OTHER_SECTOR})
+    saveQualitative(tmp_path, "5801")
+
+    p_run = runJudge(tmp_path, "5801", "8035")
+    p_report = company_report.buildCompanyReport(p_run, p_run.companies[0])
+
+    p_chapter = findChapter(p_report, "## 5.")
+    assert "該当なし（同じ業種の指定がない）" in p_chapter
+    assert "架空の領域" in p_chapter
+    assert "架空の優位性" in p_chapter
+
+
+def buildOfficerFacts(x_amount, x_shares, x_holder, x_ratio):
+    return [
+        *judge_builders.buildPayFacts("Directors", x_amount, 5, "取締役"),
+        judge_builders.buildHolding(judge_builders.OFFICER_HOLDING, x_shares),
+        judge_builders.buildHolding(judge_builders.OFFICER_HOLDING, x_shares, "A"),
+        *judge_builders.buildHolderFacts(1, x_holder, x_ratio),
+    ]
+
+
+def test_005_AC_31_01_the_officer_tables_show_the_values_of_the_filing(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveNumbers(
+        tmp_path,
+        2026,
+        buildOfficerFacts(250_000_000, 12_000, "架空信託銀行", "0.1234"),
+    )
+
+    p_lines = listChapterLines(tmp_path, "## 6.")
+
+    for line in (
+        "| 役員の区分 | 報酬の総額 | 人数 |",
+        "| 取締役 | 250百万円 | 5 |",
+        "| 役員の区分 | 持株数の合計 |",
+        "| 役員 | 12,000株 |",
+        "| 大株主 | 持株比率 |",
+        "| 架空信託銀行 | 12.3％ |",
+    ):
+        assert line in p_lines
+    assert p_lines.count("- 決算期：2026-03-31、書類 ID：S2026") == 3
+
+
+def test_005_AC_31_02_a_value_that_cannot_be_taken_is_not_zero(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveNumbers(
+        tmp_path,
+        2026,
+        [
+            judge_builders.buildHolding(judge_builders.OFFICER_HOLDING, None),
+            *judge_builders.buildHolderFacts(1, "架空信託銀行", None),
+        ],
+    )
+
+    p_lines = listChapterLines(tmp_path, "## 6.")
+
+    p_start = p_lines.index("### 役員の報酬")
+    assert (
+        "- データ不足（書類から取り出せない（該当の要素がない））"
+        in p_lines[p_start : p_lines.index("### 役員の持株数")]
+    )
+    assert "| 役員 | データ不足（書類に値がない） |" in p_lines
+    assert "| 架空信託銀行 | データ不足（書類に値がない） |" in p_lines
+
+
+def test_005_AC_31_03_only_the_latest_filing_is_shown(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveNumbers(
+        tmp_path, 2025, buildOfficerFacts(999_000_000, 777, "前の年の株主", "0.5")
+    )
+    # 直近の年には報酬の数字がない。前の年で代えない。
+    saveNumbers(
+        tmp_path,
+        2026,
+        [*judge_builders.buildHolderFacts(1, "直近の株主", "0.1")],
+    )
+
+    p_chapter = findChapter(buildReport(tmp_path), "## 6.")
+
+    assert "直近の株主" in p_chapter
+    assert "前の年の株主" not in p_chapter
+    assert "999百万円" not in p_chapter
+    assert "777株" not in p_chapter
+    assert "S2025" not in p_chapter
+
+
+@pytest.mark.parametrize(
+    ("x_total", "x_row"),
+    [
+        (8_000, "| 役員 | 8,000株 |"),
+        (12_000, "| 役員 | 12,000株 |"),
+        (
+            7_999,
+            "| 役員 | 7,999株（個人の合計と合わない、個人の合計：10,000株） |",
+        ),
+        (
+            12_001,
+            "| 役員 | 12,001株（個人の合計と合わない、個人の合計：10,000株） |",
+        ),
+    ],
+)
+def test_005_SPEC_07_a_total_far_from_the_persons_is_marked(tmp_path, x_total, x_row):
+    saveData(tmp_path, {"5801": SECTOR})
+    # 個人の合計は10,000株、人数は2人。印の線は差が2,000株を超えるとき。
+    saveNumbers(
+        tmp_path,
+        2026,
+        [
+            judge_builders.buildHolding(judge_builders.OFFICER_HOLDING, x_total),
+            judge_builders.buildHolding(judge_builders.OFFICER_HOLDING, 9_000, "A"),
+            judge_builders.buildHolding(judge_builders.OFFICER_HOLDING, 1_000, "B"),
+        ],
+    )
+
+    assert x_row in listChapterLines(tmp_path, "## 6.")

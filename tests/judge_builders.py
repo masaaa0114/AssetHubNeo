@@ -298,6 +298,24 @@ def buildContextXml(x_contextId, x_period, x_members=()):
     )
 
 
+def saveMaterial(x_dataDir, x_code, x_year, x_built):
+    """x_year 年3月期の書類から取り出した材料を、書類 ID「S〈年〉」で保存する。
+
+    x_built は buildSegmentFiling などが返す (読み取った書類, ZIP)。
+    """
+    p_fetchedAt = datetime(2026, 12, 22, 9, 0, tzinfo=JST)
+    p_document = material_store.MaterialDocument(
+        f"S{x_year}",
+        date(x_year, 3, 31),
+        None,
+        datetime(x_year, 6, 25, 15, 0, tzinfo=JST),
+        p_fetchedAt,
+        extraction.extractParts(*x_built),
+    )
+    with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
+        material_store.saveCompany(p_conn, x_code, [p_document])
+
+
 def buildReport(x_docId, x_code, x_year, **x_overrides):
     """書類の索引の、x_year 年3月期の有価証券報告書の行。"""
     p_row = edinet.DocumentRow(
