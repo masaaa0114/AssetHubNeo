@@ -9,17 +9,20 @@ import unicodedata
 from assethub.judge import extraction, material_store
 
 MDA = "経営者による分析"
-# 前の年も載せる部分。ほかは最新の年だけ。
+# 前の年も載せる部分。
 EVERY_YEAR_PARTS = ("事業の内容", "事業等のリスク", "経営方針", MDA)
 # 見出しと、その下に載せる保存上の部分。
-SECTIONS = (
-    *((part, (part,)) for part in EVERY_YEAR_PARTS),
+EVERY_YEAR_SECTIONS = tuple((part, (part,)) for part in EVERY_YEAR_PARTS)
+LATEST_ONLY_SECTIONS = (
     ("役員の状況と報酬", ("役員の状況", "役員の報酬")),
     ("大株主の状況", ("大株主の状況",)),
 )
+SECTIONS = EVERY_YEAR_SECTIONS + LATEST_ONLY_SECTIONS
 
+# 金額の単位。
+AMOUNT_UNITS = "兆億万千百円"
 # 項目の番号などの後ろに続く文字。数字と、金額の単位は含めない。
-FOLLOWING_TEXT = r"(?=[「『【]|[^\W\d兆億万千百円])"
+FOLLOWING_TEXT = rf"(?=[「『【]|[^\W\d{AMOUNT_UNITS}])"
 # NFKC で数字に変わるので、変える前に除く。
 CIRCLED_NUMBER = re.compile(r"[①-⑳]" + FOLLOWING_TEXT)
 ITEM_NUMBER = re.compile(r"^(?:\(\d{1,2}\)|\d{1,2}[.)])" + FOLLOWING_TEXT)
@@ -35,8 +38,8 @@ PERIOD = re.compile(
 )
 # 注の番号。「受注12億円」のような金額は除かない。
 NOTE_NUMBER = re.compile(
-    r"(?:※|\*|(?<![一-鿿])注)\)?\d{1,2}(?![\d.%兆億万千百円倍])"
-    r"(?:[,、]\d{1,2}(?![\d,.%兆億万千百円倍]))*"
+    rf"(?:※|\*|(?<![一-鿿])注)\)?\d{{1,2}}(?![\d.%倍{AMOUNT_UNITS}])"
+    rf"(?:[,、]\d{{1,2}}(?![\d,.%倍{AMOUNT_UNITS}]))*"
 )
 
 
@@ -71,7 +74,7 @@ def buildMaterialText(
     for index, material in enumerate(x_materials):
         p_label = formatPeriod(material)
         p_body += ["", f"## {p_label}"]
-        for heading, parts in SECTIONS if index == 0 else SECTIONS[:4]:
+        for heading, parts in SECTIONS if index == 0 else EVERY_YEAR_SECTIONS:
             p_lines = []
             for part in parts:
                 p_result = material.parts[part][0]
@@ -86,13 +89,18 @@ def buildMaterialText(
                         p_cutLabels.append(p_label)
                     p_found = p_kept
                 if part in p_seenLines:
-                    p_new = [x for x in p_found if x not in p_seenLines[part]]
-                    p_seenLines[part].update(p_found)
-                    p_found = p_new
+                    p_found = takeUnseenLines(p_found, p_seenLines[part])
                 p_lines += p_found
             p_body += ["", f"### {heading}", *(p_lines or ["（載せる行がない）"])]
     p_head = buildHead(x_code, x_name, x_materials, p_cutLabels)
     return "\n".join([*p_head, *p_body]) + "\n"
+
+
+def takeUnseenLines(x_lines: list[str], x_seenLines: set[str]) -> list[str]:
+    """新しい年にない行。x_lines は、次の年からは「ある行」になる。"""
+    p_unseen = [line for line in x_lines if line not in x_seenLines]
+    x_seenLines.update(x_lines)
+    return p_unseen
 
 
 def buildHead(
@@ -110,7 +118,7 @@ def buildHead(
         )
     if len(x_materials) > 1:
         p_older = "、".join(map(formatPeriod, x_materials[1:]))
-        p_latestOnly = "、".join(heading for heading, _ in SECTIONS[4:])
+        p_latestOnly = "、".join(heading for heading, _ in LATEST_ONLY_SECTIONS)
         p_omitted += [
             f"- {'、'.join(EVERY_YEAR_PARTS)}の、新しい年と同じ行: {p_older}",
             f"- {p_latestOnly}: {p_older}",
