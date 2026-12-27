@@ -449,7 +449,43 @@ def test_005_SPEC_23_the_price_is_caught_only_in_a_high_zone(
     p_price = "株価：900円、打診買い価格：1,000円"
     assert p_price in p_explanation.reasons
     assert (p_price in p_explanation.caught) is x_isCaught
-    assert p_explanation.caught[:2] == ("5段階評価：C", "B-310：満たす")
+    assert p_explanation.caught[0] == "5段階評価：C"
+
+
+def test_005_AC_20_04_a_met_B_310_is_a_reason_but_not_caught(tmp_path):
+    p_evaluation = withZone(buildCase(tmp_path), "買い")
+    p_assessment = buildSavedAssessment("B")
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+
+    p_explanation = explain(p_evaluation, p_assessment, p_verdict)
+
+    assert p_verdict.kind == "見送り"
+    assert "B-310：満たす" in p_explanation.reasons
+    assert p_explanation.caught == ("5段階評価：B",)
+
+
+@pytest.mark.parametrize(
+    ("x_total", "x_failedSafety"),
+    [
+        (judging.NOT_MET, ()),
+        (judging.UNDETERMINABLE, ()),
+        (judging.MET, ("BS-1",)),
+    ],
+)
+def test_005_AC_20_04_a_B_310_with_a_problem_is_caught(
+    tmp_path, x_total, x_failedSafety
+):
+    p_evaluation = withFailedSafety(
+        buildCase(tmp_path, x_total=x_total), x_failedSafety
+    )
+    p_assessment = buildSavedAssessment("B")
+    p_verdict = decide(tmp_path, p_evaluation, p_assessment)
+
+    p_explanation = explain(p_evaluation, p_assessment, p_verdict)
+
+    assert p_verdict.kind == "見送り"
+    assert p_explanation.reasons[1].startswith(f"B-310：{x_total}")
+    assert p_explanation.reasons[1] in p_explanation.caught
 
 
 def test_005_SPEC_23_a_waiting_company_shows_the_target_price(tmp_path):
