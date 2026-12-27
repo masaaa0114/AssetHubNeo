@@ -14,6 +14,7 @@ from assethub.clock import JST
 from assethub.data import documents, xbrl
 from assethub.data import service as data_service
 from assethub.integrations import edinet
+from assethub.judge import extraction, material_store
 from assethub.judge import service as judge_service
 from tests import builders, evaluate_builders
 
@@ -454,6 +455,22 @@ def buildQualitative(x_code, **x_overrides):
     }
     p_content.update(x_overrides)
     return p_content
+
+
+def buildYearMaterial(x_year, x_texts):
+    """x_year 年3月期の、訂正を重ねた後の1年度分。
+
+    x_texts は {部分の名前: 文章}。ない部分は「取り出せない」。
+    """
+    p_docId = f"S{x_year}"
+    p_parts = {}
+    for part in TEXT_ELEMENTS:
+        if part in x_texts:
+            p_result = extraction.PartResult(extraction.AVAILABLE, "", x_texts[part])
+        else:
+            p_result = extraction.buildUnavailable("該当の要素がない")
+        p_parts[part] = (p_result, p_docId)
+    return material_store.YearMaterial(date(x_year, 3, 31), p_docId, p_parts)
 
 
 def saveSectorCompany(
