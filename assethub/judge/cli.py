@@ -11,7 +11,7 @@ from assethub.clock import SystemClock
 from assethub.data import service as data_service
 from assethub.data import store
 from assethub.integrations.http import buildOpener
-from assethub.judge import fetching, sectors, service
+from assethub.judge import fetching, qualitative, sectors, service
 from assethub.masking import mask
 
 # `.env`、config/、context/、data/ はリポジトリの直下
@@ -19,7 +19,9 @@ from assethub.masking import mask
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND_LINE = (
     "python -m assethub judge list <業種名>\n"
-    "        python -m assethub judge fetch <証券コード>..."
+    "        python -m assethub judge fetch <証券コード>...\n"
+    "        python -m assethub judge save-draft <証券コード>\n"
+    "        python -m assethub judge confirm <証券コード>"
 )
 USAGE = f"使い方: {COMMAND_LINE}"
 NOT_SAVED = (
@@ -45,6 +47,12 @@ def main(
         p_fetchDeps = buildFetchDeps() if x_deps is None else x_deps
         return runFetch(p_fetchDeps, x_argv[1:])
     p_deps = buildDeps() if x_deps is None else x_deps
+    if x_argv[0] == "save-draft":
+        p_problems = service.runSaveDraft(p_deps, x_argv[1])
+        return showResult(p_deps, x_argv[1], service.SAVE_DRAFT, p_problems)
+    if x_argv[0] == "confirm":
+        p_problems = service.runConfirm(p_deps, x_argv[1])
+        return showResult(p_deps, x_argv[1], service.CONFIRM, p_problems)
     return runList(p_deps, sectors.findSector(x_argv[1]))
 
 
@@ -52,13 +60,15 @@ def findUsageError(x_argv: list[str]) -> str | None:
     """書き方の誤りの理由。誤りがなければ None。"""
     if not x_argv:
         return "命令の語がない"
-    if x_argv[0] not in ("list", "fetch"):
+    if x_argv[0] not in ("list", "fetch", "save-draft", "confirm"):
         return f"知らない命令の語: {x_argv[0]}"
     p_args = x_argv[1:]
     if any(p_arg.startswith("-") for p_arg in p_args):
         return "- で始まる指定はない"
     if x_argv[0] == "fetch":
         return None if p_args else "証券コードを指定してください"
+    if x_argv[0] in ("save-draft", "confirm"):
+        return None if len(p_args) == 1 else "証券コードを1つ指定してください"
     if len(p_args) != 1:
         return "業種名を1つ指定してください"
     if sectors.findSector(p_args[0]) is None:
@@ -101,6 +111,22 @@ def runFetch(x_deps: data_service.Deps, x_codes: list[str]) -> int:
         print(f"結果を書けない: {p_run.writeError}", file=sys.stderr)
         return 1
     return 1 if any(company.failures for company in p_run.companies) else 0
+
+
+def showResult(
+    x_deps: service.Deps,
+    x_code: str,
+    x_command: service.QualitativeCommand,
+    x_problems: tuple[qualitative.FieldProblem, ...],
+) -> int:
+    """保存か確定の結果を出す。失敗は、ファイル名、欄の名前、理由。"""
+    for problem in x_problems:
+        print(service.describeProblem(x_code, x_command, problem), file=sys.stderr)
+    if x_problems:
+        return 1
+    p_path = qualitative.getQualitativePath(x_deps.dataDir, x_code)
+    print(f"{x_command.done}をしました: {p_path}")
+    return 0
 
 
 def runList(x_deps: service.Deps, x_sector: str) -> int:
