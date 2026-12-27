@@ -13,9 +13,11 @@ from assethub.evaluate import markdown
 from assethub.judge import (
     company_report,
     criteria,
+    history,
     material_store,
     qualitative,
     service,
+    summary_report,
     verdict,
 )
 from tests import evaluate_builders, judge_builders
@@ -1402,3 +1404,286 @@ def test_005_SPEC_25_an_unreadable_assessment_is_not_shown_as_waiting(tmp_path):
     p_chapter = findChapter(p_report, "## 8.")
     assert "  - フィルター②：読み取れない" in p_chapter.splitlines()
     assert "確定待ち" not in p_chapter
+
+
+SUMMARY_HEADER = (
+    "| 証券コード | 社名 | 業種 | 区分 | 5段階評価 | 仮の結果 | 株価 | 打診買い価格 |"
+    " 割安度 | 印 | 失敗の理由 |"
+)
+NO_TARGETS = "このセクターに投資対象なし"
+
+
+def buildSummaryText(x_dataDir, *x_codes):
+    return summary_report.buildSummary(runJudge(x_dataDir, *x_codes))
+
+
+def listSummaryCells(x_summary, x_code):
+    """会社の表の、x_code の行の欄。{列の名前: 文字}。"""
+    p_lines = findChapter(x_summary, "## 会社の一覧").splitlines()
+    [p_line] = [line for line in p_lines if line.startswith(f"| {x_code} |")]
+    p_names, p_cells = (
+        line.removeprefix("| ").removesuffix(" |").split(" | ")
+        for line in (SUMMARY_HEADER, p_line)
+    )
+    return dict(zip(p_names, p_cells, strict=True))
+
+
+def saveVerdicts(x_dataDir, x_folder, x_text):
+    p_folder = x_dataDir / "judge" / "runs" / x_folder
+    p_folder.mkdir(parents=True)
+    (p_folder / "verdicts.json").write_text(x_text, encoding="utf-8")
+
+
+def test_005_SPEC_29_the_summary_has_the_counts_the_table_and_the_appendix(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    p_company = runJudge(tmp_path, "5801").companies[0]
+    p_close = int(p_company.evaluation.valuation.tentative.value) - 1
+    saveClose(tmp_path, "5801", p_close)
+
+    p_summary = buildSummaryText(tmp_path, "5801")
+
+    assert p_summary.startswith("# 全体の一覧\n")
+    p_heading = findChapter(p_summary, "").splitlines()
+    for line in (
+        "- 実行日時：2026-12-27T10:30:15+09:00",
+        "- 指定した証券コード：5801",
+        "- 成功1件",
+        "- 失敗0件",
+        "- 読み取りの問題0件",
+    ):
+        assert line in p_heading
+    assert listHeadings(p_summary) == [
+        "## 会社の一覧",
+        "## 業種ごとの「投資対象」",
+        "## 区分の変化",
+        "## 取得の命令",
+        "## ルールの版と読み取りの問題",
+        "## 付記 rules-params.yaml の全文",
+    ]
+    assert SUMMARY_HEADER in p_summary.splitlines()
+    p_cells = listSummaryCells(p_summary, "5801")
+    p_valuation = runJudge(tmp_path, "5801").companies[0].evaluation.valuation
+    assert p_cells["社名"] == "架空の5801社"
+    assert p_cells["業種"] == SECTOR
+    assert (p_cells["区分"], p_cells["5段階評価"]) == ("投資対象", "A")
+    assert p_cells["仮の結果"] == "-"
+    assert p_cells["株価"] == f"{p_close}円"
+    assert p_cells["打診買い価格"] == markdown.formatFigure(
+        p_valuation.tentative, "1株の価値"
+    )
+    assert p_cells["割安度"].endswith("％")
+    assert (p_cells["印"], p_cells["失敗の理由"]) == ("-", "-")
+    p_chapter = findChapter(p_summary, "## ルールの版").splitlines()
+    assert any(line.startswith("- ルールの版：") for line in p_chapter)
+    assert "- 読み取りの問題なし" in p_chapter
+    assert findChapter(p_summary, "## 取得の命令").splitlines()[-1] == "なし"
+    p_text = (tmp_path / "context" / "rules-params.yaml").read_text(encoding="utf-8")
+    assert f"```yaml\n{p_text.rstrip()}\n```" in findChapter(p_summary, "## 付記")
+
+
+def test_005_AC_17_01_the_summary_marks_a_newer_period_with_both_dates(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveQualitative(tmp_path, "5801", confirmed_period_end="2025-03-31")
+
+    p_cells = listSummaryCells(buildSummaryText(tmp_path, "5801"), "5801")
+
+    assert (p_cells["区分"], p_cells["5段階評価"]) == ("見送り", "B")
+    assert p_cells["印"] == (
+        "確定の後に新しい決算がある（確定したときの決算期：2025-03-31、"
+        "保存した直近の決算期：2026-03-31）、確定していない新しい下書きがある"
+    )
+
+
+def test_005_AC_23_01_targets_are_ordered_by_discount_with_their_ratings(tmp_path):
+    p_priceRule = evaluate_builders.buildPriceRule().replace(
+        "tentative_ratio: 0.75", "tentative_ratio: 0.9"
+    )
+    judge_builders.saveJudgeContext(
+        tmp_path / "context",
+        x_evaluateChanges={
+            "B-310": "{pass_rate: 0.01, min_judged: 1}",
+            "B-501": p_priceRule,
+        },
+    )
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        for code in ("5801", "5802"):
+            judge_builders.savePricedCompany(p_conn, code, SECTOR)
+    saveConfirmed(tmp_path, "5801", "S")
+    saveConfirmed(tmp_path, "5802", "A")
+    p_fair = runJudge(tmp_path, "5801").companies[0].evaluation.valuation.fair.value
+    saveClose(tmp_path, "5801", round(p_fair * Decimal("0.8")))
+    saveClose(tmp_path, "5802", round(p_fair * Decimal("0.6")))
+
+    p_summary = buildSummaryText(tmp_path, "5801", "5802")
+
+    p_lines = findChapter(p_summary, "## 業種ごとの").splitlines()
+    assert p_lines[p_lines.index(f"### {SECTOR}") :] == [
+        f"### {SECTOR}",
+        "",
+        "1. 架空の5802社（5802）：5段階評価 A、割安度 40.0％",
+        "2. 架空の5801社（5801）：5段階評価 S、割安度 20.0％",
+    ]
+    assert listSummaryCells(p_summary, "5801")["割安度"] == "20.0％"
+    assert NO_TARGETS not in p_summary
+
+
+def test_005_AC_23_02_a_sector_of_rejected_companies_has_no_targets(tmp_path):
+    p_codes = ("5801", "5802", "5803")
+    saveData(tmp_path, dict.fromkeys(p_codes, SECTOR))
+    for code in p_codes:
+        saveConfirmed(tmp_path, code, "C")
+
+    p_summary = buildSummaryText(tmp_path, *p_codes)
+
+    p_lines = findChapter(p_summary, "## 業種ごとの").splitlines()
+    assert f"{NO_TARGETS}（{SECTOR}）" in p_lines
+
+
+def test_005_SPEC_28_a_waiting_sector_is_not_said_to_have_no_targets(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR, "5802": SECTOR})
+    saveConfirmed(tmp_path, "5801", "C")
+
+    p_summary = buildSummaryText(tmp_path, "5801", "5802")
+
+    assert NO_TARGETS not in p_summary
+    assert "## 業種ごとの「投資対象」" not in listHeadings(p_summary)
+
+
+def test_005_AC_25_02_without_a_previous_result_the_summary_says_so(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+
+    p_summary = buildSummaryText(tmp_path, "5801")
+
+    p_lines = findChapter(p_summary, "## 区分の変化").splitlines()
+    assert p_lines[2:] == ["比べる前の結果がない"]
+
+
+def test_005_AC_25_03_unchanged_verdicts_are_said_to_be_unchanged(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR, "5802": SECTOR})
+    p_first = runJudge(tmp_path, "5801", "5802")
+    saveVerdicts(
+        tmp_path,
+        "2026-12-01_100000",
+        history.buildVerdictsFile(
+            p_first.evaluateRun.startedAt,
+            p_first.evaluateRun.rules.versions,
+            p_first.companies,
+        ),
+    )
+
+    p_summary = buildSummaryText(tmp_path, "5801", "5802")
+
+    p_lines = findChapter(p_summary, "## 区分の変化").splitlines()
+    assert p_lines[2:] == ["区分が変わった会社なし"]
+
+
+def test_005_SPEC_30_changes_new_skipped_and_unreadable_results_are_listed(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR, "5802": SECTOR})
+    p_content = {
+        "started_at": "2026-12-01T10:00:00+09:00",
+        "rules": {"rules-params.yaml": "1", "buffett-analysis.md": None},
+        "verdicts": {"5801": "投資対象"},
+    }
+    saveVerdicts(tmp_path, "2026-12-01_100000", json.dumps(p_content))
+    saveVerdicts(tmp_path, "2026-12-02_100000", "{")
+
+    p_summary = buildSummaryText(tmp_path, "5801", "5802", "9999")
+
+    p_lines = findChapter(p_summary, "## 区分の変化").splitlines()
+    [p_change] = [line for line in p_lines if line.startswith("| 5801 |")]
+    assert p_change.startswith(
+        "| 5801 | 架空の5801社 | 投資対象 | 判定できない |"
+        " 2026-12-01T10:00:00+09:00 | 2026-12-27T10:30:15+09:00 |"
+        " rules-params.yaml 1、buffett-analysis.md 版を読み取れない |"
+    )
+    assert "rules-comparison.md " in p_change
+    assert "- 架空の5802社（5802）：前の結果がない" in p_lines
+    assert "- 9999：比べない（一覧にない）" in p_lines
+    assert (
+        "- 読めない前の結果：2026-12-02_100000（verdicts.json を JSON として読めない）"
+    ) in p_lines
+
+
+def test_005_SPEC_03_failed_companies_are_listed_with_the_fetch_command(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveIncompleteCompany(tmp_path, "5802", x_hasFinancials=False)
+
+    p_summary = buildSummaryText(tmp_path, "5801", "5802", "9999")
+
+    p_heading = findChapter(p_summary, "").splitlines()
+    assert "- 成功1件" in p_heading
+    assert "- 失敗2件" in p_heading
+    p_lacking = listSummaryCells(p_summary, "5802")
+    assert p_lacking["区分"] == "判定できない（データ不足）"
+    assert p_lacking["失敗の理由"] == "保存した財務がない"
+    for name in ("5段階評価", "仮の結果", "株価", "打診買い価格", "割安度", "印"):
+        assert p_lacking[name] == "-"
+    p_unlisted = listSummaryCells(p_summary, "9999")
+    assert (p_unlisted["社名"], p_unlisted["区分"]) == ("-", "-")
+    assert p_unlisted["失敗の理由"] == "一覧にない"
+    p_lines = findChapter(p_summary, "## 取得の命令").splitlines()
+    assert p_lines[2:] == ["- 架空の5802社（5802）：python -m assethub data fetch 5802"]
+
+
+def test_005_SPEC_03_an_unconfirmed_company_shows_the_provisional_result(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+
+    p_company = runJudge(tmp_path, "5801").companies[0]
+    p_cells = listSummaryCells(buildSummaryText(tmp_path, "5801"), "5801")
+
+    assert p_cells["区分"] == "判定できない（確定待ち）"
+    assert p_cells["5段階評価"] == "-"
+    p_provisional = p_company.verdict.provisional
+    p_total = p_provisional.totalReason or f"B-310：{p_provisional.total}"
+    p_zone = p_provisional.zoneReason or p_provisional.zone
+    assert p_cells["仮の結果"] == f"{p_total}、価格の区分：{p_zone}"
+
+
+def test_005_SPEC_16_an_unreadable_assessment_is_a_reading_problem(tmp_path):
+    saveData(tmp_path, {"5801": SECTOR})
+    judge_builders.saveYaml(
+        judge_builders.getQualitativePath(tmp_path, "5801"), "rating: ["
+    )
+
+    p_summary = buildSummaryText(tmp_path, "5801")
+
+    p_heading = findChapter(p_summary, "").splitlines()
+    assert "- 失敗0件" in p_heading
+    assert "- 読み取りの問題1件" in p_heading
+    p_cells = listSummaryCells(p_summary, "5801")
+    assert p_cells["区分"] == "判定できない（定性評価ファイルを読めない）"
+    p_lines = findChapter(p_summary, "## ルールの版").splitlines()
+    assert "- 定性評価ファイルを読めない（5801.yaml: 読めない）" in p_lines
+
+
+@pytest.mark.parametrize(
+    ("x_broken", "x_problem"),
+    [
+        ("C-201", "ルールを読み取れない（context/rules-params.yaml、C-201）"),
+        (
+            "rules-params.yaml",
+            "ルールを読み取れない（context/rules-params.yaml、全部）",
+        ),
+        ("rules-comparison.md", "版を読み取れない（context/rules-comparison.md）"),
+    ],
+)
+def test_005_SPEC_29_each_rule_problem_is_listed_once(tmp_path, x_broken, x_problem):
+    saveData(tmp_path, {"5801": SECTOR})
+    saveSafetyRule(tmp_path)
+    if x_broken == "C-201":
+        saveData(tmp_path, {}, {"C-201": None})
+        saveSafetyRule(tmp_path)
+    elif x_broken == "rules-params.yaml":
+        (tmp_path / "context" / x_broken).write_text("a: [", encoding="utf-8")
+    else:
+        (tmp_path / "context" / x_broken).unlink()
+
+    p_summary = buildSummaryText(tmp_path, "5801")
+
+    p_lines = findChapter(p_summary, "## ルールの版").splitlines()
+    assert p_lines[3:] == [f"- {x_problem}"]
+    assert "- 読み取りの問題1件" in findChapter(p_summary, "").splitlines()
+    assert listSummaryCells(p_summary, "5801")["区分"].startswith(
+        "ルールを読み取れない（"
+    )
