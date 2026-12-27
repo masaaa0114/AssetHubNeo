@@ -295,20 +295,18 @@ def concludeSectors(x_companies):
             p_sectors.setdefault(company.sector, []).append(company)
     p_outcomes = []
     for sector, companies in p_sectors.items():
-        p_targets = [
-            each
-            for each in companies
-            if each.verdict is not None and each.verdict.kind == TARGET
-        ]
+        p_targets = [each for each in companies if kindOf(each) == TARGET]
         # 並べ替えは安定なので、同じ割安度は指定の順。
         p_targets.sort(key=discountOf, reverse=True)
-        p_hasNoTargets = all(
-            each.verdict is not None and each.verdict.kind == REJECTED
-            for each in companies
-        )
+        p_hasNoTargets = all(kindOf(each) == REJECTED for each in companies)
         p_codes = tuple(each.code for each in p_targets)
         p_outcomes.append(SectorOutcome(sector, p_codes, p_hasNoTargets))
     return tuple(p_outcomes)
+
+
+def kindOf(x_company):
+    """区分。出せない失敗の会社は None。"""
+    return None if x_company.verdict is None else x_company.verdict.kind
 
 
 def discountOf(x_company):
