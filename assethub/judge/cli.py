@@ -163,10 +163,13 @@ def runAnalysis(x_deps: service.Deps, x_codes: list[str]) -> int:
             print(f"取得の命令: {company.fetchCommand()}")
     if p_run.folder is not None:
         print(f"結果のフォルダ: {p_run.folder}")
+    p_problems = summary_report.listReadingProblems(p_run)
+    for problem in p_problems:
+        print(problem, file=sys.stderr)
     if p_run.writeError is not None:
         print(f"結果を書けない: {p_run.writeError}", file=sys.stderr)
         return 1
-    return 1 if p_failed or summary_report.listReadingProblems(p_run) else 0
+    return 1 if p_failed or p_problems else 0
 
 
 def runQualitative(
