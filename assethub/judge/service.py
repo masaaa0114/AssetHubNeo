@@ -37,6 +37,7 @@ from assethub.judge.verdict import Verdict
 from assethub.logs import DayLog
 
 FILE_TIME_FORMAT = "%Y-%m-%d_%H%M%S"
+RUN_PLACE = "judge run"
 
 
 @dataclass(frozen=True)
@@ -115,13 +116,50 @@ class JudgeRun:
 
 
 def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
+    """古いログを消し、分析して結果のフォルダを書き、ログを残す。
+
+    ログには、始め、終わり、会社の成功と失敗、中断を残す（005-SPEC-31）。
+    """
+    p_log = buildLog(x_deps)
+    p_log.deleteOld()
+    p_log.info(RUN_PLACE, f"始め: 指定 {'、'.join(dict.fromkeys(x_codes))}")
+    try:
+        p_run = writeAnalysis(x_deps, x_codes, p_log)
+    except KeyboardInterrupt:
+        p_log.warning(RUN_PLACE, evaluate_service.INTERRUPTED)
+        raise
+    except Exception as p_err:
+        p_log.error(RUN_PLACE, evaluate_service.describeUnexpected(p_err))
+        raise
+    logRun(p_log, p_run)
+    return p_run
+
+
+def logRun(x_log: evaluate_service.SafeLog, x_run: JudgeRun) -> None:
+    """会社の成功と失敗、書けない理由、実行の終わり。"""
+    p_failedCount = 0
+    for company in x_run.companies:
+        if company.failureReasons:
+            p_failedCount += 1
+            x_log.error(company.code, "、".join(company.failureReasons))
+        else:
+            x_log.info(company.code, "分析 成功")
+    if x_run.writeError is not None:
+        x_log.error("結果の書き込み", x_run.writeError)
+    p_successCount = len(x_run.companies) - p_failedCount
+    x_log.info(RUN_PLACE, f"終わり: 成功{p_successCount}件、失敗{p_failedCount}件")
+
+
+def writeAnalysis(
+    x_deps: Deps, x_codes: list[str], x_log: evaluate_service.SafeLog
+) -> JudgeRun:
     """分析して、結果のフォルダを書く（005-SPEC-29）。
 
     保存データを開けないときは、何も書かない（005-SPEC-03）。
     結果を書けないときは、理由を writeError に入れて返す。
     """
     p_runsDir = getRunsDir(x_deps.dataDir)
-    evaluate_service.removeLeftovers(p_runsDir, buildLog(x_deps))
+    evaluate_service.removeLeftovers(p_runsDir, x_log)
     p_run = runJudge(x_deps, x_codes)
     if isUnopened(p_run):
         return p_run

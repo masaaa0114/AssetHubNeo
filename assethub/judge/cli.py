@@ -11,6 +11,7 @@ from assethub import config, db
 from assethub.clock import SystemClock
 from assethub.data import service as data_service
 from assethub.data import store
+from assethub.evaluate import service as evaluate_service
 from assethub.integrations.http import buildOpener
 from assethub.judge import (
     drafting,
@@ -156,7 +157,12 @@ def runAnalysis(x_deps: service.Deps, x_codes: list[str]) -> int:
 
     ルールと定性評価ファイルの読み取りの問題は、標準エラーに1件1行で出す。
     """
-    p_run = service.analyzeAndWrite(x_deps, x_codes)
+    try:
+        p_run = service.analyzeAndWrite(x_deps, x_codes)
+    except KeyboardInterrupt:
+        # 書きかけの一時フォルダは、書く側が消している（005-SPEC-29）。
+        print(evaluate_service.INTERRUPTED, file=sys.stderr)
+        return 1
     p_failed = [each for each in p_run.companies if each.failureReasons]
     print(f"成功{len(p_run.companies) - len(p_failed)}件、失敗{len(p_failed)}件")
     for company in p_failed:
