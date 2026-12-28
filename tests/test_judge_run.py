@@ -1,16 +1,20 @@
-"""005: `judge run` の分析の流れ（`service.runJudge`）。"""
+"""005: `judge run` の分析の流れ（`service.runJudge`）と、命令と結果のフォルダ。"""
 
+import ast
 import json
 import socket
+import time
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from assethub import config, db
-from assethub.evaluate import markdown
+from assethub.evaluate import markdown, overview_report
 from assethub.judge import (
+    cli,
     company_report,
     criteria,
     history,
@@ -1691,3 +1695,419 @@ def test_005_SPEC_29_each_rule_problem_is_listed_once(tmp_path, x_broken, x_prob
     assert listSummaryCells(p_summary, "5801")["区分"].startswith(
         "ルールを読み取れない（"
     )
+
+
+FIRST_TIME = datetime(2026, 12, 27, 10, 30, 15, tzinfo=evaluate_builders.NOW.tzinfo)
+SECOND_TIME = datetime(2026, 12, 27, 11, 45, 20, tzinfo=evaluate_builders.NOW.tzinfo)
+THIRD_TIME = datetime(2026, 12, 27, 12, 50, 25, tzinfo=evaluate_builders.NOW.tzinfo)
+FIRST_FOLDER = "2026-12-27_103015"
+SECOND_FOLDER = "2026-12-27_114520"
+THIRD_FOLDER = "2026-12-27_125025"
+
+
+def runCommand(x_dataDir, *x_args, x_now=FIRST_TIME):
+    """`judge run` の命令。終了コードを返す。"""
+    p_deps = judge_builders.buildJudgeDeps(x_dataDir, x_now)
+    return cli.main(["run", *x_args], p_deps)
+
+
+def getRunsDir(x_dataDir):
+    return x_dataDir / "judge" / "runs"
+
+
+def listRunNames(x_dataDir):
+    p_runsDir = getRunsDir(x_dataDir)
+    if not p_runsDir.is_dir():
+        return []
+    return sorted(path.name for path in p_runsDir.iterdir())
+
+
+def readResult(x_dataDir, x_folder, x_name):
+    return (getRunsDir(x_dataDir) / x_folder / x_name).read_text(encoding="utf-8")
+
+
+def saveCleanData(x_dataDir, x_companies=None):
+    """読み取りの問題がないルールと、会社の財務と株価。"""
+    saveData(x_dataDir, x_companies or {"5801": SECTOR})
+    saveSafetyRule(x_dataDir)
+
+
+def test_005_AC_03_03_one_company_gets_a_report_and_a_verdict_without_ranks(
+    tmp_path, capsys
+):
+    saveCleanData(tmp_path)
+
+    p_exitCode = runCommand(tmp_path, "5801")
+
+    assert p_exitCode == 0
+    p_folder = getRunsDir(tmp_path) / FIRST_FOLDER
+    assert listRunNames(tmp_path) == [FIRST_FOLDER]
+    assert sorted(path.name for path in p_folder.iterdir()) == [
+        "company-5801.md",
+        "comparison.md",
+        "summary.md",
+        "verdicts.json",
+    ]
+    p_report = readResult(tmp_path, FIRST_FOLDER, "company-5801.md")
+    assert listHeadings(p_report) == [*CHAPTERS, *APPENDICES]
+    assert "- 区分：判定できない" in p_report
+    assert "- 他社より優れている点：比べる相手がない" in p_report
+    assert "| 順位 |" not in readResult(tmp_path, FIRST_FOLDER, "comparison.md")
+    p_verdicts = json.loads(readResult(tmp_path, FIRST_FOLDER, "verdicts.json"))
+    assert p_verdicts["verdicts"] == {"5801": "判定できない"}
+    p_output = capsys.readouterr()
+    assert p_output.out.splitlines() == [
+        "成功1件、失敗0件",
+        f"結果のフォルダ: {p_folder}",
+    ]
+    assert p_output.err == ""
+
+
+def test_005_SPEC_29_the_folder_has_the_summary_the_comparison_and_the_reports(
+    tmp_path,
+):
+    saveCleanData(tmp_path, {"5801": SECTOR, "5802": SECTOR})
+
+    runCommand(tmp_path, "5801", "5802")
+
+    p_comparison = readResult(tmp_path, FIRST_FOLDER, "comparison.md")
+    p_run = runJudge(tmp_path, "5801", "5802")
+    assert p_comparison == overview_report.buildComparison(p_run.evaluateRun)
+    p_summary = readResult(tmp_path, FIRST_FOLDER, "summary.md")
+    assert p_summary.startswith("# 全体の一覧\n")
+    for code in ("5801", "5802"):
+        p_report = readResult(tmp_path, FIRST_FOLDER, f"company-{code}.md")
+        assert p_report.startswith(f"# 架空の{code}社（{code}）\n")
+
+
+def test_005_SPEC_29_the_qualitative_files_are_copied_as_they_were_read(tmp_path):
+    saveCleanData(tmp_path, {"5801": SECTOR, "5803": SECTOR})
+    saveIncompleteCompany(tmp_path, "5802", x_hasFinancials=False)
+    p_paths = [saveQualitative(tmp_path, code) for code in ("5801", "5802", "5804")]
+    # 改行の形や BOM も、そのまま写す。
+    p_paths[0].write_bytes(b"\xef\xbb\xbf" + p_paths[0].read_bytes() + b"# memo\n")
+
+    runCommand(tmp_path, "5801", "5802", "5803")
+
+    p_copyDir = getRunsDir(tmp_path) / FIRST_FOLDER / "qualitative"
+    # 指定していない会社と、定性評価ファイルがない会社の写しはない。
+    assert listFiles(p_copyDir) == {
+        p_path.name: p_path.read_bytes() for p_path in p_paths[:2]
+    }
+
+
+def test_005_SPEC_29_a_code_with_a_path_copies_no_file_outside(tmp_path):
+    saveCleanData(tmp_path)
+    judge_builders.saveYaml(tmp_path / "judge" / "outside.yaml", "架空: 外のファイル")
+
+    runCommand(tmp_path, "5801", "../outside")
+
+    p_folder = getRunsDir(tmp_path) / FIRST_FOLDER
+    assert p_folder.is_dir()
+    assert not (p_folder / "qualitative").exists()
+    assert not (getRunsDir(tmp_path) / "outside.yaml").exists()
+
+
+def test_005_AC_09_01_reconfirmed_texts_keep_the_tables_of_the_written_report(
+    tmp_path,
+):
+    savePricedData(tmp_path)
+    saveSafetyRule(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    runCommand(tmp_path, "5801")
+    p_content = buildContent("A")
+    p_content["overview"] = "営業利益は999兆円。株価は1円が妥当。"
+    p_content["finance"] = {"comment": "赤字が続く。", "management": "借金が多い。"}
+
+    remakeDraft(tmp_path, "5801", p_content)
+    confirmDraft(tmp_path, "5801")
+    runCommand(tmp_path, "5801", x_now=SECOND_TIME)
+
+    p_first, p_second = (
+        readResult(tmp_path, folder, "company-5801.md")
+        for folder in (FIRST_FOLDER, SECOND_FOLDER)
+    )
+    assert "999兆円" in p_second
+    # 28項目の表と、3つの価格。
+    for start, mark in (("## 6.", "| BS-"), ("## 8.", "円")):
+        p_firstLines, p_secondLines = (
+            [line for line in findChapter(each, start).splitlines() if mark in line]
+            for each in (p_first, p_second)
+        )
+        assert p_firstLines
+        assert p_firstLines == p_secondLines
+
+
+def test_005_AC_24_01_a_second_run_keeps_the_first_result_and_its_copy(tmp_path):
+    savePricedData(tmp_path)
+    saveSafetyRule(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    runCommand(tmp_path, "5801")
+    p_firstDir = getRunsDir(tmp_path) / FIRST_FOLDER
+    p_before = listFiles(p_firstDir)
+
+    remakeDraft(tmp_path, "5801", buildContent("C"))
+    confirmDraft(tmp_path, "5801")
+    # 同じ秒の2回目は、末尾に番号が付く。
+    runCommand(tmp_path, "5801")
+
+    assert listRunNames(tmp_path) == [FIRST_FOLDER, f"{FIRST_FOLDER}-2"]
+    assert listFiles(p_firstDir) == p_before
+    p_kinds = [
+        json.loads(readResult(tmp_path, folder, "verdicts.json"))["verdicts"]["5801"]
+        for folder in listRunNames(tmp_path)
+    ]
+    assert p_kinds[0] in ("投資対象", "価格待ち")
+    assert p_kinds[1] == "見送り"
+    p_copyDir = getRunsDir(tmp_path) / f"{FIRST_FOLDER}-2" / "qualitative"
+    assert (p_copyDir / "5801.yaml").read_bytes() != p_before["qualitative/5801.yaml"]
+
+
+@pytest.mark.parametrize("x_name", ["comparison.md", "company-5801.md", "5801.yaml"])
+def test_005_AC_24_02_an_interrupted_run_leaves_only_the_earlier_results(
+    tmp_path, monkeypatch, x_name
+):
+    saveCleanData(tmp_path)
+    saveQualitative(tmp_path, "5801")
+    runCommand(tmp_path, "5801")
+    p_before = listFiles(tmp_path)
+    p_writeText, p_writeBytes = Path.write_text, Path.write_bytes
+
+    def interruptText(self, *x_args, **x_kwargs):
+        if self.name == x_name:
+            raise KeyboardInterrupt
+        return p_writeText(self, *x_args, **x_kwargs)
+
+    def interruptBytes(self, x_data):
+        if self.name == x_name:
+            raise KeyboardInterrupt
+        return p_writeBytes(self, x_data)
+
+    monkeypatch.setattr(Path, "write_text", interruptText)
+    monkeypatch.setattr(Path, "write_bytes", interruptBytes)
+    p_deps = judge_builders.buildJudgeDeps(tmp_path, SECOND_TIME)
+
+    with pytest.raises(KeyboardInterrupt):
+        service.analyzeAndWrite(p_deps, ["5801"])
+
+    assert listRunNames(tmp_path) == [FIRST_FOLDER]
+    assert listFiles(tmp_path) == p_before
+
+
+def test_005_SPEC_29_a_leftover_temporary_folder_is_removed(tmp_path):
+    saveCleanData(tmp_path)
+    p_leftover = getRunsDir(tmp_path) / ".tmp-abc"
+    p_leftover.mkdir(parents=True)
+    (p_leftover / "summary.md").write_text("書きかけ", encoding="utf-8")
+
+    runCommand(tmp_path, "5801")
+
+    assert listRunNames(tmp_path) == [FIRST_FOLDER]
+
+
+def test_005_SPEC_29_a_result_that_cannot_be_written_is_reported(
+    tmp_path, monkeypatch, capsys
+):
+    saveCleanData(tmp_path)
+
+    def refuseRename(self, x_target):
+        raise PermissionError("架空の拒否")
+
+    monkeypatch.setattr(Path, "rename", refuseRename)
+
+    p_exitCode = runCommand(tmp_path, "5801")
+
+    assert p_exitCode == 1
+    assert listRunNames(tmp_path) == []
+    p_output = capsys.readouterr()
+    assert p_output.err == "結果を書けない: PermissionError: 架空の拒否\n"
+    assert p_output.out.splitlines() == ["成功1件、失敗0件"]
+
+
+def test_005_SPEC_29_failed_companies_give_the_fetch_command_and_exit_1(
+    tmp_path, capsys
+):
+    saveCleanData(tmp_path)
+    saveIncompleteCompany(tmp_path, "5802", x_hasFinancials=False)
+
+    p_exitCode = runCommand(tmp_path, "9999", "5802", "5801")
+
+    assert p_exitCode == 1
+    p_folder = getRunsDir(tmp_path) / FIRST_FOLDER
+    assert capsys.readouterr().out.splitlines() == [
+        "成功1件、失敗2件",
+        "失敗: 9999 一覧にない",
+        "失敗: 5802 保存した財務がない",
+        "取得の命令: python -m assethub data fetch 5802",
+        f"結果のフォルダ: {p_folder}",
+    ]
+    assert sorted(path.name for path in p_folder.glob("company-*.md")) == [
+        "company-5801.md"
+    ]
+
+
+@pytest.mark.parametrize("x_broken", ["rule", "qualitative"])
+def test_005_SPEC_17_a_reading_problem_gives_exit_1(tmp_path, x_broken):
+    # "rule" は B-507 の行がないルール。
+    saveData(tmp_path, {"5801": SECTOR})
+    if x_broken == "qualitative":
+        saveSafetyRule(tmp_path)
+        p_path = judge_builders.getQualitativePath(tmp_path, "5801")
+        judge_builders.saveYaml(p_path, "rating: [")
+
+    p_exitCode = runCommand(tmp_path, "5801")
+
+    assert p_exitCode == 1
+    p_summary = readResult(tmp_path, FIRST_FOLDER, "summary.md")
+    assert "- 読み取りの問題1件" in p_summary
+
+
+def test_005_SPEC_29_an_unopenable_database_writes_nothing(tmp_path, capsys):
+    judge_builders.saveJudgeContext(tmp_path / "context")
+    p_before = listFiles(tmp_path)
+
+    p_exitCode = runCommand(tmp_path, "5801")
+
+    assert p_exitCode == 1
+    assert listFiles(tmp_path) == p_before
+    assert not getRunsDir(tmp_path).exists()
+    assert capsys.readouterr().out.splitlines() == [
+        "成功0件、失敗1件",
+        "失敗: 5801 保存データを開けない",
+    ]
+
+
+@pytest.mark.parametrize("x_args", [[], ["-x"], ["5801", "--all"]])
+def test_005_SPEC_02_wrong_usage_of_run_creates_nothing(tmp_path, capsys, x_args):
+    p_exitCode = runCommand(tmp_path, *x_args)
+
+    assert p_exitCode == 2
+    assert list(tmp_path.iterdir()) == []
+    assert "judge run <証券コード>..." in capsys.readouterr().err
+
+
+def saveCheapPrice(x_dataDir):
+    """打診買い価格より1円安い株価を足し、打診買い価格を返す。"""
+    p_company = runJudge(x_dataDir, "5801").companies[0]
+    p_tentative = int(p_company.evaluation.valuation.tentative.value)
+    saveClose(x_dataDir, "5801", p_tentative - 1)
+    return p_tentative
+
+
+def test_005_AC_25_01_a_lower_ratio_moves_the_company_to_waiting(tmp_path):
+    savePricedData(tmp_path)
+    saveConfirmed(tmp_path, "5801", "A")
+    saveCheapPrice(tmp_path)
+    runCommand(tmp_path, "5801")
+
+    p_lowerRatio = evaluate_builders.buildPriceRule().replace(
+        "tentative_ratio: 0.75", "tentative_ratio: 0.6"
+    )
+    judge_builders.saveJudgeContext(
+        tmp_path / "context",
+        x_evaluateChanges={
+            "B-310": "{pass_rate: 0.01, min_judged: 1}",
+            "B-501": p_lowerRatio,
+        },
+    )
+    runCommand(tmp_path, "5801", x_now=SECOND_TIME)
+
+    p_summary = readResult(tmp_path, SECOND_FOLDER, "summary.md")
+    p_lines = findChapter(p_summary, "## 区分の変化").splitlines()
+    [p_change] = [line for line in p_lines if line.startswith("| 5801 |")]
+    assert p_change.startswith(
+        "| 5801 | 架空の5801社 | 投資対象 | 価格待ち |"
+        " 2026-12-27T10:30:15+09:00 | 2026-12-27T11:45:20+09:00 |"
+        " rules-params.yaml 1、"
+    )
+
+
+def test_005_AC_25_04_each_company_is_compared_with_its_latest_written_run(tmp_path):
+    savePricedData(tmp_path)
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        judge_builders.savePricedCompany(p_conn, "5802", SECTOR)
+    for code in ("5801", "5802"):
+        saveConfirmed(tmp_path, code, "A")
+    p_tentative = saveCheapPrice(tmp_path)
+    saveClose(tmp_path, "5802", p_tentative - 1)
+    runCommand(tmp_path, "5801", "5802")
+    with closing(db.connect(tmp_path / "assethub.db")) as p_conn:
+        p_price = evaluate_builders.buildPrice(date(2026, 12, 26), str(p_tentative * 2))
+        for code in ("5801", "5802"):
+            evaluate_builders.savePrices(p_conn, code, [p_price])
+    runCommand(tmp_path, "5802", x_now=SECOND_TIME)
+
+    runCommand(tmp_path, "5801", "5802", x_now=THIRD_TIME)
+
+    # 5802 は2回目（価格待ち）と同じなので、変化は 5801 だけ。
+    p_summary = readResult(tmp_path, THIRD_FOLDER, "summary.md")
+    p_lines = findChapter(p_summary, "## 区分の変化").splitlines()
+    [p_change] = [line for line in p_lines if line.startswith("| 58")]
+    assert p_change.startswith(
+        "| 5801 | 架空の5801社 | 投資対象 | 価格待ち | 2026-12-27T10:30:15+09:00 |"
+    )
+
+
+NINE_CODES = tuple(str(code) for code in range(5801, 5810))
+
+
+def saveNineCompanies(x_dataDir):
+    """9社、10年度分の財務と、株価と、確定した定性評価。"""
+    judge_builders.saveJudgeContext(x_dataDir / "context")
+    saveSafetyRule(x_dataDir)
+    p_older = {"net_income": 90_000, "equity": 900_000, "shares_issued": 100}
+    with closing(db.connect(x_dataDir / "assethub.db")) as p_conn:
+        for code in NINE_CODES:
+            p_sector = SECTOR if code < "5806" else OTHER_SECTOR
+            judge_builders.savePricedCompany(p_conn, code, p_sector)
+            p_last = judge_builders.PERIOD_END.year
+            for year in range(p_last - 9, p_last - 4):
+                evaluate_builders.saveYear(p_conn, code, date(year, 3, 31), p_older)
+    for code in NINE_CODES:
+        saveConfirmed(x_dataDir, code, "A")
+
+
+def readComparableFiles(x_dataDir, x_folder, x_time):
+    """実行日時と区分の変化を除いた、{ファイル名: 文字}。"""
+    p_folder = getRunsDir(x_dataDir) / x_folder
+    p_files = {
+        name: content.decode("utf-8").replace(x_time.isoformat(), "<日時>")
+        for name, content in listFiles(p_folder).items()
+    }
+    p_summary = p_files["summary.md"]
+    p_changes = findChapter(p_summary, "## 区分の変化")
+    p_files["summary.md"] = p_summary.replace(p_changes.rstrip("\n"), "")
+    return p_files
+
+
+def test_005_SPEC_29_nine_companies_finish_in_time_and_give_the_same_result(tmp_path):
+    saveNineCompanies(tmp_path)
+
+    p_started = time.monotonic()
+    assert runCommand(tmp_path, *NINE_CODES) == 0
+    p_elapsed = time.monotonic() - p_started
+    assert runCommand(tmp_path, *NINE_CODES, x_now=SECOND_TIME) == 0
+
+    # NFR-01
+    assert p_elapsed < 60
+    # NFR-02
+    p_first = readComparableFiles(tmp_path, FIRST_FOLDER, FIRST_TIME)
+    assert len([name for name in p_first if name.startswith("company-")]) == 9
+    assert p_first == readComparableFiles(tmp_path, SECOND_FOLDER, SECOND_TIME)
+
+
+def test_005_SPEC_29_the_judge_package_has_no_floating_point():
+    # NFR-04
+    p_dir = Path(cli.__file__).parent
+    p_found = []
+    for path in sorted(p_dir.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            p_isLiteral = isinstance(node, ast.Constant) and type(node.value) is float
+            p_isCall = (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "float"
+            )
+            if p_isLiteral or p_isCall:
+                p_found.append(f"{path.name}:{node.lineno}")
+    assert p_found == []
