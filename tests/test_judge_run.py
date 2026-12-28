@@ -1946,6 +1946,62 @@ def test_005_SPEC_29_failed_companies_give_the_fetch_command_and_exit_1(
     ]
 
 
+def test_005_AC_03_01_a_failing_report_stops_only_that_company(
+    tmp_path, monkeypatch, capsys
+):
+    saveCleanData(tmp_path, {"5801": SECTOR, "5802": SECTOR, "8035": OTHER_SECTOR})
+    for code in ("5801", "5802", "8035"):
+        saveConfirmed(tmp_path, code, "C")
+    p_build = company_report.buildCompanyReport
+
+    def buildCompanyReport(x_run, x_company):
+        if x_company.code == "5801":
+            raise ZeroDivisionError
+        return p_build(x_run, x_company)
+
+    monkeypatch.setattr(company_report, "buildCompanyReport", buildCompanyReport)
+
+    p_exitCode = runCommand(tmp_path, "5801", "5802", "8035")
+
+    assert p_exitCode == 1
+    p_folder = getRunsDir(tmp_path) / FIRST_FOLDER
+    assert capsys.readouterr().out.splitlines() == [
+        "成功2件、失敗1件",
+        "失敗: 5801 予想外のエラー: ZeroDivisionError",
+        f"結果のフォルダ: {p_folder}",
+    ]
+    assert sorted(path.name for path in p_folder.glob("company-*.md")) == [
+        "company-5802.md",
+        "company-8035.md",
+    ]
+    p_verdicts = json.loads(readResult(tmp_path, FIRST_FOLDER, "verdicts.json"))
+    assert p_verdicts["verdicts"] == {"5802": "見送り", "8035": "見送り"}
+    p_summary = readResult(tmp_path, FIRST_FOLDER, "summary.md")
+    p_heading = findChapter(p_summary, "").splitlines()
+    assert "- 成功2件" in p_heading
+    assert "- 失敗1件" in p_heading
+    p_cells = listSummaryCells(p_summary, "5801")
+    assert (p_cells["社名"], p_cells["業種"]) == ("架空の5801社", SECTOR)
+    assert p_cells["失敗の理由"] == "予想外のエラー: ZeroDivisionError"
+    for name in (
+        "区分",
+        "5段階評価",
+        "仮の結果",
+        "株価",
+        "打診買い価格",
+        "割安度",
+        "印",
+    ):
+        assert p_cells[name] == "-"
+    # 失敗の会社がある業種は「投資対象なし」と言わない。
+    assert f"{NO_TARGETS}（{SECTOR}）" not in p_summary
+    assert f"{NO_TARGETS}（{OTHER_SECTOR}）" in p_summary
+    p_changes = findChapter(p_summary, "## 区分の変化").splitlines()
+    assert (
+        "- 架空の5801社（5801）：比べない（予想外のエラー: ZeroDivisionError）"
+    ) in p_changes
+
+
 @pytest.mark.parametrize("x_broken", ["rule", "qualitative"])
 def test_005_SPEC_17_a_reading_problem_gives_exit_1(tmp_path, x_broken):
     # "rule" は B-507 の行がないルール。
