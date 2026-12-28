@@ -152,7 +152,10 @@ def runDraft(x_deps: service.Deps, x_codes: list[str]) -> int:
 
 
 def runAnalysis(x_deps: service.Deps, x_codes: list[str]) -> int:
-    """分析して、成否の件数、失敗の会社と理由、結果のフォルダを出す。"""
+    """分析して、成否の件数、失敗の会社と理由、結果のフォルダを出す。
+
+    ルールと定性評価ファイルの読み取りの問題は、標準エラーに1件1行で出す。
+    """
     p_run = service.analyzeAndWrite(x_deps, x_codes)
     p_failed = [each for each in p_run.companies if each.failureReasons]
     print(f"成功{len(p_run.companies) - len(p_failed)}件、失敗{len(p_failed)}件")
