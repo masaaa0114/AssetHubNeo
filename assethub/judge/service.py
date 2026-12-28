@@ -172,28 +172,38 @@ def buildReports(x_run: JudgeRun) -> tuple[dict[str, str], dict[str, str]]:
 def failCompanies(x_deps: Deps, x_run: JudgeRun, x_errors: dict[str, str]) -> JudgeRun:
     """x_errors の会社を失敗にして、業種の結論と区分の変化を出し直す。"""
     p_companies = tuple(
-        JudgedCompany(
-            each.code,
-            each.name,
-            each.sector,
-            failureReasons=(x_errors[each.code],),
-        )
+        buildUnexpectedFailure(each.code, each.name, each.sector, x_errors[each.code])
         if each.code in x_errors
         else each
         for each in x_run.companies
-    )
-    p_history = history.compareWithPrevious(
-        getRunsDir(x_deps.dataDir),
-        x_run.evaluateRun.startedAt,
-        x_run.evaluateRun.rules.versions,
-        p_companies,
     )
     return replace(
         x_run,
         companies=p_companies,
         sectors=verdict.concludeSectors(p_companies),
-        history=p_history,
+        history=compareCompanies(x_deps, x_run.evaluateRun, p_companies),
     )
+
+
+def compareCompanies(
+    x_deps: Deps,
+    x_evaluateRun: run.EvaluateRun,
+    x_companies: tuple[JudgedCompany, ...],
+) -> history.HistoryResult:
+    """前の実行と区分を比べる。"""
+    return history.compareWithPrevious(
+        getRunsDir(x_deps.dataDir),
+        x_evaluateRun.startedAt,
+        x_evaluateRun.rules.versions,
+        x_companies,
+    )
+
+
+def buildUnexpectedFailure(
+    x_code: str, x_name: str, x_sector: str, x_reason: str
+) -> JudgedCompany:
+    """思わぬ失敗の会社。区分を付けず、理由だけを持つ（plan §1.8 の表）。"""
+    return JudgedCompany(x_code, x_name, x_sector, failureReasons=(x_reason,))
 
 
 def buildRunFiles(x_run: JudgeRun, x_reports: dict[str, str]) -> dict[str, str | bytes]:
@@ -253,17 +263,11 @@ def runJudge(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
         else buildFailedCompany(p_failed[code], p_judgeRules)
         for code in p_codes
     )
-    p_history = history.compareWithPrevious(
-        getRunsDir(x_deps.dataDir),
-        p_evaluateRun.startedAt,
-        p_evaluateRun.rules.versions,
-        p_companies,
-    )
     return JudgeRun(
         p_evaluateRun,
         p_companies,
         verdict.concludeSectors(p_companies),
-        p_history,
+        compareCompanies(x_deps, p_evaluateRun, p_companies),
         p_judgeRules,
         p_copies,
     )
@@ -334,11 +338,11 @@ def judgeCompany(
             assessmentProblem=p_problem,
         )
     except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
-        return JudgedCompany(
+        return buildUnexpectedFailure(
             p_company.code,
             p_company.name,
             p_company.sector33,
-            failureReasons=(evaluate_service.describeUnexpected(p_err),),
+            evaluate_service.describeUnexpected(p_err),
         )
 
 
