@@ -8,8 +8,10 @@ from contextlib import closing
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from conftest import FakeClock
 
 from assethub import config, db
 from assethub.evaluate import markdown, overview_report
@@ -2185,6 +2187,205 @@ def test_005_SPEC_29_nine_companies_finish_in_time_and_give_the_same_result(tmp_
     p_first = readComparableFiles(tmp_path, FIRST_FOLDER, FIRST_TIME)
     assert len([name for name in p_first if name.startswith("company-")]) == 9
     assert p_first == readComparableFiles(tmp_path, SECOND_FOLDER, SECOND_TIME)
+
+
+def readLogLines(x_dataDir):
+    """全部のログの行を [重さ, 場所, 内容] にする。"""
+    return [
+        line.split("\t")[1:]
+        for path in sorted((x_dataDir / "logs").glob("*.log"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def runInterruptible(x_dataDir, *x_args, x_now=FIRST_TIME):
+    """中断が命令の外へ出ると pytest 全体が止まるので、テストの失敗に変える。"""
+    try:
+        return runCommand(x_dataDir, *x_args, x_now=x_now)
+    except KeyboardInterrupt:
+        pytest.fail("中断が命令の中で扱われていない")
+
+
+def test_005_SPEC_31_run_logs_start_end_success_and_failure(tmp_path):
+    saveCleanData(tmp_path)
+    saveIncompleteCompany(tmp_path, "5802", x_hasFinancials=False)
+
+    runCommand(tmp_path, "5801", "9999", "5802", "5801")
+
+    assert readLogLines(tmp_path) == [
+        ["情報", "judge run", "始め: 指定 5801、9999、5802"],
+        ["情報", "5801", "分析 成功"],
+        ["エラー", "9999", "一覧にない"],
+        ["エラー", "5802", "保存した財務がない"],
+        ["情報", "judge run", "終わり: 成功1件、失敗2件"],
+    ]
+
+
+def test_005_SPEC_31_run_deletes_only_the_logs_older_than_90_days(tmp_path):
+    saveCleanData(tmp_path)
+    saveQualitative(tmp_path, "5801")
+    p_oldResult = getRunsDir(tmp_path) / "2020-01-01_000000" / "summary.md"
+    p_oldResult.parent.mkdir(parents=True)
+    p_oldResult.write_text("古い結果", encoding="utf-8")
+    p_before = listFiles(tmp_path)
+    (tmp_path / "logs").mkdir()
+    # 偽の時計は 2026-12-27。9/27 は91日前、9/29 は89日前。
+    p_old = tmp_path / "logs" / "2026-09-27.log"
+    p_recent = tmp_path / "logs" / "2026-09-29.log"
+    p_old.write_text("古い\n", encoding="utf-8")
+    p_recent.write_text("残る\n", encoding="utf-8")
+
+    runCommand(tmp_path, "5801")
+
+    assert not p_old.exists()
+    assert p_recent.exists()
+    # 定性評価ファイル、保存データ（材料を含む）、前の結果は消さず、変えない。
+    p_after = listFiles(tmp_path)
+    assert {name: p_after.get(name) for name in p_before} == p_before
+
+
+def test_005_SPEC_31_an_unwritable_log_is_reported_and_the_run_goes_on(
+    tmp_path, capsys
+):
+    saveCleanData(tmp_path)
+    (tmp_path / "logs").write_text("フォルダではない", encoding="utf-8")
+
+    p_exitCode = runCommand(tmp_path, "5801")
+
+    assert p_exitCode == 0
+    assert listRunNames(tmp_path) == [FIRST_FOLDER]
+    p_output = capsys.readouterr()
+    assert "ログを書けない: " in p_output.err
+    assert "成功1件、失敗0件" in p_output.out
+
+
+def test_005_SPEC_31_a_result_that_cannot_be_written_is_logged(tmp_path, monkeypatch):
+    saveCleanData(tmp_path)
+
+    def refuseRename(self, x_target):
+        raise PermissionError("架空の拒否")
+
+    monkeypatch.setattr(Path, "rename", refuseRename)
+
+    runCommand(tmp_path, "5801")
+
+    assert readLogLines(tmp_path)[-2:] == [
+        ["エラー", "結果の書き込み", "PermissionError: 架空の拒否"],
+        ["情報", "judge run", "終わり: 成功1件、失敗0件"],
+    ]
+
+
+def test_005_SPEC_31_an_unexpected_failure_of_the_run_is_logged(tmp_path, monkeypatch):
+    saveCleanData(tmp_path)
+
+    def failToAnalyze(x_deps, x_codes):
+        raise ZeroDivisionError
+
+    monkeypatch.setattr(service, "runJudge", failToAnalyze)
+
+    with pytest.raises(ZeroDivisionError):
+        runCommand(tmp_path, "5801")
+
+    assert readLogLines(tmp_path)[-1] == [
+        "エラー",
+        "judge run",
+        "予想外のエラー: ZeroDivisionError",
+    ]
+
+
+def test_005_AC_24_02_an_interrupted_command_says_so_and_exits_1(
+    tmp_path, monkeypatch, capsys
+):
+    saveCleanData(tmp_path)
+    runCommand(tmp_path, "5801")
+    p_before = listFiles(tmp_path)
+    capsys.readouterr()
+    p_writeText = Path.write_text
+
+    def interruptSummary(self, *x_args, **x_kwargs):
+        if self.name == "summary.md":
+            raise KeyboardInterrupt
+        return p_writeText(self, *x_args, **x_kwargs)
+
+    monkeypatch.setattr(Path, "write_text", interruptSummary)
+
+    p_exitCode = runInterruptible(tmp_path, "5801", x_now=SECOND_TIME)
+
+    assert p_exitCode == 1
+    p_output = capsys.readouterr()
+    assert p_output.err.splitlines() == ["中断しました"]
+    assert p_output.out == ""
+    assert listRunNames(tmp_path) == [FIRST_FOLDER]
+    assert listFiles(tmp_path) == p_before
+    assert readLogLines(tmp_path)[-1] == ["注意", "judge run", "中断しました"]
+
+
+def saveRepository(x_root):
+    """命令が `.env`、config/、context/、data/ を読む、架空のリポジトリの直下。"""
+    (x_root / ".env").write_text(
+        f"ASSETHUB_EDINET_API_KEY={judge_builders.FAKE_EDINET_KEY}\n"
+        f"ASSETHUB_JQUANTS_API_KEY={FAKE_JQUANTS_KEY}\n",
+        encoding="utf-8",
+    )
+    p_config = Path(__file__).resolve().parents[1] / "config" / "data.toml"
+    (x_root / "config").mkdir()
+    (x_root / "config" / "data.toml").write_bytes(p_config.read_bytes())
+    judge_builders.saveJudgeContext(x_root / "context")
+    saveSafetyRule(x_root)
+    p_dataDir = x_root / "data"
+    p_dataDir.mkdir()
+    with closing(db.connect(p_dataDir / "assethub.db")) as p_conn:
+        for code in ("5801", "5802"):
+            judge_builders.saveSectorCompany(p_conn, code, f"架空の{code}社", SECTOR)
+    p_rows = [
+        judge_builders.buildReport(f"{code}-2026", code, 2026)
+        for code in ("5801", "5802")
+    ]
+    judge_builders.saveIndex(p_dataDir, p_rows)
+
+
+FAKE_JQUANTS_KEY = "fake-jquants-key"
+
+
+def test_005_SPEC_31_no_command_shows_or_writes_the_keys(tmp_path, monkeypatch, capsys):
+    saveRepository(tmp_path)
+    p_keys = (judge_builders.FAKE_EDINET_KEY, FAKE_JQUANTS_KEY)
+    p_clock = FakeClock(FIRST_TIME)
+    p_opener = judge_builders.DocumentOpener(
+        p_clock,
+        {
+            "5801-2026": judge_builders.buildDocumentZip("5801"),
+            # 通信の失敗の文章に、鍵が入っている。
+            "5802-2026": ConnectionResetError(f"key={p_keys[0]} {p_keys[1]}"),
+        },
+    )
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "SystemClock", lambda: p_clock)
+    monkeypatch.setattr(cli, "buildOpener", lambda: p_opener)
+    monkeypatch.setattr(
+        cli, "time", SimpleNamespace(sleep=p_clock.sleep, monotonic=p_clock.monotonic)
+    )
+    p_dataDir = tmp_path / "data"
+
+    assert cli.main(["list", SECTOR]) == 0
+    assert cli.main(["fetch", "5801", "5802"]) == 1
+    assert cli.main(["draft", "5801"]) == 0
+    judge_builders.saveYaml(
+        judge_builders.getDraftWorkPath(p_dataDir, "5801"), buildContent("A")
+    )
+    assert cli.main(["save-draft", "5801"]) == 0
+    assert cli.main(["confirm", "5801"]) == 0
+    assert cli.main(["run", "5801", "5802"]) == 0
+
+    p_output = capsys.readouterr()
+    p_written = [
+        path for path in tmp_path.rglob("*") if path.is_file() and path.name != ".env"
+    ]
+    assert ["情報", "judge run", "終わり: 成功2件、失敗0件"] in readLogLines(p_dataDir)
+    for key in p_keys:
+        assert key not in p_output.out + p_output.err
+        for path in p_written:
+            assert key.encode() not in path.read_bytes(), path
 
 
 def test_005_SPEC_29_the_judge_package_has_no_floating_point():
