@@ -1,7 +1,7 @@
 <!-- ai-dev が機械チェックの結果から自動で作るファイルです。編集しないでください。 -->
 # 機械チェック：005-judgement
 
-確かめた時点のコミット: 4bd2a747dd806ab7552daf20b4abd0c768ef191f
+確かめた時点のコミット: 24d4acb83d72a27db301f417d7f24a5a5206328c
 
 ## 結果
 - テスト全体: 通る
@@ -69,7 +69,7 @@
 | 005-AC-18-01 | 自動テスト | tests/test_judge_run.py |
 | 005-AC-18-02 | 自動テスト | tests/test_judge_run.py |
 | 005-AC-18-03 | 自動テスト | tests/test_judge_run.py |
-| 005-AC-18-04 | 人が確認 | — |
+| 005-AC-18-04 | 人が確認 | tests/test_judge_run.py |
 | 005-AC-18-05 | 自動テスト | tests/test_judge_run.py |
 | 005-AC-18-06 | 自動テスト | tests/test_judge_run.py |
 | 005-AC-19-01 | 自動テスト | tests/test_judge_run.py |
