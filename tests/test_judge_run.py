@@ -833,6 +833,67 @@ def test_005_SPEC_25_an_unreadable_assessment_is_not_shown_as_no_draft(tmp_path)
     assert "株価：" in findChapter(p_report, "## 1.")
 
 
+def buildLongTexts(x_ending):
+    """文章の欄の全部が x_ending で終わる定性評価の中身。合図は該当で2行の根拠。"""
+    p_content = buildMarkedContent("文")
+    p_content["rating"] = "C"
+    for signalId in ("B-703", "B-707"):
+        p_content["signals"][signalId] = {
+            "applies": "該当",
+            "basis": f"{signalId}の1行目\n{signalId}の2行目。",
+        }
+    for name, field in qualitative.FIELDS.items():
+        if field.kind == "文章":
+            *p_parents, p_key = name.split(".")
+            p_target = p_content
+            for parent in p_parents:
+                p_target = p_target[parent]
+            p_target[p_key] += x_ending
+    for p_key in ("strengths", "concerns"):
+        p_content["summary"][p_key] = [
+            f"{item}{x_ending}" for item in p_content["summary"][p_key]
+        ]
+    for estimate in p_content["market"]["estimates"]:
+        estimate["value"] += x_ending
+        estimate["source"] += x_ending
+    return p_content
+
+
+def buildTextDocuments(x_dataDir, x_ending, x_isConfirmed):
+    """同じ業種の2社の (会社のレポート, 全体の一覧)。ファイルは実際の形で書く。"""
+    p_content = buildLongTexts(x_ending)
+    for code in ("5801", "5802"):
+        p_file = judge_builders.buildQualitative(code, draft=p_content)
+        p_file["confirmed"] = p_content if x_isConfirmed else ""
+        qualitative.writeFile(
+            judge_builders.getQualitativePath(x_dataDir, code), p_file
+        )
+    p_run = runJudge(x_dataDir, "5801", "5802")
+    p_report = company_report.buildCompanyReport(p_run, p_run.companies[0])
+    return p_report, summary_report.buildSummary(p_run)
+
+
+@pytest.mark.parametrize(
+    ("x_isConfirmed", "x_mark"),
+    [(True, "（確定）"), (False, "（未確定の下書き）")],
+)
+def test_005_AC_18_04_005_SPEC_25_a_trailing_newline_of_a_text_adds_no_line(
+    tmp_path, x_isConfirmed, x_mark
+):
+    saveData(tmp_path, {"5801": SECTOR, "5802": SECTOR})
+    p_expected = buildTextDocuments(tmp_path, "", x_isConfirmed)
+
+    p_report, p_summary = buildTextDocuments(tmp_path, "\n", x_isConfirmed)
+
+    p_path = judge_builders.getQualitativePath(tmp_path, "5801")
+    assert "basis: |\n" in p_path.read_text(encoding="utf-8")
+    p_lines = p_report.splitlines()
+    for signalId, label in (("B-703", "資本配分と開示"), ("B-707", "増資と借り換え")):
+        p_start = p_lines.index(f"  - {signalId} {label}：該当（{signalId}の1行目")
+        assert p_lines[p_start + 1] == f"    {signalId}の2行目。）{x_mark}"
+    assert (p_report, p_summary) == p_expected
+
+
 def test_005_SPEC_25_broken_parts_of_a_draft_are_shown_as_no_draft(tmp_path):
     savePricedData(tmp_path)
     p_content = judge_builders.buildAssessment()
