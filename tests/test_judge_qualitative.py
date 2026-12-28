@@ -889,8 +889,8 @@ def test_005_AC_11_03_first_company_remains_after_interrupted_second(
 
     with monkeypatch.context() as p_patch:
         p_patch.setattr(Path, "write_text", writeHalfThenStop)
-        with pytest.raises(KeyboardInterrupt):
-            runCommand(tmp_path, "save-draft", "1002")
+        # 命令は中断を受けて、終了コード1にする（005-AC-24-02、005-SPEC-31 の補足）。
+        assert runCommand(tmp_path, "save-draft", "1002") == 1
 
     assert takeSnapshot(p_qualitativeDir) == p_before
     assert list(p_before) == ["1001.yaml"]

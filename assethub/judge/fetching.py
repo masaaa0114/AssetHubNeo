@@ -62,32 +62,47 @@ class FetchRun:
 def runFetch(x_deps: data_service.Deps, x_codes: Sequence[str]) -> FetchRun:
     """指定の順に各社の材料を保存し、結果の文書を作る。
 
-    始めに古いログと生ファイルを消し、始め、終わり、会社の成功と失敗をログに残す
-    （005-SPEC-31）。
+    始めに古いログと生ファイルを消し、始め、終わり、会社の成功と失敗、中断を
+    ログに残す（005-SPEC-31）。
     """
     p_settings = x_deps.settings
     p_startedAt = x_deps.clock.now()
-    p_secrets = p_settings.secrets()
     p_log = evaluate_service.SafeLog(
-        DayLog(p_settings.data_dir / "logs", x_deps.clock, p_secrets)
+        DayLog(p_settings.data_dir / "logs", x_deps.clock, p_settings.secrets())
     )
-    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, p_log)
     p_codes = list(dict.fromkeys(x_codes))
     p_log.deleteOld()
     p_log.info(LOG_PLACE, f"始め: 指定 {'、'.join(p_codes)}")
+    try:
+        return fetchAndWrite(x_deps, p_log, p_codes, p_startedAt)
+    except KeyboardInterrupt:
+        p_log.warning(LOG_PLACE, evaluate_service.INTERRUPTED)
+        raise
+
+
+def fetchAndWrite(
+    x_deps: data_service.Deps,
+    x_log: evaluate_service.SafeLog,
+    x_codes: list[str],
+    x_startedAt: datetime,
+) -> FetchRun:
+    """古い生ファイルを消し、各社の材料を保存して、結果の文書を書く。"""
+    p_settings = x_deps.settings
+    p_secrets = p_settings.secrets()
+    p_rawFiles = RawFiles(p_settings.data_dir / "raw", x_deps.clock, x_log)
     p_rawFiles.deleteOld()
-    p_companies = fetchCompanies(x_deps, p_rawFiles, p_log, p_codes, p_startedAt)
-    p_log.info(LOG_PLACE, f"終わり: {describeCounts(p_companies)}")
+    p_companies = fetchCompanies(x_deps, p_rawFiles, x_log, x_codes, x_startedAt)
+    x_log.info(LOG_PLACE, f"終わり: {describeCounts(p_companies)}")
     try:
         p_path = service.writeNewFile(
             p_settings.data_dir / "judge" / "fetch",
-            p_startedAt,
+            x_startedAt,
             "fetch",
             mask(buildResultDocument(p_companies), p_secrets),
         )
     except OSError as p_err:
         p_reason = evaluate_service.describeError(p_err)
-        p_log.error("結果ファイル", f"書けない: {p_reason}")
+        x_log.error("結果ファイル", f"書けない: {p_reason}")
         return FetchRun(p_companies, None, p_reason)
     return FetchRun(p_companies, p_path)
 

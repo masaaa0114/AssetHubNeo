@@ -473,13 +473,16 @@ def runLogged(
     x_command: QualitativeCommand,
     x_function: Callable[[Deps, str], tuple[qualitative.FieldProblem, ...]],
 ) -> tuple[qualitative.FieldProblem, ...]:
-    """古いログを消し、始め、終わり、成功か失敗の理由を残す（005-SPEC-31）。"""
+    """古いログを消し、始め、終わり、成功か失敗の理由、中断を残す（005-SPEC-31）。"""
     p_log = buildLog(x_deps)
     p_place = f"judge {x_command.name}"
     p_log.deleteOld()
     p_log.info(p_place, f"始め: 指定 {x_code}")
     try:
         p_problems = x_function(x_deps, x_code)
+    except KeyboardInterrupt:
+        p_log.warning(p_place, evaluate_service.INTERRUPTED)
+        raise
     except Exception as p_err:
         p_log.error(x_code, evaluate_service.describeUnexpected(p_err))
         raise

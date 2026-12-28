@@ -56,6 +56,21 @@ def main(
 ) -> int:
     """`judge` より後ろの語を受け取り、終了コードを返す。
 
+    どの命令でも、中断は知らせて終了コード1にする（005-SPEC-31 の補足）。
+    """
+    try:
+        return runCommand(x_argv, x_deps)
+    except KeyboardInterrupt:
+        # ログと書きかけの後始末は、書く側が済ませている。
+        print(evaluate_service.INTERRUPTED, file=sys.stderr)
+        return 1
+
+
+def runCommand(
+    x_argv: list[str], x_deps: service.Deps | data_service.Deps | None
+) -> int:
+    """書き方を確かめて、命令を実行する。
+
     鍵と通信を持つ部品（data_service.Deps）を使うのは `fetch` だけ。
     """
     p_error = findUsageError(x_argv)
@@ -157,12 +172,7 @@ def runAnalysis(x_deps: service.Deps, x_codes: list[str]) -> int:
 
     ルールと定性評価ファイルの読み取りの問題は、標準エラーに1件1行で出す。
     """
-    try:
-        p_run = service.analyzeAndWrite(x_deps, x_codes)
-    except KeyboardInterrupt:
-        # 書きかけの一時フォルダは、書く側が消している（005-SPEC-29）。
-        print(evaluate_service.INTERRUPTED, file=sys.stderr)
-        return 1
+    p_run = service.analyzeAndWrite(x_deps, x_codes)
     p_failed = p_run.listFailed()
     print(f"成功{len(p_run.companies) - len(p_failed)}件、失敗{len(p_failed)}件")
     for company in p_failed:
