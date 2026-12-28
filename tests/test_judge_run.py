@@ -19,9 +19,12 @@ from assethub.judge import (
     cli,
     company_report,
     criteria,
+    drafting,
+    fetching,
     history,
     material_store,
     qualitative,
+    sectors,
     service,
     summary_report,
     verdict,
@@ -2318,6 +2321,50 @@ def test_005_AC_24_02_an_interrupted_command_says_so_and_exits_1(
     assert listRunNames(tmp_path) == [FIRST_FOLDER]
     assert listFiles(tmp_path) == p_before
     assert readLogLines(tmp_path)[-1] == ["注意", "judge run", "中断しました"]
+
+
+@pytest.mark.parametrize(
+    ("x_argv", "x_module", "x_name", "x_logPlace"),
+    [
+        (("list", SECTOR), sectors, "buildListDocument", None),
+        (("fetch", "5801"), fetching, "fetchCompany", "judge fetch"),
+        (("draft", "5801"), drafting, "prepareDrafts", None),
+        (("save-draft", "5801"), qualitative, "saveDraft", "judge save-draft"),
+        (("confirm", "5801"), qualitative, "confirm", "judge confirm"),
+    ],
+)
+def test_005_AC_24_02_every_judge_command_handles_an_interrupt(
+    tmp_path, monkeypatch, capsys, x_argv, x_module, x_name, x_logPlace
+):
+    saveCleanData(tmp_path)
+    p_before = listFiles(tmp_path)
+    if x_argv[0] == "fetch":
+        p_clock = FakeClock(FIRST_TIME)
+        p_opener = judge_builders.DocumentOpener(p_clock, {})
+        p_deps = judge_builders.buildFetchDeps(p_clock, p_opener, tmp_path)
+    else:
+        p_deps = judge_builders.buildJudgeDeps(tmp_path, FIRST_TIME)
+
+    def interrupt(*x_args, **x_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(x_module, x_name, interrupt)
+
+    try:
+        p_exitCode = cli.main(list(x_argv), p_deps)
+    except KeyboardInterrupt:
+        pytest.fail("中断が命令の中で扱われていない")
+
+    assert p_exitCode == 1
+    p_output = capsys.readouterr()
+    assert p_output.err.splitlines() == ["中断しました"]
+    assert p_output.out == ""
+    assert listFiles(tmp_path) == p_before
+    # ログを残す命令は、中断もログに残す。
+    if x_logPlace is None:
+        assert readLogLines(tmp_path) == []
+    else:
+        assert readLogLines(tmp_path)[-1] == ["注意", x_logPlace, "中断しました"]
 
 
 def saveRepository(x_root):
