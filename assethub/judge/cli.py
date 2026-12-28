@@ -163,7 +163,7 @@ def runAnalysis(x_deps: service.Deps, x_codes: list[str]) -> int:
         # 書きかけの一時フォルダは、書く側が消している（005-SPEC-29）。
         print(evaluate_service.INTERRUPTED, file=sys.stderr)
         return 1
-    p_failed = [each for each in p_run.companies if each.failureReasons]
+    p_failed = p_run.listFailed()
     print(f"成功{len(p_run.companies) - len(p_failed)}件、失敗{len(p_failed)}件")
     for company in p_failed:
         print(f"失敗: {company.code} {'、'.join(company.failureReasons)}")

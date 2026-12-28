@@ -45,7 +45,7 @@ NOTHING = company_report.NOTHING
 def buildSummary(x_run: "JudgeRun") -> str:
     """spec §3 の `summary.md`。"""
     p_codes = [each.code for each in x_run.companies]
-    p_failedCount = sum(1 for each in x_run.companies if each.failureReasons)
+    p_failedCount = len(x_run.listFailed())
     p_problems = listReadingProblems(x_run)
     p_blocks = [
         ["# 全体の一覧"],

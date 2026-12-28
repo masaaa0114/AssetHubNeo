@@ -114,6 +114,10 @@ class JudgeRun:
     folder: Path | None = None
     writeError: str | None = None
 
+    def listFailed(self) -> tuple[JudgedCompany, ...]:
+        """失敗の会社。指定の順。"""
+        return tuple(each for each in self.companies if each.failureReasons)
+
 
 def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
     """古いログを消し、分析して結果のフォルダを書き、ログを残す。
@@ -137,15 +141,14 @@ def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
 
 def logRun(x_log: evaluate_service.SafeLog, x_run: JudgeRun) -> None:
     """会社の成功と失敗、書けない理由、実行の終わり。"""
-    p_failedCount = 0
     for company in x_run.companies:
         if company.failureReasons:
-            p_failedCount += 1
             x_log.error(company.code, "、".join(company.failureReasons))
         else:
             x_log.info(company.code, "分析 成功")
     if x_run.writeError is not None:
         x_log.error("結果の書き込み", x_run.writeError)
+    p_failedCount = len(x_run.listFailed())
     p_successCount = len(x_run.companies) - p_failedCount
     x_log.info(RUN_PLACE, f"終わり: 成功{p_successCount}件、失敗{p_failedCount}件")
 
