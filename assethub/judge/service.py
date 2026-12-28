@@ -125,7 +125,10 @@ def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
     p_run = runJudge(x_deps, x_codes)
     if isUnopened(p_run):
         return p_run
-    p_files = buildRunFiles(p_run)
+    p_reports, p_errors = buildReports(p_run)
+    if p_errors:
+        p_run = failCompanies(x_deps, p_run, p_errors)
+    p_files = buildRunFiles(p_run, p_reports)
     try:
         p_folder = output.writeRun(p_runsDir, p_run.evaluateRun.startedAt, p_files)
     except OSError as p_err:
@@ -150,7 +153,50 @@ def buildLog(x_deps: Deps) -> evaluate_service.SafeLog:
     return evaluate_service.SafeLog(DayLog(x_deps.dataDir / "logs", x_deps.clock, ()))
 
 
-def buildRunFiles(x_run: JudgeRun) -> dict[str, str | bytes]:
+def buildReports(x_run: JudgeRun) -> tuple[dict[str, str], dict[str, str]]:
+    """({ファイル名: 会社のレポート}, {作れなかった会社の証券コード: 理由})。"""
+    p_reports = {}
+    p_errors = {}
+    for each in x_run.companies:
+        if each.evaluation is None:
+            continue
+        try:
+            p_text = company_report.buildCompanyReport(x_run, each)
+        except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
+            p_errors[each.code] = evaluate_service.describeUnexpected(p_err)
+            continue
+        p_reports[f"company-{each.code}.md"] = p_text
+    return p_reports, p_errors
+
+
+def failCompanies(x_deps: Deps, x_run: JudgeRun, x_errors: dict[str, str]) -> JudgeRun:
+    """x_errors の会社を失敗にして、業種の結論と区分の変化を出し直す。"""
+    p_companies = tuple(
+        JudgedCompany(
+            each.code,
+            each.name,
+            each.sector,
+            failureReasons=(x_errors[each.code],),
+        )
+        if each.code in x_errors
+        else each
+        for each in x_run.companies
+    )
+    p_history = history.compareWithPrevious(
+        getRunsDir(x_deps.dataDir),
+        x_run.evaluateRun.startedAt,
+        x_run.evaluateRun.rules.versions,
+        p_companies,
+    )
+    return replace(
+        x_run,
+        companies=p_companies,
+        sectors=verdict.concludeSectors(p_companies),
+        history=p_history,
+    )
+
+
+def buildRunFiles(x_run: JudgeRun, x_reports: dict[str, str]) -> dict[str, str | bytes]:
     """spec §3 の実行の結果のフォルダの {ファイル名: 中身}。"""
     p_evaluateRun = x_run.evaluateRun
     p_files = {
@@ -160,10 +206,7 @@ def buildRunFiles(x_run: JudgeRun) -> dict[str, str | bytes]:
             p_evaluateRun.startedAt, p_evaluateRun.rules.versions, x_run.companies
         ),
     }
-    for each in x_run.companies:
-        if each.evaluation is not None:
-            p_name = f"company-{each.code}.md"
-            p_files[p_name] = company_report.buildCompanyReport(x_run, each)
+    p_files.update(x_reports)
     for code, content in x_run.qualitativeCopies.items():
         p_files[f"qualitative/{code}.yaml"] = content
     return p_files
