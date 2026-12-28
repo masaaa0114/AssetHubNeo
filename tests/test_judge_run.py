@@ -1962,6 +1962,41 @@ def test_005_SPEC_17_a_reading_problem_gives_exit_1(tmp_path, x_broken):
     assert "- 読み取りの問題1件" in p_summary
 
 
+def test_005_AC_26_02_the_screen_shows_the_file_and_the_missing_rule(tmp_path, capsys):
+    saveData(tmp_path, {"5801": SECTOR}, {"C-201": None})
+    saveSafetyRule(tmp_path)
+
+    p_exitCode = runCommand(tmp_path, "5801")
+
+    assert p_exitCode == 1
+    p_output = capsys.readouterr()
+    assert p_output.err.splitlines() == [
+        "ルールを読み取れない（context/rules-params.yaml、C-201）"
+    ]
+    assert p_output.out.splitlines() == [
+        "成功1件、失敗0件",
+        f"結果のフォルダ: {getRunsDir(tmp_path) / FIRST_FOLDER}",
+    ]
+
+
+def test_005_SPEC_29_the_screen_shows_each_reading_problem_beside_failures(
+    tmp_path, capsys
+):
+    saveCleanData(tmp_path)
+    (tmp_path / "context" / "rules-comparison.md").unlink()
+    judge_builders.saveYaml(
+        judge_builders.getQualitativePath(tmp_path, "5801"), "rating: ["
+    )
+
+    # 失敗の会社があっても、理由は出す。
+    p_exitCode = runCommand(tmp_path, "9999", "5801")
+
+    assert p_exitCode == 1
+    [p_rule, p_assessment] = capsys.readouterr().err.splitlines()
+    assert p_rule == "版を読み取れない（context/rules-comparison.md）"
+    assert p_assessment.startswith("定性評価ファイルを読めない（5801.yaml: 読めない")
+
+
 def test_005_SPEC_29_an_unopenable_database_writes_nothing(tmp_path, capsys):
     judge_builders.saveJudgeContext(tmp_path / "context")
     p_before = listFiles(tmp_path)
