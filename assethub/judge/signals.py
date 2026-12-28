@@ -60,7 +60,10 @@ def judgeAssessed(x_ruleId, x_label, x_assessment):
     if p_applies not in qualitative.APPLIES.choices or not isinstance(p_basis, str):
         return criteria.Finding(x_ruleId, x_label, NO_DRAFT, "定性評価の下書きがない")
     p_status = APPLIED_STATUSES[p_applies]
-    return criteria.Finding(x_ruleId, x_label, p_status, p_basis, p_isDraft)
+    # 「|」で書いた根拠は末尾に改行が付く。残すと、後ろに続ける文字が次の行に落ちる。
+    return criteria.Finding(
+        x_ruleId, x_label, p_status, p_basis.rstrip("\n"), p_isDraft
+    )
 
 
 def judgeRetained(x_evaluation, x_rules, x_judgeRules):
