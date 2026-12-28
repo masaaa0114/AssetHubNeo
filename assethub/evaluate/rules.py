@@ -100,6 +100,15 @@ TOP_KEYS = (
     "B-310",
     "B-501",
     "bond_yield",
+    # 005 の区分、買収基準、決算の合図。judge.rules が読むので、ここでは読まない
+    # （005-SPEC-18）。
+    "C-201",
+    "C-203",
+    "B-450",
+    "B-451",
+    "B-704",
+    "B-705",
+    "B-706",
 )
 
 
@@ -116,7 +125,8 @@ class RuleProblem:
 
 @dataclass(frozen=True)
 class RuleValues:
-    values: dict[str, Decimal | int]
+    # 文字は judge.rules の値（評価の記号、B-507 の文）だけ。
+    values: dict[str, Decimal | int | str]
     view: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
     date: str | None = None

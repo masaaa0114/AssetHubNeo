@@ -1,4 +1,4 @@
-version: 1
+version: 2
 updated: 2026-12-25
 common:
   judge_years: 5        # 数える直近の年数
@@ -48,3 +48,10 @@ B-501:
   tentative_ratio: 0.75   # 打診買い価格
   main_ratio: 0.67        # 本命価格
 bond_yield: {value: 0.0272, date: 2026-12-25}   # 例: value: 0.02, date: 2026-12-25
+C-201: {grades: [S, A], unmet_total_as: B}   # 株価が打診買い価格以下なら投資対象、高ければ価格待ち
+C-203: {grades: [B, C, D]}                   # 見送り
+B-450: {income_drop: 0.30}                   # 買収基準#2
+B-451: {required: [BS-14, BS-9, BS-10]}      # 買収基準#3
+B-704: {repay_years_over: 4, debt_ratio_over: 0.80, rising_times: 3}
+B-705: {consecutive_periods: 2}
+B-706: {below: 1.0}

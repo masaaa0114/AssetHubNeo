@@ -1,6 +1,6 @@
 # AssetHubNeo
 
-日本株の企業の一覧、財務、株価を自分の PC に取り込み、取り込んだ数字で企業を評価する道具です。今使える命令は、上場企業の一覧の取り直し（`data list`）、指定した企業の財務と株価の取り込み（`data fetch`）、指定した企業の評価（`evaluate`）です。
+日本株の企業の一覧、財務、株価を自分の PC に取り込み、取り込んだ数字で企業を評価する道具です。今使える命令は、上場企業の一覧の取り直し（`data list`）、指定した企業の財務と株価の取り込み（`data fetch`）、指定した企業の評価（`evaluate`）、定性評価を合わせた投資対象の判定（`judge`）です。
 
 ## 環境の作り方
 
@@ -26,7 +26,7 @@ python -m ruff check . --extend-exclude docs/backup
 
 | 項目の名前 | 中身 | `data list`・`data fetch` で要るか |
 | --- | --- | --- |
-| `ASSETHUB_EDINET_API_KEY` | EDINET API の API キー | `data fetch` で財務を取るときに要る（ないと株価だけを取る） |
+| `ASSETHUB_EDINET_API_KEY` | EDINET API の API キー | `data fetch` で財務を取るときに要る（ないと株価だけを取る）。`judge fetch` で書類をダウンロードするときも要る |
 | `ASSETHUB_JQUANTS_API_KEY` | J-Quants API V2 の API キー | 要る |
 
 `.env` は Git に入れません。鍵は他の場所に書かず、人に見せないでください。
@@ -129,9 +129,63 @@ bond_yield: {value: 0.02, date: 2026-12-25}
 
 書くと、割引率は「表の値」と「利回り＋上乗せ」の大きい方になります。空（`{value: , date: }`）のままでも価格は出ますが、「利回りが未入力で、引き上げの条件を確かめていない」と出ます。
 
+## 投資対象の判定（`judge`）
+
+財務と価格の結果に、AI が下書きして利用者が確定した定性評価を合わせて、会社の区分（投資対象、価格待ち、見送り、判定できない）とレポートを出します。通信するのは `judge fetch`（EDINET）と、下書きの AI のウェブ検索だけです。`.env` を使うのは `judge fetch` だけです。
+
+### 初めて使う前に
+
+`judge fetch` は、`data/assethub.db` に材料の表を足します。初めて使う前に、手でコピーしてください。
+
+```powershell
+Copy-Item data\assethub.db data\assethub-backup.db
+```
+
+### 命令の順
+
+先に `data list` と `data fetch` で、企業の一覧、財務、株価を保存しておきます。
+
+```powershell
+python -m assethub judge list 非鉄金属        # 1. 業種の会社の一覧を見て、会社を選ぶ
+python -m assethub judge fetch 5801 5803      # 2. 有価証券報告書の材料を取得する
+/judge-draft 5801 5803                        # 3. 下書きを作る（Claude Code で実行する）
+python -m assethub judge confirm 5801         # 4. 下書きを読んで直し、1社ずつ確定する
+python -m assethub judge run 5801 5803        # 5. 分析する
+```
+
+| 命令 | すること |
+| --- | --- |
+| `judge list <業種名>` | 東証33業種の1つの会社の一覧を `data/judge/lists/` に書きます |
+| `judge fetch <証券コード>...` | 直近5年分までの有価証券報告書の材料を保存し、結果を `data/judge/fetch/` に書きます |
+| `judge draft <証券コード>...` | 下書きの作業ファイルと参考の結果を `data/judge/work/` に作ります（1回10社まで）。`/judge-draft` が最初に実行します |
+| `judge save-draft <証券コード>` | 下書きの作業ファイルを検査して、定性評価ファイルの `draft` に保存します。`/judge-draft` が実行します |
+| `judge confirm <証券コード>` | `draft` を検査して、`confirmed` に写します。利用者が実行します |
+| `judge run <証券コード>...` | 分析して、`data/judge/runs/<実行日時>/` に全体の一覧（`summary.md`）、会社ごとのレポート、比較、区分、読んだ定性評価ファイルの写しを書きます |
+
+確定していない会社の区分は「判定できない（確定待ち）」になります。
+
+| 終了コード | 意味 |
+| --- | --- |
+| 0 | 失敗がない |
+| 1 | 会社の失敗、検査に通らない、ルールか定性評価ファイルを読めない、ファイルを書けない、中断（どの命令でも「中断しました」と出ます）、予想外のエラー |
+| 2 | 命令の書き方の誤り、`judge draft` の11社以上の指定。何も作りません |
+
+### 手で直す場所
+
+- 定性評価は、`data/judge/qualitative/<証券コード>.yaml` の `draft` を直してから、`judge confirm` を実行します。`confirmed` は確定の命令が書くので、直しません。
+- 判定に使う数値と条件は、`context/rules-params.yaml` を直します（[数値のファイルの直し方](#数値のファイルの直し方)）。
+
+次の操作では、手で直した内容が消えます。
+
+- 下書きを作り直す（`/judge-draft` や `judge save-draft`）と、`draft` が置き換わり、確定していない直しは消えます。直しを残したいときは、先に確定してください。`confirmed` は次の確定まで変わりません。
+- `judge save-draft` と `judge confirm` は定性評価ファイルを書き直すので、`#` で書いた注記は残りません。
+- `judge draft` は、`data/judge/work/` の前の作業ファイルを、今回指定していない会社の分も消してから作り直します。下書きの途中で、もう一度実行しないでください。
+
+定性評価ファイル、材料、実行の結果は自動では消しません。`judge` の実行のログは `data/logs/` に残ります（90日で削除）。
+
 ## 1つずつ動かす
 
-命令は `data` も `evaluate` も1つずつ動かしてください。同時に2つ動かすことは想定しておらず、止める仕組みもありません。`evaluate` を同時に2つ動かすと、後の実行が先の実行の書きかけを消すことがあります。
+命令は `data`、`evaluate`、`judge` のどれも1つずつ動かしてください。同時に2つ動かすことは想定しておらず、止める仕組みもありません。`evaluate` や `judge run` を同時に2つ動かすと、後の実行が先の実行の書きかけを消すことがあります。
 
 ## 保存データを手でコピーして残す・戻す
 
@@ -164,6 +218,6 @@ Copy-Item data\assethub-backup.db data\assethub.db -Force
 | --- | --- | --- |
 | J-Quants API V2（`https://api.jquants.com/v2`） | 上場企業の一覧 | `data list`、`data fetch` |
 | J-Quants API V2（同上） | 日次の株価 | `data fetch` |
-| EDINET API v2（`https://api.edinet-fsa.go.jp/api/v2`） | 書類一覧と有価証券報告書 | `data fetch` |
+| EDINET API v2（`https://api.edinet-fsa.go.jp/api/v2`） | 書類一覧と有価証券報告書 | `data fetch`。有価証券報告書のダウンロードは `judge fetch` も使う |
 
 呼び出しの間隔と再試行の秒数は `config/data.toml` にあります。

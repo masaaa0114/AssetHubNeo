@@ -83,6 +83,24 @@ def buildHeading(
     x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
 ) -> list[list[str]]:
     """社名、分析日、データ、ルール、B-310、区分（plan §1.7 の番号30〜34）。"""
+    p_company = x_evaluation.saved.company
+    p_zone = describeZone(x_evaluation.valuation)
+    p_blocks = [
+        [f"# {p_company.name}（{p_company.code}）"],
+        [
+            *listSourceLines(x_run, x_evaluation),
+            f"- B-310（合格ライン）：{x_evaluation.total.status}",
+            f"- 価格の区分：{p_zone}",
+        ],
+    ]
+    p_problems = [*listUnsupported(x_run.rules), *listProblems(x_run.rules)]
+    return [*p_blocks, p_problems] if p_problems else p_blocks
+
+
+def listSourceLines(
+    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+) -> list[str]:
+    """分析日、データの年度の範囲、取得元、ルールの版。"""
     p_saved = x_evaluation.saved
     p_years = x_evaluation.usedYears
     p_range = f"{p_years[0]}年度〜{p_years[-1]}年度" if p_years else NOTHING
@@ -92,27 +110,23 @@ def buildHeading(
             [p_saved.latestPrice.source],
         ]
     )
-    p_versions = describeVersions(x_run.rules)
-    p_zone = describeZone(x_evaluation.valuation)
-    p_blocks = [
-        [f"# {p_saved.company.name}（{p_saved.company.code}）"],
-        [
-            f"- 分析日：{x_run.startedAt.date().isoformat()}",
-            f"- データの年度：{p_range}",
-            f"- 取得元：{'、'.join(p_sources)}",
-            f"- ルールの版：{p_versions}",
-            f"- B-310（合格ライン）：{x_evaluation.total.status}",
-            f"- 価格の区分：{p_zone}",
-        ],
+    return [
+        f"- 分析日：{x_run.startedAt.date().isoformat()}",
+        f"- データの年度：{p_range}",
+        f"- 取得元：{'、'.join(p_sources)}",
+        f"- ルールの版：{describeVersions(x_run.rules)}",
     ]
-    p_problems = [*listUnsupported(x_run.rules), *listProblems(x_run.rules)]
-    return [*p_blocks, p_problems] if p_problems else p_blocks
 
 
 def describeVersions(x_rules: rules.Rules) -> str:
+    return formatVersions(x_rules.versions)
+
+
+def formatVersions(x_versions: dict[str, str | None]) -> str:
+    """{ルールのファイル名: 版} を1行にする。"""
     return "、".join(
         f"{file} {version or rules.VERSION_UNREADABLE}"
-        for file, version in x_rules.versions.items()
+        for file, version in x_versions.items()
     )
 
 
@@ -137,16 +151,30 @@ def listProblems(x_rules: rules.Rules) -> list[str]:
     return [f"- {describeProblem(problem)}" for problem in x_rules.problems]
 
 
-def buildCompetitors(
+def listPeers(
     x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
-) -> list[list[str]]:
-    """指定した同じ業種の会社の、直近の年の比率（番号35、36）。"""
+) -> list[evaluation.Evaluation]:
+    """指定した同じ業種の会社（自社を含む）。自社だけなら空。"""
     p_sector = x_evaluation.saved.company.sector33
     p_peers = [
         each for each in x_run.evaluations if each.saved.company.sector33 == p_sector
     ]
+    return p_peers if len(p_peers) > 1 else []
+
+
+def buildCompetitors(
+    x_run: run.EvaluateRun,
+    x_evaluation: evaluation.Evaluation,
+    x_qualitative: dict[str, tuple[str, str]] | None = None,
+) -> list[list[str]]:
+    """指定した同じ業種の会社の、直近の年の比率（番号35、36）。
+
+    x_qualitative は、証券コードごとの定性の2列の文字（005）。
+    """
+    p_sector = x_evaluation.saved.company.sector33
+    p_peers = listPeers(x_run, x_evaluation)
     p_title = ["## 5. 競合他社との比較"]
-    if len(p_peers) < 2:
+    if not p_peers:
         p_isLost = p_sector in x_run.sectorsLosingPeers()
         return [p_title, [PEERS_FAILED if p_isLost else NO_PEERS]]
     p_rows = [
@@ -156,8 +184,11 @@ def buildCompetitors(
             formatCell(each.indicators.latestGrossMargin, figures.PERCENT),
             formatCell(each.indicators.latestOperatingMargin, figures.PERCENT),
             formatCell(each.indicators.latestReturnOnEquity, figures.PERCENT),
-            NOT_WRITTEN_YET,
-            NOT_WRITTEN_YET,
+            *(
+                (NOT_WRITTEN_YET, NOT_WRITTEN_YET)
+                if x_qualitative is None
+                else x_qualitative[each.saved.company.code]
+            ),
         )
         for each in p_peers
     ]
@@ -480,9 +511,14 @@ def formatTime(x_time: datetime) -> str:
 
 
 def buildPricing(
-    x_run: run.EvaluateRun, x_evaluation: evaluation.Evaluation
+    x_run: run.EvaluateRun,
+    x_evaluation: evaluation.Evaluation,
+    x_signals: list[str] | None = None,
 ) -> list[list[str]]:
-    """項目8（番号53〜59）。"""
+    """項目8（番号53〜59）。
+
+    x_signals は、決算の合図の行（005）。省けば、合図を扱わないことを出す。
+    """
     p_latest = x_evaluation.saved.latestPrice
     p_valuation = x_evaluation.valuation
     p_rates = p_valuation.rates
@@ -539,7 +575,7 @@ def buildPricing(
     p_lines += [
         f"- {PREMISE_TEXT}",
         f"- {ESTIMATE_TEXT}",
-        f"- 決算の合図：{SIGNAL}",
+        *([f"- 決算の合図：{SIGNAL}"] if x_signals is None else x_signals),
     ]
     return [["## 8. 買い時の値段"], p_lines]
 
