@@ -120,14 +120,10 @@ def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
     保存データを開けないときは、何も書かない（005-SPEC-03）。
     結果を書けないときは、理由を writeError に入れて返す。
     """
-    p_runsDir = x_deps.dataDir / "judge" / "runs"
-    # 鍵を持たないので、伏せる値はない。
-    p_log = evaluate_service.SafeLog(DayLog(x_deps.dataDir / "logs", x_deps.clock, ()))
-    evaluate_service.removeLeftovers(p_runsDir, p_log)
+    p_runsDir = getRunsDir(x_deps.dataDir)
+    evaluate_service.removeLeftovers(p_runsDir, buildLog(x_deps))
     p_run = runJudge(x_deps, x_codes)
-    if any(
-        evaluate_service.NOT_OPENED in each.failureReasons for each in p_run.companies
-    ):
+    if isUnopened(p_run):
         return p_run
     p_files = buildRunFiles(p_run)
     try:
@@ -135,6 +131,23 @@ def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
     except OSError as p_err:
         return replace(p_run, writeError=evaluate_service.describeError(p_err))
     return replace(p_run, folder=p_folder)
+
+
+def getRunsDir(x_dataDir: Path) -> Path:
+    """実行の結果のフォルダを並べる場所。"""
+    return x_dataDir / "judge" / "runs"
+
+
+def isUnopened(x_run: JudgeRun) -> bool:
+    """保存データを開けなかったか。"""
+    return any(
+        evaluate_service.NOT_OPENED in each.failureReasons for each in x_run.companies
+    )
+
+
+def buildLog(x_deps: Deps) -> evaluate_service.SafeLog:
+    """日ごとのログ。鍵を持たないので、伏せる値はない。"""
+    return evaluate_service.SafeLog(DayLog(x_deps.dataDir / "logs", x_deps.clock, ()))
 
 
 def buildRunFiles(x_run: JudgeRun) -> dict[str, str | bytes]:
@@ -198,7 +211,7 @@ def runJudge(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
         for code in p_codes
     )
     p_history = history.compareWithPrevious(
-        x_deps.dataDir / "judge" / "runs",
+        getRunsDir(x_deps.dataDir),
         p_evaluateRun.startedAt,
         p_evaluateRun.rules.versions,
         p_companies,
@@ -373,8 +386,7 @@ def runLogged(
     x_function: Callable[[Deps, str], tuple[qualitative.FieldProblem, ...]],
 ) -> tuple[qualitative.FieldProblem, ...]:
     """古いログを消し、始め、終わり、成功か失敗の理由を残す（005-SPEC-31）。"""
-    # 鍵を持たないので、伏せる値はない。
-    p_log = evaluate_service.SafeLog(DayLog(x_deps.dataDir / "logs", x_deps.clock, ()))
+    p_log = buildLog(x_deps)
     p_place = f"judge {x_command.name}"
     p_log.deleteOld()
     p_log.info(p_place, f"始め: 指定 {x_code}")
