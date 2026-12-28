@@ -2018,7 +2018,7 @@ def test_005_AC_25_01_a_lower_ratio_moves_the_company_to_waiting(tmp_path):
     assert p_change.startswith(
         "| 5801 | 架空の5801社 | 投資対象 | 価格待ち |"
         " 2026-12-27T10:30:15+09:00 | 2026-12-27T11:45:20+09:00 |"
-        " rules-params.yaml 1、"
+        " buffett-analysis.md 1.0、rules-comparison.md 1、rules-params.yaml 1 |"
     )
 
 

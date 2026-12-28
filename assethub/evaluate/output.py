@@ -10,18 +10,25 @@ FOLDER_FORMAT = "%Y-%m-%d_%H%M%S"
 
 
 def writeRun(
-    x_evaluateDir: Path, x_startedAt: datetime, x_files: dict[str, str]
+    x_evaluateDir: Path, x_startedAt: datetime, x_files: dict[str, str | bytes]
 ) -> Path:
     """一時フォルダに全部書いてから、実行日時の名前に変える。
 
+    名前は `qualitative/…` のようにフォルダを含んでよい。中身が bytes なら
+    そのまま書く。
     書けないときと中断では、一時フォルダを消してから例外をそのまま返す。
     """
     x_evaluateDir.mkdir(parents=True, exist_ok=True)
     p_tempDir = x_evaluateDir / f"{TEMP_PREFIX}{uuid.uuid4().hex}"
     p_tempDir.mkdir()
     try:
-        for name, text in x_files.items():
-            (p_tempDir / name).write_text(text, encoding="utf-8")
+        for name, content in x_files.items():
+            p_path = p_tempDir / name
+            p_path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                p_path.write_bytes(content)
+            else:
+                p_path.write_text(content, encoding="utf-8")
         p_folder = findFreeFolder(x_evaluateDir, x_startedAt.strftime(FOLDER_FORMAT))
         p_tempDir.rename(p_folder)
     except BaseException:

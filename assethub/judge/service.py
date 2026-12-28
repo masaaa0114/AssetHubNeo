@@ -13,16 +13,18 @@ from pathlib import Path
 
 from assethub import db
 from assethub.clock import Clock
+from assethub.evaluate import output, overview_report, run, saved
 from assethub.evaluate import rules as evaluate_rules
-from assethub.evaluate import run, saved
 from assethub.evaluate import service as evaluate_service
 from assethub.evaluate.evaluation import Evaluation
 from assethub.judge import (
+    company_report,
     criteria,
     history,
     material_store,
     qualitative,
     signals,
+    summary_report,
     verdict,
 )
 from assethub.judge import rules as judge_rules
@@ -105,6 +107,71 @@ class JudgeRun:
     sectors: tuple[verdict.SectorOutcome, ...]
     history: history.HistoryResult
     judgeRules: judge_rules.JudgeRules
+    # {証券コード: 読んだ時点の定性評価ファイルの中身}。ファイルがある会社だけ。
+    qualitativeCopies: dict[str, bytes]
+    # 結果を書いたフォルダ。書いていなければ None。
+    folder: Path | None = None
+    writeError: str | None = None
+
+
+def analyzeAndWrite(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
+    """分析して、結果のフォルダを書く（005-SPEC-29）。
+
+    保存データを開けないときは、何も書かない（005-SPEC-03）。
+    結果を書けないときは、理由を writeError に入れて返す。
+    """
+    p_runsDir = x_deps.dataDir / "judge" / "runs"
+    # 鍵を持たないので、伏せる値はない。
+    p_log = evaluate_service.SafeLog(DayLog(x_deps.dataDir / "logs", x_deps.clock, ()))
+    evaluate_service.removeLeftovers(p_runsDir, p_log)
+    p_run = runJudge(x_deps, x_codes)
+    if any(
+        evaluate_service.NOT_OPENED in each.failureReasons for each in p_run.companies
+    ):
+        return p_run
+    p_files = buildRunFiles(p_run)
+    try:
+        p_folder = output.writeRun(p_runsDir, p_run.evaluateRun.startedAt, p_files)
+    except OSError as p_err:
+        return replace(p_run, writeError=evaluate_service.describeError(p_err))
+    return replace(p_run, folder=p_folder)
+
+
+def buildRunFiles(x_run: JudgeRun) -> dict[str, str | bytes]:
+    """spec §3 の実行の結果のフォルダの {ファイル名: 中身}。"""
+    p_evaluateRun = x_run.evaluateRun
+    p_files = {
+        "summary.md": summary_report.buildSummary(x_run),
+        "comparison.md": overview_report.buildComparison(p_evaluateRun),
+        history.VERDICTS_FILE: history.buildVerdictsFile(
+            p_evaluateRun.startedAt, p_evaluateRun.rules.versions, x_run.companies
+        ),
+    }
+    for each in x_run.companies:
+        if each.evaluation is not None:
+            p_name = f"company-{each.code}.md"
+            p_files[p_name] = company_report.buildCompanyReport(x_run, each)
+    for code, content in x_run.qualitativeCopies.items():
+        p_files[f"qualitative/{code}.yaml"] = content
+    return p_files
+
+
+def readQualitativeCopies(
+    x_dataDir: Path, x_codes: tuple[str, ...]
+) -> dict[str, bytes]:
+    """指定した会社の、定性評価ファイルの中身。ないファイルは含めない。"""
+    p_copies = {}
+    for code in x_codes:
+        # 英数字でないコードは、パスに使わない。
+        if qualitative.checkCode(code):
+            continue
+        try:
+            p_path = qualitative.getQualitativePath(x_dataDir, code)
+            p_copies[code] = p_path.read_bytes()
+        except OSError:
+            # 読めないファイルは写せない。理由は分析の側が出す。
+            continue
+    return p_copies
 
 
 def runJudge(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
@@ -123,6 +190,7 @@ def runJudge(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
         each.saved.company.code: each for each in p_evaluateRun.evaluations
     }
     p_failed = {each.code: each for each in p_evaluateRun.failures}
+    p_copies = readQualitativeCopies(x_deps.dataDir, p_codes)
     p_companies = tuple(
         judgeCompany(x_deps, p_evaluations[code], p_evaluateRun.rules, p_judgeRules)
         if code in p_evaluations
@@ -141,6 +209,7 @@ def runJudge(x_deps: Deps, x_codes: list[str]) -> JudgeRun:
         verdict.concludeSectors(p_companies),
         p_history,
         p_judgeRules,
+        p_copies,
     )
 
 

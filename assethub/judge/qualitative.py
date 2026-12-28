@@ -6,6 +6,7 @@
 import copy
 import os
 import sqlite3
+import sys
 import uuid
 from contextlib import closing
 from dataclasses import dataclass
@@ -345,7 +346,8 @@ def writeFile(x_path: Path, x_content: dict) -> None:
         Dumper=TextDumper,
         allow_unicode=True,
         sort_keys=False,
-        width=float("inf"),
+        # 文章を途中で折り返さない。
+        width=sys.maxsize,
     )
     x_path.parent.mkdir(parents=True, exist_ok=True)
     p_tempPath = x_path.with_name(f".{x_path.name}.{uuid.uuid4().hex}.tmp")

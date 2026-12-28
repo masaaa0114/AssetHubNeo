@@ -12,7 +12,14 @@ from assethub.clock import SystemClock
 from assethub.data import service as data_service
 from assethub.data import store
 from assethub.integrations.http import buildOpener
-from assethub.judge import drafting, fetching, qualitative, sectors, service
+from assethub.judge import (
+    drafting,
+    fetching,
+    qualitative,
+    sectors,
+    service,
+    summary_report,
+)
 from assethub.masking import mask
 
 # `.env`、config/、context/、data/ はリポジトリの直下
@@ -23,7 +30,8 @@ COMMAND_LINE = (
     "        python -m assethub judge fetch <証券コード>...\n"
     "        python -m assethub judge draft <証券コード>...\n"
     "        python -m assethub judge save-draft <証券コード>\n"
-    "        python -m assethub judge confirm <証券コード>"
+    "        python -m assethub judge confirm <証券コード>\n"
+    "        python -m assethub judge run <証券コード>..."
 )
 USAGE = f"使い方: {COMMAND_LINE}"
 NOT_SAVED = (
@@ -31,7 +39,7 @@ NOT_SAVED = (
     "python -m assethub data list"
 )
 # 証券コードを1つ以上指定する命令。
-MANY_CODE_COMMANDS = ("fetch", "draft")
+MANY_CODE_COMMANDS = ("fetch", "draft", "run")
 # 定性評価ファイルを書く命令の、名前と言葉、実行する関数。
 QUALITATIVE_COMMANDS = {
     command.name: (command, function)
@@ -61,6 +69,8 @@ def main(
     p_deps = buildDeps() if x_deps is None else x_deps
     if x_argv[0] == "draft":
         return runDraft(p_deps, x_argv[1:])
+    if x_argv[0] == "run":
+        return runAnalysis(p_deps, x_argv[1:])
     if x_argv[0] in QUALITATIVE_COMMANDS:
         return runQualitative(p_deps, x_argv[1], *QUALITATIVE_COMMANDS[x_argv[0]])
     return runList(p_deps, sectors.findSector(x_argv[1]))
@@ -139,6 +149,24 @@ def runDraft(x_deps: service.Deps, x_codes: list[str]) -> int:
     for problem in p_run.problems:
         print(problem, file=sys.stderr)
     return 1 if p_run.problems else 0
+
+
+def runAnalysis(x_deps: service.Deps, x_codes: list[str]) -> int:
+    """分析して、成否の件数、失敗の会社と理由、結果のフォルダを出す。"""
+    p_run = service.analyzeAndWrite(x_deps, x_codes)
+    p_failed = [each for each in p_run.companies if each.failureReasons]
+    print(f"成功{len(p_run.companies) - len(p_failed)}件、失敗{len(p_failed)}件")
+    for company in p_failed:
+        print(f"失敗: {company.code} {'、'.join(company.failureReasons)}")
+    for company in p_failed:
+        if company.fetchCommand():
+            print(f"取得の命令: {company.fetchCommand()}")
+    if p_run.folder is not None:
+        print(f"結果のフォルダ: {p_run.folder}")
+    if p_run.writeError is not None:
+        print(f"結果を書けない: {p_run.writeError}", file=sys.stderr)
+        return 1
+    return 1 if p_failed or summary_report.listReadingProblems(p_run) else 0
 
 
 def runQualitative(
