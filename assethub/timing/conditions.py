@@ -535,3 +535,215 @@ def findWalkEnd(x_series, x_indicators, x_rules, x_within):
         if p_index < 0 or p_walk.isOutside(p_index, "end_sigma") is not False:
             p_isLacking = True
     return None, (), p_walk.explain(p_judge, x_within) if p_isLacking else None
+
+
+# S-406
+
+
+def judgeBase(
+    x_series: PriceSeries, x_indicators: Indicators, x_rules: TimingRules
+) -> Finding:
+    """下方向のバンドウォークが終わった後の、4つの工程がそろったか。"""
+    p_id = ("S-406", "バンドウォーク終了の4つの工程")
+    p_stop = stop(
+        *p_id,
+        x_rules,
+        "S-406",
+        "bollinger",
+        "band_walk",
+        "moving_average",
+        "macd",
+        "parabolic",
+        "signal",
+    )
+    if p_stop:
+        return p_stop
+    p_values = []
+
+    def fail(x_reason):
+        return Finding(*p_id, NOT_MET, tuple(p_values), x_reason)
+
+    def addDate(x_name, x_index):
+        p_values.append(Value(x_name, x_series.days[x_index].date, DATE))
+
+    p_ruleValues = x_rules.get("S-406").values
+    p_judge = len(x_series.days) - 1
+    p_walk = BandWalk(x_series, x_indicators, x_rules.get("band_walk").values, -1)
+
+    # ① 前にバンドウォークがあり、今は終わっている。
+    p_walkEnd = None
+    for back in range(p_ruleValues["walk_within"] + 1):
+        p_index = p_judge - back
+        p_isWalking = p_walk.isWalking(p_index) if p_index >= 0 else None
+        if p_isWalking is None:
+            return lack(*p_id, p_walk.explain(p_judge, p_ruleValues["walk_within"]))
+        if p_isWalking:
+            p_walkEnd = p_index
+            break
+    if p_walkEnd is None:
+        p_within = p_ruleValues["walk_within"]
+        return fail(f"{p_within}日前以降に下方向のバンドウォークがない")
+    addDate("最後のバンドウォークの日", p_walkEnd)
+    if p_walkEnd == p_judge:
+        return fail("判定日もバンドウォークが続いている")
+
+    # ② 日柄調整。直近の日数の間、それまでの安値を更新していない。
+    p_baseDays = p_ruleValues["base_days"]
+    p_lows = [day.low for day in x_series.days[p_walkEnd:]]
+    if None in p_lows:
+        p_date = x_series.days[p_walkEnd + p_lows.index(None)].date
+        return lack(*p_id, f"安値の値がない日がある（{p_date.isoformat()}）")
+    if len(p_lows) <= p_baseDays:
+        return fail(f"日柄調整（{p_baseDays}日）が済んでいない")
+    p_recentLow = min(p_lows[-p_baseDays:])
+    p_earlierLow = min(p_lows[:-p_baseDays])
+    p_values += [
+        Value(f"直近{p_baseDays}日の安値", p_recentLow, PRICE),
+        Value("それまでの安値", p_earlierLow, PRICE),
+    ]
+    if p_recentLow < p_earlierLow:
+        return fail(f"日柄調整（{p_baseDays}日）の間に安値を更新した")
+
+    # ③ パラボリックと MACD の転換。
+    p_turns = []
+    for column, states, name in (
+        (
+            x_indicators.isRising,
+            x_indicators.isRising.values,
+            "パラボリックが上向きに変わった",
+        ),
+        (x_indicators.signal, listAbove(x_indicators), "MACD がシグナルを上に抜けた"),
+    ):
+        p_turn, p_isLacking = findTurn(states, p_judge, p_walkEnd)
+        if p_isLacking:
+            p_reason = describeLack(
+                column.runs, p_judge, column.need + p_judge - p_walkEnd
+            )
+            return lack(*p_id, p_reason)
+        if p_turn is None:
+            return fail(f"{name}状態が、バンドウォークの後から続いていない")
+        addDate(f"{name}日", p_turn)
+        p_turns.append(p_turn)
+    p_parabolicTurn = p_turns[0]
+    p_center = x_indicators.center.values[p_parabolicTurn]
+    if x_series.days[p_parabolicTurn].close >= p_center:
+        return fail("パラボリックの転換が中央線より下でない")
+
+    # ④ ①〜③がそろった後、25日線まで戻って間もない。
+    p_middle = x_indicators.middle
+    p_lineName = f"{p_middle.need}日線"
+    p_isBack = [
+        x_series.days[index].close >= p_middle.values[index]
+        for index in range(max(p_turns), p_judge + 1)
+    ]
+    if not p_isBack[-1]:
+        return fail(f"判定日の終値が{p_lineName}より下")
+    p_return = max(p_turns) + p_isBack.index(True)
+    addDate(f"{p_lineName}に戻った日", p_return)
+    p_within = x_rules.get("signal").values["within"]
+    if p_return <= p_judge - p_within:
+        return fail(f"{p_lineName}に戻った日が直近{p_within}日より前")
+    return decide(*p_id, True, *p_values)
+
+
+def listAbove(x_indicators: Indicators) -> list[bool | None]:
+    """日ごとの、MACD がシグナルより上か。"""
+    return [
+        None if macd is None or signal is None else macd > signal
+        for macd, signal in zip(
+            x_indicators.macd.values, x_indicators.signal.values, strict=True
+        )
+    ]
+
+
+def findTurn(x_states, x_judge: int, x_after: int) -> tuple[int | None, bool]:
+    """判定日まで続く状態が始まった日。x_after の日までに始まっていれば None。
+
+    2つ目は、値がなくて確かめられないか。
+    """
+    for index in range(x_judge, x_after, -1):
+        if x_states[index] is None or (x_states[index] and x_states[index - 1] is None):
+            return None, True
+        if not x_states[index]:
+            return None, False
+        if not x_states[index - 1]:
+            return index, False
+    return None, False
+
+
+# S-407
+
+
+# バンド幅は、+2σ と −2σ の間で測る。
+BAND_WIDTH_SIGMAS = 2
+
+
+def judgeCross(
+    x_series: PriceSeries, x_indicators: Indicators, x_rules: TimingRules
+) -> Finding:
+    """RSI の上値ライン抜けと、MACD のゴールデンクロスが、ほぼ同時か。"""
+    p_id = ("S-407", "RSI の上値ライン抜けと MACD のゴールデンクロス")
+    p_stop = stop(*p_id, x_rules, "S-407", "rsi", "macd", "peak", "signal", "bollinger")
+    if p_stop:
+        return p_stop
+    p_judge = len(x_series.days) - 1
+    p_gap = x_rules.get("S-407").values["gap_days"]
+    # 後の方の日の範囲と、2つの日を探す範囲。
+    p_within = x_rules.get("signal").values["within"]
+    p_backs = range(p_within + p_gap)
+    p_isAbove = listAbove(x_indicators)
+    p_width = findBandWidth(x_indicators, p_judge)
+    if p_isAbove[p_judge] is False:
+        p_reason = "判定日の MACD がシグナルより上でない"
+        return Finding(*p_id, NOT_MET, p_width, p_reason)
+    if p_judge <= p_backs[-1] or any(
+        p_isAbove[p_judge - back - 1] is None for back in p_backs
+    ):
+        p_column = x_indicators.signal
+        p_reason = describeLack(p_column.runs, p_judge, p_column.need + len(p_backs))
+        return lack(*p_id, p_reason)
+    p_sideDays = x_rules.get("peak").values["side_days"]
+    p_macdDays = [
+        p_judge - back
+        for back in p_backs
+        if p_isAbove[p_judge - back] and not p_isAbove[p_judge - back - 1]
+    ]
+    p_rsiDays = [
+        p_judge - back
+        for back in p_backs
+        if isBreakout(x_indicators, p_judge - back, p_sideDays)
+    ]
+    p_pairs = [
+        (rsiDay, macdDay)
+        for rsiDay in p_rsiDays
+        for macdDay in p_macdDays
+        if abs(rsiDay - macdDay) <= p_gap and max(rsiDay, macdDay) > p_judge - p_within
+    ]
+    if not p_pairs:
+        return Finding(*p_id, NOT_MET, p_width)
+    p_rsiDay, p_macdDay = max(p_pairs, key=max)
+    return decide(
+        *p_id,
+        True,
+        Value("RSI が上値ラインを抜けた日", x_series.days[p_rsiDay].date, DATE),
+        Value("MACD がシグナルを上に抜けた日", x_series.days[p_macdDay].date, DATE),
+        *p_width,
+    )
+
+
+def isBreakout(x_indicators: Indicators, x_index: int, x_sideDays: int) -> bool:
+    """RSI が、その日までに決まった最も新しい山の値を上に抜けた日か。"""
+    p_peaks = [peak for peak in x_indicators.rsiPeaks if peak + x_sideDays <= x_index]
+    if not p_peaks:
+        return False
+    p_rsi = x_indicators.rsi.values
+    return p_rsi[x_index - 1] <= p_rsi[p_peaks[-1]] < p_rsi[x_index]
+
+
+def findBandWidth(x_indicators: Indicators, x_index: int) -> tuple[Value, ...]:
+    p_center = x_indicators.center.values[x_index]
+    if not p_center:
+        return ()
+    p_sigma = x_indicators.sigma.values[x_index]
+    p_width = 2 * BAND_WIDTH_SIGMAS * p_sigma / p_center
+    return (Value("バンド幅", p_width, PERCENT),)

@@ -553,8 +553,8 @@ def test_006_SPEC_09_each_step_is_needed(rules, x_changes, x_reason):
 
 
 def test_006_SPEC_09_same_low_is_not_a_new_low(rules):
-    # ちょうど同じ安値は「更新」ではない。10日前の安値は、それまでの側に入る。
-    assert judgeBase(rules, x_lows={9: 90}).status == MET
+    # ちょうど同じ安値は「更新」ではない。判定日の10日前の安値は、それまでの側に入る。
+    assert judgeBase(rules, x_lows={20: 90, 9: 90}).status == MET
     assert judgeBase(rules, x_lows={10: 89}).status == MET
     assert judgeBase(rules, x_lows={10: 89, 9: 88}).status == NOT_MET
 
@@ -568,7 +568,7 @@ def test_006_SPEC_09_walk_on_the_judge_date_is_not_a_base(rules):
 
 @pytest.mark.parametrize(
     "x_changes",
-    [{"x_lows": {3: None}}, {"macd": {**builders.listLater(5, 3), 6: None}}],
+    [{"x_lows": {3: None}}, {"signal": {6: None}}],
 )
 def test_006_SPEC_09_missing_value_in_the_steps_is_missing(rules, x_changes):
     p_finding = judgeBase(rules, **x_changes)
@@ -654,7 +654,7 @@ def test_006_SPEC_09_cross_without_any_rsi_peak_is_not_met(rules):
     assert conditions.judgeCross(p_series, p_indicators, rules).status == NOT_MET
 
 
-def test_006_SPEC_09_cross_with_short_history_is_missing(rules):
+def test_006_SPEC_09_golden_cross_with_short_history_is_missing(rules):
     p_series = builders.buildPrices(x_count=33)
 
     p_finding = conditions.judgeCross(

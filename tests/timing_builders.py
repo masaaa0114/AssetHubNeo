@@ -166,10 +166,10 @@ def buildIndicators(x_series, x_closePeaks=(), x_rsiPeaks=(), **x_columns):
             item if item is None or isinstance(item, bool) else toDecimal(item)
             for item in fillDays(p_count, value, p_changes)
         ]
+        # 値がないと指定した日は、株価も途切れていたことにする。
+        p_inputs = [None if item is None else 1 for item in p_values]
         p_values[: need - 1] = [None] * min(need - 1, p_count)
-        p_columns[name] = indicators.buildColumn(
-            x_series, p_values, need, x_series.days
-        )
+        p_columns[name] = indicators.buildColumn(x_series, p_values, need, p_inputs)
     return indicators.Indicators(
         **p_columns,
         closePeaks=tuple(p_count - 1 - back for back in x_closePeaks),
