@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from assethub.clock import SystemClock
+from assethub.evaluate.service import INTERRUPTED
 from assethub.timing import service
 from assethub.timing.guides import TERMS, Position
 
@@ -42,8 +43,27 @@ def main(x_argv: list[str], x_deps: service.Deps | None = None) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     p_deps = buildDeps() if x_deps is None else x_deps
-    service.runTiming(p_deps, p_command.codes, p_command.positions)
-    return 0
+    try:
+        p_run = service.runTiming(p_deps, p_command.codes, p_command.positions)
+    except KeyboardInterrupt:
+        # 書きかけの一時フォルダは、書く側が消している。
+        print(INTERRUPTED, file=sys.stderr)
+        return 1
+    return showResult(p_run)
+
+
+def showResult(x_run: service.TimingRun) -> int:
+    """成否の件数、失敗の会社と理由、結果のフォルダを表示する。"""
+    print(x_run.counts)
+    for failure in x_run.failures:
+        print(f"失敗: {failure.code} {'、'.join(failure.reasons)}")
+    # 保存データを開けないとき、結果を書けないときは、フォルダがない。
+    if x_run.folder is not None:
+        print(f"結果のフォルダ: {x_run.folder}")
+    if x_run.writeError is not None:
+        print(f"結果を書けない: {x_run.writeError}", file=sys.stderr)
+        return 1
+    return 1 if x_run.failures or x_run.problems else 0
 
 
 def buildDeps() -> service.Deps:

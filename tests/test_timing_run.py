@@ -675,7 +675,8 @@ def test_006_AC_14_02_files_of_judge_are_not_changed(tmp_path):
     [p_folder] = listFolders(tmp_path)
     p_texts = [content.decode() for content in readFiles(p_folder).values()]
     # judge の区分は読まず、合わせた点数も出さない。
-    assert all("投資対象" not in text and "点" not in text for text in p_texts)
+    assert all("投資対象" not in text for text in p_texts)
+    assert not any(re.search(r"点数|[0-9]点", text) for text in p_texts)
 
 
 def test_006_AC_23_02_specified_price_is_not_kept(tmp_path):

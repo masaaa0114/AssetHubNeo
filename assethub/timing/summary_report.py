@@ -37,7 +37,7 @@ def buildSummary(x_run: "TimingRun") -> str:
             *([[f"> {p_note}"]] if p_note else []),
             [
                 f"- 実行日時：{formatTime(x_run.startedAt)}",
-                f"- 成功{len(x_run.companies)}件、失敗{len(x_run.failures)}件",
+                f"- {x_run.counts}",
                 f"- {company_report.SCOPE_NOTE}",
             ],
             ["## 会社の一覧"],

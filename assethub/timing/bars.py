@@ -38,14 +38,12 @@ class PriceSeries:
         return self.days[-1].close
 
 
-def buildSeries(
-    x_bars: Sequence[Bar], x_until: date | None = None
-) -> PriceSeries | None:
+def buildSeries(x_bars: Sequence[Bar]) -> PriceSeries | None:
     """終値がある最も新しい日までの営業日。x_bars は取引日の古い順。
 
-    x_until より後の日は使わない。終値が1日もなければ None。
+    終値が1日もなければ None。
     """
-    p_bars = [bar for bar in x_bars if x_until is None or bar.tradeDate <= x_until]
+    p_bars = list(x_bars)
     while p_bars and p_bars[-1].close is None:
         p_bars.pop()
     p_days = []
