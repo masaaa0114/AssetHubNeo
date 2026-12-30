@@ -77,6 +77,16 @@ class StatementRow:
     next_forecast_net_income: Decimal | None
 
 
+@dataclass(frozen=True)
+class MarginRow:
+    """1つの時点の、制度信用だけの残高（株数）。一般信用は含まない。"""
+
+    balance_date: date
+    published_date: date | None
+    long_std: Decimal | None
+    short_std: Decimal | None
+
+
 def fetch_companies(
     x_client: HttpClient, x_key: str
 ) -> tuple[list[CompanyRow], list[bytes]]:
@@ -99,6 +109,18 @@ def fetch_statements(
     """1社の決算と会社の予想の公表と、生の応答。契約外なら OutOfPlanError。"""
     p_parse = partial(parseStatement, x_code=x_code)
     return fetchAll(x_client, x_key, "/fins/summary", {"code": x_code}, p_parse)
+
+
+def fetch_margins(
+    x_client: HttpClient, x_key: str, x_code: str
+) -> tuple[list[MarginRow], list[bytes]]:
+    """1社の信用残高と、生の応答。契約外なら OutOfPlanError。
+
+    2026-09-25 からは日次、それより前は週末の時点が返る。
+    """
+    p_params = {"code": x_code}
+    p_parse = partial(parseMargin, x_code=x_code)
+    return fetchAll(x_client, x_key, "/markets/margin-interest", p_params, p_parse)
 
 
 def fetchAll[T](
@@ -212,6 +234,18 @@ def parseStatement(x_record: dict, x_code: str) -> StatementRow | None:
         next_forecast_ordinary_income=readTextNumber(x_record["NxFOdP"]),
         # 応答の名前が、これだけ小文字の p。
         next_forecast_net_income=readTextNumber(x_record["NxFNp"]),
+    )
+
+
+def parseMargin(x_record: dict, x_code: str) -> MarginRow | None:
+    """指定した企業の普通株の行だけを読む。"""
+    if x_record["Code"] != f"{x_code}0":
+        return None
+    return MarginRow(
+        date.fromisoformat(x_record["Date"]),
+        readDate(x_record["PubDate"]),
+        readNumber(x_record["LongStdVol"]),
+        readNumber(x_record["ShrtStdVol"]),
     )
 
 
