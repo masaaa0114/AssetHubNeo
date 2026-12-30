@@ -130,3 +130,57 @@ def test_006_SPEC_22_unreadable_params_file_stops_every_item(tmp_path, x_text):
     assert p_shown == {("rules-params.yaml", "全部"), ("rules-params.yaml", "version")}
     assert len(p_rules.problems) == 2
     assert all(isinstance(each, base.RuleProblem) for each in p_rules.entries.values())
+
+
+def test_006_SPEC_22_rule_texts_are_read_from_the_document(tmp_path):
+    p_rules = builders.buildTimingRules(tmp_path)
+
+    assert p_rules.getText("S-402") == "架空の文 S-402"
+
+
+def test_006_SPEC_22_every_text_is_in_the_repository_document():
+    p_rules = rules.readTimingRules(CONTEXT_DIR)
+
+    assert p_rules.getText("S-004") == "年後半は今年の利益を守ることを最優先にする"
+    assert all(p_rules.getText(ruleId) for ruleId in rules.TEXT_IDS)
+
+
+def test_006_AC_27_02_removed_row_stops_only_that_rule(tmp_path):
+    p_rules = builders.buildTimingRules(tmp_path, x_removed=("S-402", "S-004"))
+
+    p_shown = [(each.file, each.rule_id, each.reason) for each in p_rules.problems]
+    assert p_shown == [
+        ("rules-sho.md", "S-004", "行がない"),
+        ("rules-sho.md", "S-402", "行がない"),
+    ]
+    assert p_rules.getText("S-402") is None
+    assert p_rules.findStop("S-402", "bollinger") == (
+        "ルールを読み取れない",
+        "ルールを読み取れない（context/rules-sho.md、S-402）",
+    )
+    assert p_rules.findStop("S-406", "bollinger") is None
+
+
+@pytest.mark.parametrize(
+    "x_row",
+    ["| S-402 | 判定 |  |", "| S-402 | 判定 |", "| S-402 | 判定 | 文 |\n" * 2],
+)
+def test_006_SPEC_22_broken_row_is_unreadable(tmp_path, x_row):
+    builders.saveTimingContext(tmp_path, x_removed=("S-402",))
+    p_path = tmp_path / "rules-sho.md"
+    p_path.write_text(p_path.read_text(encoding="utf-8") + x_row, encoding="utf-8")
+
+    p_rules = rules.readTimingRules(tmp_path)
+
+    assert [each.rule_id for each in p_rules.problems] == ["S-402"]
+
+
+def test_006_SPEC_22_missing_document_is_one_problem(tmp_path):
+    builders.saveTimingContext(tmp_path)
+    (tmp_path / "rules-sho.md").unlink()
+
+    p_rules = rules.readTimingRules(tmp_path)
+
+    p_shown = [(each.file, each.rule_id) for each in p_rules.problems]
+    assert p_shown == [("rules-sho.md", "全部")]
+    assert p_rules.findStop("S-401", "S-401") is not None
