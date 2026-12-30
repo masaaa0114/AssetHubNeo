@@ -108,6 +108,9 @@ SMALL = {
     "bollinger": "{days: 4}",
     "rsi": "{days: 3}",
     "macd": "{fast: 2, slow: 3, signal: 2}",
+    "ichimoku": "{conversion: 1, base: 2, span: 3}",
+    "parabolic": "{step: 0.1, max: 0.2}",
+    "peak": "{side_days: 2}",
 }
 
 
@@ -244,3 +247,107 @@ def test_006_SPEC_22_indicator_without_a_usable_rule_is_not_calculated(tmp_path)
     assert p_result.macd is None
     assert p_result.signal is None
     assert p_result.long.values[-1] is not None
+
+
+def test_006_AC_08_01_cloud_matches_the_hand_calculation(tmp_path):
+    p_bars = builders.buildBars([10, 12, 14, 20], x_width=1)
+
+    p_result = calculate(tmp_path, p_bars, SMALL)
+
+    # 3日目は 転換線14、基準線 (15+11)÷2＝13、先行スパンA 13.5、B (15+9)÷2＝12。
+    # 基準線の日数（2日）の分、計算した日を1日目として2日目に置く。
+    assert roundAll(p_result.cloudTop) == toDecimals(None, None, None, 13.5)
+    assert roundAll(p_result.cloudBottom) == toDecimals(None, None, None, 12)
+
+
+def test_006_AC_08_01_cloud_is_placed_25_days_later(tmp_path):
+    p_closes = buildWave(100)
+
+    p_result = calculate(tmp_path, builders.buildBars(p_closes, x_width=3))
+
+    def middle(x_days):
+        p_window = p_closes[: 100 - 25][-x_days:]
+        return (max(p_window) + min(p_window)) / 2
+
+    p_spans = ((middle(9) + middle(26)) / 2, middle(52))
+    assert float(p_result.cloudTop.values[-1]) == max(p_spans)
+    assert float(p_result.cloudBottom.values[-1]) == min(p_spans)
+
+
+def test_006_AC_16_02_short_series_has_no_cloud_but_has_the_average(tmp_path):
+    p_result = calculate(tmp_path, builders.buildBars(buildWave(76), x_width=1))
+
+    assert p_result.cloudTop.explain(75) == (
+        "日数が足りない（要る日数77日、ある日数76日）"
+    )
+    assert p_result.middle.values[-1] is not None
+
+
+def buildDays(*x_prices):
+    """(高値, 安値, 終値) の並びから四本値。"""
+    p_bars = builders.buildBars([close for _, _, close in x_prices])
+    return [
+        replace(bar, high=builders.toDecimal(high), low=builders.toDecimal(low))
+        for bar, (high, low, _) in zip(p_bars, x_prices, strict=True)
+    ]
+
+
+def test_006_AC_08_01_parabolic_matches_the_hand_calculation(tmp_path):
+    p_bars = buildDays(
+        (10, 8, 9), (12, 9, 11), (14, 10, 13), (13, 11, 12), (12, 9.5, 10), (11, 9, 9)
+    )
+
+    p_result = calculate(tmp_path, p_bars, SMALL)
+
+    # 3日目は 8+0.1×4＝8.4 だが、前の2日の安値 8 より上には置かない。
+    # 5日目は安値が 10 に届いたので、それまでの最高値 14 に移って下向きになる。
+    assert roundAll(p_result.sar) == toDecimals(None, 8, 8, 9, 14, 13.55)
+    assert p_result.isRising.values == (None, True, True, True, False, False)
+
+
+def test_006_AC_08_01_parabolic_turns_up_like_the_mirror_image(tmp_path):
+    p_prices = [(10, 8, 9), (12, 9, 11), (14, 10, 13), (13, 11, 12), (12, 9.5, 10)]
+    p_mirror = [(20 - low, 20 - high, 20 - close) for high, low, close in p_prices]
+
+    p_result = calculate(tmp_path, buildDays(*p_mirror), SMALL)
+
+    assert roundAll(p_result.sar) == toDecimals(None, 12, 12, 11, 6)
+    assert p_result.isRising.values == (None, False, False, False, True)
+
+
+def test_006_SPEC_08_parabolic_starts_again_after_a_missing_value(tmp_path):
+    p_bars = builders.buildBars([1, 2, 3, 4, 5], x_width=0.5)
+    p_bars[2] = replace(p_bars[2], low=None)
+
+    p_result = calculate(tmp_path, p_bars, SMALL)
+
+    assert p_result.isRising.values == (None, True, None, None, True)
+    assert p_result.sar.startDate == p_bars[3].tradeDate
+
+
+@pytest.mark.parametrize(
+    ("x_closes", "x_peaks"),
+    [
+        ([1, 2, 5, 3, 4], (2,)),
+        # 後の2日がそろうまで山としない。
+        ([1, 2, 5, 3], ()),
+        ([2, 5, 3, 4], ()),
+        # 同じ値なら古い日。
+        ([1, 2, 5, 5, 4, 3], (2,)),
+        ([1, 5, 2, 5, 4, 3], ()),
+        ([1, 2, 5, None, 4, 3], ()),
+    ],
+)
+def test_006_SPEC_08_peak_needs_the_days_on_both_sides(tmp_path, x_closes, x_peaks):
+    p_values = tuple(builders.toDecimal(close) for close in x_closes)
+
+    assert indicators.findPeaks(p_values, 2) == x_peaks
+
+
+def test_006_SPEC_08_peaks_of_the_closes_and_the_rsi(tmp_path):
+    p_closes = [10, 9, 10, 9, 10, 11, 14, 11, 10, 9]
+
+    p_result = calculate(tmp_path, builders.buildBars(p_closes), SMALL)
+
+    assert p_result.closePeaks == (6,)
+    assert p_result.rsiPeaks == (6,)
