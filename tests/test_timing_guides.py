@@ -53,7 +53,7 @@ def test_006_AC_15_02_bank_is_excluded(tmp_path):
 def test_006_SPEC_12_unreadable_price_rule_is_shown(tmp_path):
     p_valuation, p_guide = buildPriceGuide(tmp_path, x_ruleChanges={"B-501": "壊れた"})
 
-    assert [each.figure for each in p_guide.prices][0] == p_valuation.main
+    assert p_guide.prices[0].figure == p_valuation.main
     assert "B-501" in p_guide.zoneReason
 
 
@@ -83,8 +83,8 @@ def test_006_AC_16_01_targets_are_listed_from_the_lowest(rules):
         ("+2σ", 110),
         ("+3σ", 115),
         ("直近1年の高値", 118),
-        ("+4σ", 120),
         ("雲の上限", 120),
+        ("+4σ", 120),
     ]
     assert {each.ruleId for each in p_targets} == {"S-501"}
     # 終値は 102。
