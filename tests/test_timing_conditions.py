@@ -495,3 +495,177 @@ def test_006_SPEC_14_unreadable_rule_stops_only_the_signs_that_use_it(tmp_path):
 
     p_statuses = [each.status for each in p_findings]
     assert p_statuses == ["未定", NOT_MET, "ルールを読み取れない"]
+
+
+# S-406
+
+
+def judgeBase(x_rules, *x_arguments, **x_changes):
+    return conditions.judgeBase(
+        *builders.buildBaseSeries(*x_arguments, **x_changes), x_rules
+    )
+
+
+def test_006_SPEC_09_four_steps_after_a_band_walk(rules):
+    p_series, p_indicators = builders.buildBaseSeries()
+
+    p_finding = conditions.judgeBase(p_series, p_indicators, rules)
+
+    assert (p_finding.ruleId, p_finding.status) == ("S-406", MET)
+    p_values = getValues(p_finding)
+    assert p_values["最後のバンドウォークの日"] == p_series.days[-41].date
+    assert p_values["パラボリックが上向きに変わった日"] == p_series.days[-13].date
+    assert p_values["MACD がシグナルを上に抜けた日"] == p_series.days[-12].date
+    assert p_values["25日線に戻った日"] == builders.LAST_DAY
+
+
+@pytest.mark.parametrize(("x_walkEnd", "x_status"), [(60, MET), (61, NOT_MET)])
+def test_006_AC_08_09_band_walk_sixty_days_ago(rules, x_walkEnd, x_status):
+    assert judgeBase(rules, x_walkEnd).status == x_status
+
+
+@pytest.mark.parametrize(("x_return", "x_status"), [(4, MET), (5, NOT_MET)])
+def test_006_SPEC_09_return_to_the_line_within_five_days(rules, x_return, x_status):
+    assert judgeBase(rules, x_return=x_return).status == x_status
+
+
+@pytest.mark.parametrize(
+    ("x_changes", "x_reason"),
+    [
+        # 直近10日に、それまでの安値（90）を下回った。
+        ({"x_lows": {5: 89}}, "日柄調整"),
+        # 中央線より上でパラボリックが転換した。
+        ({"x_closes": {12: 100}}, "パラボリック"),
+        # 判定日はパラボリックが下向きに戻っている。
+        ({"isRising": {5: True}}, "パラボリック"),
+        # バンドウォークより前から上向きのまま。
+        ({"isRising": builders.listLater(50, True)}, "パラボリック"),
+        ({"macd": {}}, "MACD"),
+        # 25日線に戻った後、判定日にまた下回った。
+        ({"x_closes": {2: 101, 0: 99}}, "25日線"),
+    ],
+)
+def test_006_SPEC_09_each_step_is_needed(rules, x_changes, x_reason):
+    p_finding = judgeBase(rules, **x_changes)
+
+    assert p_finding.status == NOT_MET
+    assert x_reason in p_finding.reason
+
+
+def test_006_SPEC_09_same_low_is_not_a_new_low(rules):
+    # ちょうど同じ安値は「更新」ではない。10日前の安値は、それまでの側に入る。
+    assert judgeBase(rules, x_lows={9: 90}).status == MET
+    assert judgeBase(rules, x_lows={10: 89}).status == MET
+    assert judgeBase(rules, x_lows={10: 89, 9: 88}).status == NOT_MET
+
+
+def test_006_SPEC_09_walk_on_the_judge_date_is_not_a_base(rules):
+    p_finding = judgeBase(rules, x_closes={0: 90, 1: 90, 2: 90})
+
+    assert p_finding.status == NOT_MET
+    assert "バンドウォーク" in p_finding.reason
+
+
+@pytest.mark.parametrize(
+    "x_changes",
+    [{"x_lows": {3: None}}, {"macd": {**builders.listLater(5, 3), 6: None}}],
+)
+def test_006_SPEC_09_missing_value_in_the_steps_is_missing(rules, x_changes):
+    p_finding = judgeBase(rules, **x_changes)
+
+    assert p_finding.status == MISSING
+    assert "値がない日がある" in p_finding.reason
+
+
+def test_006_SPEC_09_base_with_short_history_is_missing(rules):
+    p_series = builders.buildPrices(x_count=80)
+
+    p_finding = conditions.judgeBase(
+        p_series, builders.buildIndicators(p_series), rules
+    )
+
+    assert p_finding.status == MISSING
+    assert p_finding.reason == "日数が足りない（要る日数89日、ある日数80日）"
+
+
+# S-407
+
+
+def judgeCross(x_rules, *x_arguments, **x_changes):
+    return conditions.judgeCross(
+        *builders.buildCrossSeries(*x_arguments, **x_changes), x_rules
+    )
+
+
+def test_006_AC_08_11_cross_with_a_narrow_band_shows_its_width(rules):
+    p_finding = judgeCross(rules)
+
+    assert (p_finding.ruleId, p_finding.status) == ("S-407", MET)
+    # (110−90)÷100。幅が広がっていなくても当てはまる。
+    assert getValues(p_finding)["バンド幅"] == Decimal("0.2")
+
+
+@pytest.mark.parametrize(
+    ("x_rsiBack", "x_macdBack", "x_status"),
+    [
+        # 後の方が、判定日を1日目として5日目と6日目。
+        (4, 4, MET),
+        (5, 5, NOT_MET),
+        (7, 4, MET),
+        (4, 7, MET),
+        # 差が4日。
+        (0, 4, NOT_MET),
+        (8, 4, NOT_MET),
+        (0, 3, MET),
+    ],
+)
+def test_006_AC_08_10_both_crosses_within_five_days(
+    rules, x_rsiBack, x_macdBack, x_status
+):
+    assert judgeCross(rules, x_rsiBack, x_macdBack).status == x_status
+
+
+@pytest.mark.parametrize(
+    "x_changes",
+    [
+        # MACD が判定日にシグナルより上でない。
+        {"macd": {1: 3, 0: 2}},
+        # RSI が山の値と同じ。
+        {"rsi": {20: 60, 1: 60, 0: 60}},
+    ],
+)
+def test_006_SPEC_09_cross_must_be_above(rules, x_changes):
+    assert judgeCross(rules, **x_changes).status == NOT_MET
+
+
+def test_006_SPEC_09_rsi_peak_is_used_only_after_it_is_confirmed(rules):
+    p_series = builders.buildPrices()
+    # 6日前の山（55）が決まるのは1日前。2日前に 55 を抜けても、まだ山ではない。
+    p_columns = {"rsi": {6: 55, 2: 56, 1: 56, 0: 56}, "macd": builders.listLater(2, 3)}
+    p_early = builders.buildIndicators(p_series, x_rsiPeaks=(6,), **p_columns)
+
+    assert conditions.judgeCross(p_series, p_early, rules).status == NOT_MET
+
+
+def test_006_SPEC_09_cross_without_any_rsi_peak_is_not_met(rules):
+    p_series, p_indicators = builders.buildCrossSeries()
+    p_indicators = builders.replace(p_indicators, rsiPeaks=())
+
+    assert conditions.judgeCross(p_series, p_indicators, rules).status == NOT_MET
+
+
+def test_006_SPEC_09_cross_with_short_history_is_missing(rules):
+    p_series = builders.buildPrices(x_count=33)
+
+    p_finding = conditions.judgeCross(
+        p_series, builders.buildIndicators(p_series), rules
+    )
+
+    assert p_finding.status == MISSING
+    assert "日数が足りない" in p_finding.reason
+
+
+def test_006_AC_28_01_undecided_gap_is_not_judged(tmp_path):
+    p_rules = builders.buildTimingRules(tmp_path, {"S-407": "{gap_days: 未定}"})
+
+    assert judgeCross(p_rules).status == "未定"

@@ -179,3 +179,37 @@ def buildIndicators(x_series, x_closePeaks=(), x_rsiPeaks=(), **x_columns):
 
 def buildMargins(x_long=100, x_short=200, x_date=LAST_DAY):
     return [jquants.MarginRow(x_date, x_date, toDecimal(x_long), toDecimal(x_short))]
+
+
+def listLater(x_back, x_value):
+    """x_back 日前から判定日まで、同じ値。"""
+    return {back: x_value for back in range(x_back + 1)}
+
+
+def buildBaseSeries(x_walkEnd=40, x_return=0, x_closes=None, x_lows=None, **x_columns):
+    """S-406 の4つの工程がすべてそろう株価と指標。
+
+    x_walkEnd 日前にバンドウォークが終わり、12日前にパラボリック、11日前に MACD が
+    転換し、x_return 日前に25日線（100）へ戻る。
+    """
+    # 線の外側が3日あれば、終わりの日の後も2日はバンドウォークの日になる。
+    p_closes = {back: 95 for back in range(x_return + 1, x_walkEnd + 1)}
+    p_closes |= {x_walkEnd + day: 90 for day in (2, 3, 4)}
+    p_series = buildPrices(p_closes | (x_closes or {}), x_lows=x_lows)
+    p_columns = {
+        "isRising": listLater(12, True),
+        "macd": listLater(11, 3),
+        **x_columns,
+    }
+    return p_series, buildIndicators(p_series, **p_columns)
+
+
+def buildCrossSeries(x_rsiBack=1, x_macdBack=1, x_closes=None, **x_columns):
+    """S-407 のサインが出る株価と指標。RSI の山は20日前で 60。"""
+    p_series = buildPrices(x_closes)
+    p_columns = {
+        "rsi": {20: 60, **listLater(x_rsiBack, 65)},
+        "macd": listLater(x_macdBack, 3),
+        **x_columns,
+    }
+    return p_series, buildIndicators(p_series, x_rsiPeaks=(20,), **p_columns)
