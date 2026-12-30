@@ -1,12 +1,13 @@
 """006: 株価のそろえ方と、指標の計算（006-SPEC-07、006-SPEC-08）。"""
 
+import statistics
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 
-from assethub.timing import bars
+from assethub.timing import bars, indicators
 from tests import timing_builders as builders
 
 
@@ -100,3 +101,146 @@ def test_006_SPEC_08_later_prices_do_not_change_the_series_of_an_older_date():
     p_series = bars.buildSeries(p_bars, p_bars[1].tradeDate)
 
     assert p_series == bars.buildSeries(p_bars[:2])
+
+
+SMALL = {
+    "moving_average": "{short: 2, middle: 3, long: 4}",
+    "bollinger": "{days: 4}",
+    "rsi": "{days: 3}",
+    "macd": "{fast: 2, slow: 3, signal: 2}",
+}
+
+
+def calculate(x_dir, x_bars, x_changes=None):
+    p_rules = builders.buildTimingRules(x_dir, x_changes)
+    return indicators.calculate(bars.buildSeries(x_bars), p_rules)
+
+
+def roundAll(x_column):
+    return [None if v is None else round(v, 4) for v in x_column.values]
+
+
+def toDecimals(*x_values):
+    return [builders.toDecimal(value) for value in x_values]
+
+
+def buildWave(x_count):
+    """上下しながら動く終値。"""
+    return [1000 + (day * 37) % 101 - (day * 13) % 47 + day for day in range(x_count)]
+
+
+def test_006_AC_08_01_moving_averages_match_the_hand_calculation(tmp_path):
+    p_result = calculate(tmp_path, builders.buildBars([1, 2, 3, 4, 10]), SMALL)
+
+    assert roundAll(p_result.short) == toDecimals(None, 1.5, 2.5, 3.5, 7)
+    assert roundAll(p_result.middle) == toDecimals(None, None, 2, 3, 5.6667)
+    assert roundAll(p_result.long) == toDecimals(None, None, None, 2.5, 4.75)
+
+
+def test_006_AC_08_01_bollinger_band_matches_the_hand_calculation(tmp_path):
+    p_result = calculate(tmp_path, builders.buildBars([2, 6, 2, 6]), SMALL)
+
+    # 平均4、差は全部2なので、標準偏差（4で割る）は2。
+    assert roundAll(p_result.center) == toDecimals(None, None, None, 4)
+    assert roundAll(p_result.sigma) == toDecimals(None, None, None, 2)
+
+
+def test_006_AC_08_01_rsi_matches_the_hand_calculation(tmp_path):
+    p_result = calculate(tmp_path, builders.buildBars([10, 11, 12, 11, 13]), SMALL)
+
+    # 4日目は 値上がり2/3、値下がり1/3。5日目は (2/3×2+2)÷3＝10/9 と 2/9。
+    p_expected = toDecimals(None, None, None, 66.6667, 83.3333)
+    assert roundAll(p_result.rsi) == p_expected
+
+
+@pytest.mark.parametrize(
+    ("x_closes", "x_rsi"), [([1, 2, 3, 4], 100), ([4, 3, 2, 1], 0), ([5] * 4, 50)]
+)
+def test_006_SPEC_08_rsi_without_losses(tmp_path, x_closes, x_rsi):
+    p_result = calculate(tmp_path, builders.buildBars(x_closes), SMALL)
+
+    assert p_result.rsi.values[-1] == x_rsi
+
+
+def test_006_AC_08_01_macd_matches_the_hand_calculation(tmp_path):
+    p_result = calculate(tmp_path, builders.buildBars([1, 2, 3, 5, 4]), SMALL)
+
+    assert roundAll(p_result.macd) == toDecimals(None, None, 0.5, 0.6667, 0.3056)
+    assert roundAll(p_result.signal) == toDecimals(None, None, None, 0.5833, 0.3981)
+
+
+def test_006_AC_08_01_long_series_matches_another_calculation(tmp_path):
+    p_closes = buildWave(130)
+
+    p_result = calculate(tmp_path, builders.buildBars(p_closes))
+
+    def ema(x_values, x_days):
+        p_value = statistics.fmean(x_values[:x_days])
+        p_all = [p_value]
+        for value in x_values[x_days:]:
+            p_value = value * 2 / (x_days + 1) + p_value * (1 - 2 / (x_days + 1))
+            p_all.append(p_value)
+        return p_all
+
+    p_fast = ema(p_closes, 12)[14:]
+    p_macd = [fast - slow for fast, slow in zip(p_fast, ema(p_closes, 26), strict=True)]
+    p_gain = p_loss = 0
+    for day in range(1, 130):
+        p_move = p_closes[day] - p_closes[day - 1]
+        p_days = min(day, 14)
+        p_gain += (max(p_move, 0) - p_gain) / p_days
+        p_loss += (max(-p_move, 0) - p_loss) / p_days
+    p_last = {
+        "short": statistics.fmean(p_closes[-5:]),
+        "middle": statistics.fmean(p_closes[-25:]),
+        "long": statistics.fmean(p_closes[-75:]),
+        "center": statistics.fmean(p_closes[-25:]),
+        "sigma": statistics.pstdev(p_closes[-25:]),
+        "rsi": 100 * p_gain / (p_gain + p_loss),
+        "macd": p_macd[-1],
+        "signal": ema(p_macd, 9)[-1],
+    }
+    for name, value in p_last.items():
+        p_column = getattr(p_result, name)
+        assert len(p_column.values) == 130
+        assert float(p_column.values[-1]) == pytest.approx(value, rel=1e-9), name
+
+
+def test_006_SPEC_08_short_series_tells_the_needed_and_existing_days(tmp_path):
+    p_result = calculate(tmp_path, builders.buildBars(buildWave(74)))
+
+    assert p_result.long.values[-1] is None
+    assert p_result.long.explain(73) == ("日数が足りない（要る日数75日、ある日数74日）")
+    assert p_result.middle.values[-1] is not None
+    assert p_result.middle.explain(73) is None
+    assert p_result.rsi.explain(13) == "日数が足りない（要る日数15日、ある日数14日）"
+    assert p_result.signal.explain(32) == (
+        "日数が足りない（要る日数34日、ある日数33日）"
+    )
+
+
+def test_006_SPEC_08_day_without_a_close_stops_the_indicators_that_use_it(tmp_path):
+    p_bars = builders.buildBars([1, 2, 3, 4, 5, 6, 7, 8], x_width=0.5)
+    p_bars[3] = replace(p_bars[3], close=None)
+
+    p_result = calculate(tmp_path, p_bars, SMALL)
+
+    p_long = toDecimals(None, None, None, None, None, None, None, 6.5)
+    assert roundAll(p_result.long) == p_long
+    assert p_result.long.explain(6) == (
+        "値がない日がある（要る日数4日、続けてある日数3日）"
+    )
+    # 前の日の値を使い続ける指標は、値がない日の次から計算し直す。
+    assert [value is None for value in p_result.rsi.values] == [True] * 7 + [False]
+    assert p_result.rsi.startDate == p_bars[4].tradeDate
+
+
+def test_006_SPEC_22_indicator_without_a_usable_rule_is_not_calculated(tmp_path):
+    p_changes = {"rsi": None, "macd": "未定"}
+
+    p_result = calculate(tmp_path, builders.buildBars(buildWave(80)), p_changes)
+
+    assert p_result.rsi is None
+    assert p_result.macd is None
+    assert p_result.signal is None
+    assert p_result.long.values[-1] is not None
