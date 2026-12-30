@@ -544,8 +544,10 @@ def test_002_AC_02_03_fetch_one_company_shows_its_result(
     ]
     p_rawPaths = (dataDir / "raw" / "jquants").iterdir()
     assert sorted(path.name.split("_", 1)[1] for path in p_rawPaths) == [
+        "margins_1301_1.json",
         "master_all_1.json",
         "prices_1301_1.json",
+        "statements_1301_1.json",
     ]
     assert readLog(dataDir, fakeClock) == [
         ("情報", "data fetch", "始め"),
@@ -553,6 +555,8 @@ def test_002_AC_02_03_fetch_one_company_shows_its_result(
         ("情報", "書類一覧", "成功 2日 0件"),
         ("情報", "1301", "財務 成功 書類0件 0年度"),
         ("情報", "1301", "株価 成功 2日"),
+        ("情報", "1301", "決算と予想 成功 0件"),
+        ("情報", "1301", "信用残高 成功 0件"),
         ("情報", "data fetch", "終わり: 成功1件、失敗0件"),
     ]
 
@@ -966,7 +970,8 @@ def test_002_SPEC_04_raw_file_error_fails_only_that_company(
     p_run = service.run_fetch(priceDeps, ["1301", "8035"], False)
 
     assert p_run.failures == [
-        result.Failure("1301", "保存に失敗: PermissionError", "保存")
+        result.Failure("1301", f"保存に失敗{what}: PermissionError", "保存")
+        for what in ("", "（決算と予想）", "（信用残高）")
     ]
     assert loadPrices(dataDir, "1301") == []
     assert len(loadPrices(dataDir, "8035")) == 1
@@ -1482,6 +1487,8 @@ def test_002_SPEC_07_import_counts_are_logged(finDeps, fakeClock, fakeOpener, da
         ("情報", "書類一覧", "成功 2日 1件"),
         ("情報", "1301", "財務 成功 書類1件 2年度"),
         ("情報", "1301", "株価 成功 1日"),
+        ("情報", "1301", "決算と予想 成功 0件"),
+        ("情報", "1301", "信用残高 成功 0件"),
         ("情報", "data fetch", "終わり: 成功1件、失敗0件"),
     ]
 
@@ -3273,7 +3280,12 @@ def test_002_AC_03_02_unexpected_error_of_the_second_company_keeps_the_others(
     p_succeeded = [
         line[2].split()[0] for line in p_log if line[1] == "6758" and "成功" in line[2]
     ]
-    assert p_succeeded == ["財務"] * (p_years > 0) + ["株価"] * (p_prices > 0)
+    assert p_succeeded == [
+        *["財務"] * (p_years > 0),
+        *["株価"] * (p_prices > 0),
+        "決算と予想",
+        "信用残高",
+    ]
     p_outputs = p_screen.out + p_screen.err + str(p_log) + str(p_sections)
     assert EDINET_KEY not in p_outputs
     assert FAKE_KEY not in p_outputs

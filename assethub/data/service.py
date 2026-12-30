@@ -12,7 +12,16 @@ from urllib.request import OpenerDirector
 
 from assethub import config, db
 from assethub.clock import Clock
-from assethub.data import derive, documents, extract, items, result, store, xbrl
+from assethub.data import (
+    derive,
+    disclosure_store,
+    documents,
+    extract,
+    items,
+    result,
+    store,
+    xbrl,
+)
 from assethub.data.raw_files import RawFiles, parseFetchTime
 from assethub.integrations import edinet, jquants
 from assethub.integrations.http import FetchError, HttpClient
@@ -82,6 +91,8 @@ def run_fetch(
     p_companies = []
     # 保存した年度の変わった項目。後の処理が例外になっても残るように、ここで持つ。
     p_changes = []
+    # 契約外と分かった口。この実行の残りの会社では呼ばない。
+    p_outOfPlanKinds = set()
     with closing(db.connect(x_deps.settings.data_dir / "assethub.db")) as p_conn:
         p_listed = store.load_companies(p_conn)
         p_scanFailure = None
@@ -115,8 +126,22 @@ def run_fetch(
                 p_updatePrices = partial(
                     updatePrices, x_deps, p_client, p_rawFiles, p_dayLog, p_conn, code
                 )
+                p_updateDisclosures = [
+                    partial(
+                        updateDisclosure,
+                        x_deps,
+                        p_client,
+                        p_rawFiles,
+                        p_dayLog,
+                        p_conn,
+                        code,
+                        source,
+                        p_outOfPlanKinds,
+                    )
+                    for source in DISCLOSURE_SOURCES
+                ]
                 p_companyFailures += updateCompanySides(
-                    code, p_updateEdinet, p_updatePrices
+                    code, p_updateEdinet, [p_updatePrices, *p_updateDisclosures]
                 )
             for failure in p_companyFailures:
                 addFailure(p_failures, p_dayLog, failure)
@@ -145,15 +170,17 @@ def run_fetch(
 def updateCompanySides(
     x_code: str,
     x_updateEdinet: Callable[[], list[result.Failure]],
-    x_updatePrices: Callable[[], result.Failure | None],
+    x_updateJquants: Sequence[Callable[[], result.Failure | None]],
 ) -> list[result.Failure]:
-    """1社の財務と株価を順に進め、失敗を返す。
+    """1社の財務と、J-Quants から取るもの（株価など）を順に進め、失敗を返す。
 
-    片方の想定外の例外で、もう片方を止めない（002-SPEC-04、002-SPEC-28）。
+    1つの失敗や想定外の例外で、ほかを止めない（002-SPEC-04、002-SPEC-28、
+    006-SPEC-04）。
     """
     p_failures, p_edinetError = runStage(x_code, "EDINET", x_updateEdinet)
-    p_priceFailure, p_priceError = runStage(x_code, "J-Quants", x_updatePrices)
-    p_others = (p_edinetError, p_priceFailure, p_priceError)
+    p_others = [p_edinetError]
+    for update in x_updateJquants:
+        p_others += runStage(x_code, "J-Quants", update)
     return (p_failures or []) + [failure for failure in p_others if failure is not None]
 
 
@@ -674,14 +701,87 @@ def updatePrices(
     return None
 
 
-def fetchFailure(x_target: str, x_detail: str) -> result.Failure:
+@dataclass(frozen=True)
+class DisclosureSource:
+    """株価のほかに、会社ごとに J-Quants から取るもの。"""
+
+    # 取得の状態の種類。
+    kind: str
+    label: str
+    rawName: str
+    # 通信と保存の関数。テストで差し替えられるように、呼ぶときに引く。
+    fetch: Callable
+    save: Callable
+
+
+DISCLOSURE_SOURCES = (
+    DisclosureSource(
+        disclosure_store.STATEMENT,
+        "決算と予想",
+        "statements",
+        lambda *x_args: jquants.fetch_statements(*x_args),
+        disclosure_store.saveStatements,
+    ),
+    DisclosureSource(
+        disclosure_store.MARGIN,
+        "信用残高",
+        "margins",
+        lambda *x_args: jquants.fetch_margins(*x_args),
+        disclosure_store.saveMargins,
+    ),
+)
+
+
+def updateDisclosure(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_source: DisclosureSource,
+    x_outOfPlanKinds: set[str],
+) -> result.Failure | None:
+    """1社の決算と予想か、信用残高を取って保存する（006-SPEC-02、006-SPEC-03）。
+
+    契約外は失敗にせず、取得の状態に残す。鍵がないことは、株価の失敗で出す。
+    """
+    p_key = x_deps.settings.jquants_api_key
+    if p_key is None:
+        return None
+    p_label = x_source.label
+    p_rows = None
+    if x_source.kind not in x_outOfPlanKinds:
+        try:
+            p_rows, p_bodies = x_source.fetch(x_client, p_key, x_code)
+        except jquants.OutOfPlanError:
+            x_outOfPlanKinds.add(x_source.kind)
+        except FetchError as p_err:
+            return fetchFailure(x_code, p_err.reason, f"（{p_label}）")
+    p_now = x_deps.clock.now()
+    try:
+        if p_rows is None:
+            disclosure_store.saveOutOfPlan(x_conn, x_code, x_source.kind, p_now)
+            x_dayLog.warning(x_code, f"{p_label} 契約外")
+            return None
+        for page, body in enumerate(p_bodies, start=1):
+            x_rawFiles.saveResponse(x_source.rawName, x_code, page, body)
+        x_source.save(x_conn, x_code, p_rows, p_now)
+    except (OSError, sqlite3.Error) as p_err:
+        return saveFailure(x_code, p_err, f"（{p_label}）")
+    x_dayLog.info(x_code, f"{p_label} 成功 {len(p_rows)}件")
+    return None
+
+
+def fetchFailure(x_target: str, x_detail: str, x_what: str = "") -> result.Failure:
     """J-Quants の取得の失敗。"""
-    return result.Failure(x_target, f"J-Quants の取得に失敗: {x_detail}", "J-Quants")
+    p_reason = f"J-Quants の取得に失敗{x_what}: {x_detail}"
+    return result.Failure(x_target, p_reason, "J-Quants")
 
 
-def saveFailure(x_target: str, x_error: Exception) -> result.Failure:
+def saveFailure(x_target: str, x_error: Exception, x_what: str = "") -> result.Failure:
     """生ファイルか保存データに書けない失敗。例外の文は出さず、種類だけを出す。"""
-    p_reason = f"保存に失敗: {type(x_error).__name__}"
+    p_reason = f"保存に失敗{x_what}: {type(x_error).__name__}"
     return result.Failure(x_target, p_reason, "保存")
 
 

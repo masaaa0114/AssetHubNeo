@@ -22,8 +22,6 @@ from tests import (
     test_judge_run,
 )
 
-# 株価を確かめる命令の部品（偽の通信。EDINET の書類は0件で答える）。
-fetchDeps = test_cli_fetch.priceDeps
 CODE = "8035"
 DAY1 = date(2026, 12, 17)
 DAY2 = date(2026, 12, 18)
@@ -36,6 +34,17 @@ BAR_VALUES = {
     "adj_low": "490",
 }
 LATER = datetime(2026, 12, 26, 10, 0, 0, tzinfo=JST)
+
+
+priceDeps = test_cli_fetch.priceDeps
+
+
+@pytest.fixture
+def fetchDeps(priceDeps, fakeClock, dataDir):
+    """1301、8035、9433 を取れる命令の部品（偽の通信。EDINET の書類は0件）。"""
+    p_report = test_cli_fetch.buildDocumentRow("SEED9433", "9433", date(2026, 3, 31))
+    test_cli_fetch.seedReports(dataDir, fakeClock, p_report)
+    return priceDeps
 
 
 def openDb(x_dataDir):
@@ -372,7 +381,7 @@ BAR_DAY = "2026-12-21"
 
 
 def answer(x_deps, x_path, *x_replies):
-    x_deps.opener.opener.answers[x_path] += x_replies
+    x_deps.opener.answers[x_path] += x_replies
 
 
 def answerRows(x_deps, x_path, *x_rows):
@@ -383,7 +392,7 @@ def listCalls(x_deps):
     """決算と予想、信用残高の呼び出し先（証券コードまで）。"""
     return [
         request.full_url.removeprefix(jquants.BASE_URL)
-        for request in x_deps.opener.opener.requests
+        for request in x_deps.opener.requests
     ]
 
 
