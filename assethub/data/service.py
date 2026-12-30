@@ -205,12 +205,16 @@ def loadCompanyResult(
     x_conn: sqlite3.Connection, x_code: str, x_succeeded: bool
 ) -> result.CompanyResult:
     """結果ファイルに出す、1社の保存されている内容と書類の注意。"""
+    p_margins = disclosure_store.loadMargins(x_conn, x_code)
     return result.CompanyResult(
         x_code,
         x_succeeded,
         store.load_prices(x_conn, x_code),
         store.load_years(x_conn, x_code),
         documents.find_notices(x_conn, x_code),
+        statementCount=len(disclosure_store.loadStatements(x_conn, x_code)),
+        latestMarginDate=p_margins[-1].balance_date if p_margins else None,
+        fetchStates=disclosure_store.loadFetchStates(x_conn, x_code),
     )
 
 

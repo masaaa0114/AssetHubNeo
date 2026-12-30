@@ -1,11 +1,11 @@
 """結果ファイル（Markdown の表）。実行ごとに新しく作る（002-SPEC-31）。"""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-from assethub.data import documents, store
+from assethub.data import disclosure_store, documents, store
 from assethub.data.items import ITEMS
 from assethub.data.raw_files import TIME_FORMAT
 from assethub.masking import mask
@@ -17,6 +17,9 @@ PRICE_LABELS = dict(
 )
 # 保存されている年度や株価がないときの表示。
 NOT_SAVED = "保存なし"
+OUT_OF_PLAN_TEXT = f"{store.MISSING}（{disclosure_store.OUT_OF_PLAN}）"
+# J-Quants に、貸株注意喚起を取る口がない（006-SPEC-03）。
+NO_LENDING_SOURCE_TEXT = f"{store.MISSING}（取得元がない）"
 # 「取り直しで変わった項目」の章の列。
 CHANGE_HEADER = ("証券コード", "決算期", "項目", "変更前", "変更後", "書類 ID", "対象")
 
@@ -44,6 +47,10 @@ class CompanyResult:
     notices: Sequence[documents.Notice] = ()
     # 保存されている内容を読み出せなかった。年度と株価は「保存なし」にしない。
     isUnreadable: bool = False
+    # 保存されている決算と予想の公表の件数、信用残高の最新の時点、取得の状態。
+    statementCount: int = 0
+    latestMarginDate: date | None = None
+    fetchStates: Mapping[str, disclosure_store.FetchState] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -127,6 +134,15 @@ def buildText(x_result: RunResult, x_secrets: Sequence[str | None]) -> str:
             [companyRow(company) for company in x_result.companies],
         ),
         (
+            "業績と予想・信用残高",
+            ("証券コード", "業績と予想", "信用残高の最新の時点", "貸株注意喚起"),
+            [
+                disclosureRow(company)
+                for company in x_result.companies
+                if not company.isUnreadable
+            ],
+        ),
+        (
             "失敗",
             ("対象", "失敗した側", "失敗した年度", "理由"),
             [failureRow(failure) for failure in x_result.failures],
@@ -181,6 +197,38 @@ def companyRow(x_company: CompanyResult) -> tuple[str | None, ...]:
         None if x_company.isUnreadable else p_latestDate,
         " / ".join(noticeText(notice) for notice in x_company.notices) or None,
     )
+
+
+def disclosureRow(x_company: CompanyResult) -> tuple[str, ...]:
+    """決算と予想の件数、信用残高の最新の時点。契約外はその理由を添える。"""
+    p_states = x_company.fetchStates
+    p_statementState = p_states.get(disclosure_store.STATEMENT)
+    # 取得できて0件のときは「0件」。取っていないか契約外なら、件数を出さない。
+    p_isFetched = (
+        p_statementState is not None
+        and p_statementState.state == disclosure_store.FETCHED
+    )
+    p_hasCount = x_company.statementCount > 0 or p_isFetched
+    p_count = f"{x_company.statementCount}件" if p_hasCount else None
+    p_margin = x_company.latestMarginDate
+    return (
+        x_company.code,
+        describeSaved(p_count, p_statementState),
+        describeSaved(
+            None if p_margin is None else p_margin.isoformat(),
+            p_states.get(disclosure_store.MARGIN),
+        ),
+        NO_LENDING_SOURCE_TEXT,
+    )
+
+
+def describeSaved(
+    x_saved: str | None, x_state: disclosure_store.FetchState | None
+) -> str:
+    if x_state is None or x_state.state != disclosure_store.OUT_OF_PLAN:
+        return x_saved or NOT_SAVED
+    # 契約外になる前に取れた値は残っている。
+    return OUT_OF_PLAN_TEXT if x_saved is None else f"{x_saved} {OUT_OF_PLAN_TEXT}"
 
 
 def noticeText(x_notice: documents.Notice) -> str:
