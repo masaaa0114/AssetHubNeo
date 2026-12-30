@@ -16,7 +16,7 @@ python -m pip install -r requirements.txt
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m pytest
+python -m pytest -n auto
 python -m ruff check . --extend-exclude docs/backup
 ```
 
