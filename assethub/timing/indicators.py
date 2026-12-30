@@ -31,14 +31,22 @@ class Column:
     # 判定日の値の計算を始めた日。使える株価がなければ None。
     startDate: date | None
 
-    def explain(self, x_index: int) -> str | None:
-        """その日の値がない理由。値があれば None。"""
-        if self.values[x_index] is not None:
+    def explain(self, x_index: int, x_back: int = 0) -> str | None:
+        """x_index の日から x_back 日前の値がない理由。値があれば None。
+
+        日数は、x_index の日までで数える。
+        """
+        if x_index >= x_back and self.values[x_index - x_back] is not None:
             return None
-        p_run = self.runs[x_index]
-        if p_run == x_index + 1:
-            return f"日数が足りない（要る日数{self.need}日、ある日数{p_run}日）"
-        return f"値がない日がある（要る日数{self.need}日、続けてある日数{p_run}日）"
+        return describeLack(self.runs, x_index, self.need + x_back)
+
+
+def describeLack(x_runs: Sequence[int], x_index: int, x_need: int) -> str:
+    """x_index の日まで続く x_need 日の株価がそろわない理由。"""
+    p_run = x_runs[x_index]
+    if p_run == x_index + 1:
+        return f"日数が足りない（要る日数{x_need}日、ある日数{p_run}日）"
+    return f"値がない日がある（要る日数{x_need}日、続けてある日数{p_run}日）"
 
 
 @dataclass(frozen=True)
@@ -122,13 +130,20 @@ def buildColumn(
     x_series: PriceSeries, x_values: Values, x_need: int, x_inputs: Sequence
 ) -> Column:
     """x_inputs は日ごとの、計算に使う株価。None の日で途切れる。"""
+    p_runs = countRuns(x_inputs)
+    p_run = p_runs[-1]
+    p_startDate = x_series.days[len(p_runs) - p_run].date if p_run else None
+    return Column(tuple(x_values), x_need, p_runs, p_startDate)
+
+
+def countRuns(x_inputs: Sequence) -> tuple[int, ...]:
+    """その日まで、値が続けてある日数。"""
     p_runs = []
     p_run = 0
     for value in x_inputs:
         p_run = 0 if value is None else p_run + 1
         p_runs.append(p_run)
-    p_startDate = x_series.days[len(p_runs) - p_run].date if p_run else None
-    return Column(tuple(x_values), x_need, tuple(p_runs), p_startDate)
+    return tuple(p_runs)
 
 
 def listWindows(x_values: Values, x_days: int):
