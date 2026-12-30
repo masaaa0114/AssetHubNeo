@@ -5,7 +5,13 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from builders import buildBar, buildCompany, buildPage
+from builders import (
+    buildBar,
+    buildCompany,
+    buildMargin,
+    buildPage,
+    buildStatement,
+)
 
 from assethub.integrations import http
 
@@ -230,3 +236,100 @@ def test_002_AC_16_02_other_errors_are_not_out_of_plan(
         jquants.fetch_companies(client, KEY)
 
     assert p_caught.value.reason == f"HTTP {x_status}"
+
+
+def test_006_AC_02_01_statement_is_read_with_text_numbers(client, fakeOpener):
+    p_record = buildStatement("99990", "20260807500001", Sales="1234.5", OP="-20")
+    fakeOpener.reply(200, buildPage([p_record]))
+
+    [p_row], p_bodies = jquants.fetch_statements(client, KEY, "9999")
+
+    assert p_row == jquants.StatementRow(
+        disc_no="20260807500001",
+        disc_date=date(2026, 8, 7),
+        disc_time="15:00:00",
+        doc_type="1QFinancialStatements_Consolidated_JP",
+        period_type="1Q",
+        period_start=date(2026, 4, 1),
+        period_end=date(2026, 6, 30),
+        fy_end=date(2027, 3, 31),
+        next_fy_end=None,
+        sales=Decimal("1234.5"),
+        operating_income=Decimal(-20),
+        ordinary_income=Decimal(210),
+        net_income=Decimal(140),
+        forecast_sales=Decimal(4000),
+        forecast_operating_income=Decimal(800),
+        forecast_ordinary_income=Decimal(820),
+        forecast_net_income=Decimal(560),
+        next_forecast_sales=None,
+        next_forecast_operating_income=None,
+        next_forecast_ordinary_income=None,
+        next_forecast_net_income=None,
+    )
+    assert p_bodies == [buildPage([p_record])]
+    assert calledUrls(fakeOpener) == [f"{BASE_URL}/fins/summary?code=9999"]
+
+
+def test_006_AC_02_01_next_year_forecast_is_read(client, fakeOpener):
+    p_record = buildStatement(
+        "99990",
+        "1",
+        NxtFYEn="2028-03-31",
+        NxFSales="5000",
+        NxFOP="900",
+        NxFOdP="910",
+        NxFNp="600",
+    )
+    fakeOpener.reply(200, buildPage([p_record]))
+
+    [p_row], _ = jquants.fetch_statements(client, KEY, "9999")
+
+    assert p_row.next_fy_end == date(2028, 3, 31)
+    assert p_row.next_forecast_sales == Decimal(5000)
+    assert p_row.next_forecast_operating_income == Decimal(900)
+    assert p_row.next_forecast_ordinary_income == Decimal(910)
+    assert p_row.next_forecast_net_income == Decimal(600)
+
+
+def test_006_SPEC_02_statements_follow_pages_and_only_the_company(client, fakeOpener):
+    p_first = [buildStatement("99990", "1"), buildStatement("99995", "2")]
+    fakeOpener.reply(200, buildPage(p_first, "k2"))
+    fakeOpener.reply(200, buildPage([buildStatement("99990", "3")]))
+
+    p_rows, p_bodies = jquants.fetch_statements(client, KEY, "9999")
+
+    assert [row.disc_no for row in p_rows] == ["1", "3"]
+    assert len(p_bodies) == 2
+
+
+@pytest.mark.parametrize("x_value", ["abc", "NaN", "1,000", 1000])
+def test_006_SPEC_02_number_that_cannot_be_read_is_a_failure(
+    client, fakeOpener, x_value
+):
+    p_body = buildPage([buildStatement("99990", "1", Sales=x_value)])
+    replyError(fakeOpener, 200, p_body)
+
+    with pytest.raises(http.FetchError) as p_caught:
+        jquants.fetch_statements(client, KEY, "9999")
+
+    assert p_caught.value.reason == "応答の形が想定と違います"
+
+
+@pytest.mark.parametrize("x_name", ["fetch_statements"])
+def test_006_SPEC_02_out_of_plan_can_be_told_apart(client, fakeOpener, x_name):
+    replyError(fakeOpener, 403, messageBody("架空の文言: 契約の対象外"))
+
+    with pytest.raises(jquants.OutOfPlanError) as p_caught:
+        getattr(jquants, x_name)(client, KEY, "9999")
+
+    assert p_caught.value.reason == "プランの範囲外（HTTP 403）"
+
+
+def test_006_SPEC_02_invalid_key_is_not_out_of_plan(client, fakeOpener):
+    replyError(fakeOpener, 403, messageBody(INVALID_KEY_MESSAGE))
+
+    with pytest.raises(http.FetchError) as p_caught:
+        jquants.fetch_statements(client, KEY, "9999")
+
+    assert not isinstance(p_caught.value, jquants.OutOfPlanError)

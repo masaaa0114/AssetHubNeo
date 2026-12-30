@@ -473,3 +473,56 @@ def buildPage(x_records, x_paginationKey=None):
     if x_paginationKey is not None:
         p_payload["pagination_key"] = x_paginationKey
     return json.dumps(p_payload, ensure_ascii=False).encode()
+
+
+def buildStatement(x_code, x_number, x_date="2026-08-07", **x_overrides):
+    """決算と予想の公表の1行（第1四半期の決算短信）。項目は応答の名前で上書きする。
+
+    数は文字で、値がない項目は空の文字で返る。
+    """
+    p_record = {
+        "DiscDate": x_date,
+        "DiscTime": "15:00:00",
+        "Code": x_code,
+        "DiscNo": x_number,
+        "DocType": "1QFinancialStatements_Consolidated_JP",
+        "CurPerType": "1Q",
+        "CurPerSt": "2026-04-01",
+        "CurPerEn": "2026-06-30",
+        "CurFYSt": "2026-04-01",
+        "CurFYEn": "2027-03-31",
+        "NxtFYSt": "",
+        "NxtFYEn": "",
+        "Sales": "1000",
+        "OP": "200",
+        "OdP": "210",
+        "NP": "140",
+        "FSales": "4000",
+        "FOP": "800",
+        "FOdP": "820",
+        "FNP": "560",
+        "NxFSales": "",
+        "NxFOP": "",
+        "NxFOdP": "",
+        "NxFNp": "",
+    }
+    p_record.update(x_overrides)
+    return p_record
+
+
+def buildMargin(x_code, x_date, x_long=3000, x_short=2000, **x_overrides):
+    """信用残高の1行。x_long と x_short は制度信用の買い残と売り残。"""
+    p_record = {
+        "PubDate": x_date,
+        "Date": x_date,
+        "Code": x_code,
+        "IssType": "2",
+        "ShrtVol": x_short + 100,
+        "LongVol": x_long + 500,
+        "ShrtNegVol": 100,
+        "LongNegVol": 500,
+        "ShrtStdVol": x_short,
+        "LongStdVol": x_long,
+    }
+    p_record.update(x_overrides)
+    return p_record
