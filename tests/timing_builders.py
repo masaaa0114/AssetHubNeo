@@ -1,12 +1,15 @@
 """006: 架空のルールのファイルと、狙った条件になる架空の株価を作る。"""
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from assethub.clock import JST
 from assethub.data import store
 from assethub.integrations import jquants
-from assethub.timing import bars, indicators, rules
+from assethub.timing import bars, indicators, rules, service
+from tests import evaluate_builders, judge_builders
+from tests.conftest import FakeClock
 
 # 架空の株価の最後の日（木曜）。
 LAST_DAY = date(2026, 12, 24)
@@ -213,3 +216,46 @@ def buildCrossSeries(x_rsiBack=1, x_macdBack=1, x_closes=None, **x_columns):
         **x_columns,
     }
     return p_series, buildIndicators(p_series, x_rsiPeaks=(20,), **p_columns)
+
+
+# ここから、命令を通したテストの保存データ。
+RUN_TIME = datetime(2026, 12, 25, 10, 0, 0, tzinfo=JST)
+
+
+def buildRunDeps(x_dataDir, x_now=RUN_TIME, x_changes=None, x_removed=()):
+    """`timing` の命令の部品。ルールの3つのファイルも書く。"""
+    judge_builders.saveJudgeContext(x_dataDir / "context")
+    saveTimingContext(x_dataDir / "context", x_changes, x_removed)
+    return service.Deps(x_dataDir, x_dataDir / "context", FakeClock(x_now))
+
+
+def buildWaveBars(x_count=300, x_last=LAST_DAY):
+    """上下しながら動く、どの日も値がある株価。"""
+    p_closes = [1000 + (day * 37) % 41 - (day * 13) % 17 for day in range(x_count)]
+    return buildBars(p_closes, x_width=5, x_last=x_last)
+
+
+def saveBars(x_conn, x_code, x_bars, x_hasRange=True):
+    """x_hasRange が False なら、高値と安値がまだ取られていない株価。"""
+    p_rows = [
+        jquants.PriceRow(
+            bar.tradeDate,
+            bar.close,
+            bar.close,
+            bar.adjFactor,
+            **(
+                {"open": bar.open, "high": bar.high, "low": bar.low}
+                if x_hasRange
+                else {}
+            ),
+        )
+        for bar in x_bars
+    ]
+    store.save_prices(x_conn, x_code, p_rows, evaluate_builders.NOW)
+
+
+def saveRunCompany(x_dataDir, x_code="8035", x_bars=None, x_sector="電気機器"):
+    """財務と株価があり、価格の目安も出る会社。"""
+    with evaluate_builders.openSavedDb(x_dataDir) as p_conn:
+        judge_builders.savePricedCompany(p_conn, x_code, x_sector)
+        saveBars(p_conn, x_code, buildWaveBars() if x_bars is None else x_bars)
