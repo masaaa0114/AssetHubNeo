@@ -8,8 +8,11 @@ import pytest
 
 from assethub import __main__ as entry
 from assethub import config
-from assethub.timing import cli, service
+from assethub.data import disclosure_store
+from assethub.integrations import jquants
+from assethub.timing import cli, company_report, service, summary_report
 from assethub.timing.guides import Position
+from tests import builders as fetch_builders
 from tests import evaluate_builders, test_timing_fetch
 from tests import timing_builders as builders
 
@@ -220,3 +223,313 @@ def test_006_AC_07_02_old_prices_are_marked(tmp_path, x_day, x_isStale):
 
     assert p_company.isStale is x_isStale
     assert p_company.series.judgeDate == date(2026, 12, x_day)
+
+
+# 会社の文書
+
+
+def buildReports(x_dataDir, x_deps, *x_codes, x_positions=None):
+    """(会社ごとの文書, 一覧の文書)。"""
+    p_run = runTiming(x_deps, *(x_codes or (CODE,)), x_positions=x_positions)
+    p_reports = {
+        each.company.code: company_report.buildCompanyReport(p_run, each)
+        for each in p_run.companies
+    }
+    return p_reports, summary_report.buildSummary(p_run)
+
+
+def buildReport(x_dataDir, x_deps, x_position=None):
+    p_positions = {CODE: x_position} if x_position else {}
+    p_reports, _ = buildReports(x_dataDir, x_deps, x_positions=p_positions)
+    return p_reports[CODE]
+
+
+def getSection(x_report, x_title):
+    """見出しの次の行から、次の見出しの前まで。"""
+    p_lines = x_report.splitlines()
+    p_start = p_lines.index(x_title) + 1
+    p_level = x_title.split()[0]
+    p_section = []
+    for line in p_lines[p_start:]:
+        if line.startswith("#") and len(line.split()[0]) <= len(p_level):
+            break
+        p_section.append(line)
+    return "\n".join(p_section)
+
+
+def test_006_SPEC_24_company_report_has_every_chapter(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    p_report = buildReport(tmp_path, p_deps)
+
+    p_titles = [line for line in p_report.splitlines() if line.startswith("## ")]
+    assert p_titles == [
+        "## 1. 条件の一覧",
+        "## 2. 買い方の目安",
+        "## 3. 利確の目安",
+        "## 4. 撤退の目安",
+        "## 5. 四半期の業績",
+        "## 6. 会社の予想の履歴",
+        "## 付記",
+    ]
+    assert "None" not in p_report
+    assert "Decimal" not in p_report
+
+
+def test_006_AC_07_01_heading_shows_the_date_and_the_close(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    p_lines = buildReport(tmp_path, p_deps).splitlines()
+
+    assert p_lines[0] == "# 架空の8035社（8035）の買い時の判定"
+    p_close = builders.buildWaveBars()[-1].close
+    assert p_lines[2] == f"- 判定日：2026-12-24（終値 {p_close:,}.0円）"
+    assert "株価が古い" not in "\n".join(p_lines)
+
+
+def test_006_AC_07_02_old_price_is_marked_with_the_command(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    p_bars = builders.buildWaveBars(x_last=date(2026, 12, 17))
+    builders.saveRunCompany(tmp_path, x_bars=p_bars)
+
+    p_reports, p_summary = buildReports(tmp_path, p_deps)
+
+    p_text = "株価が古い（`python -m assethub data fetch 8035` で取り込む）"
+    assert p_text in p_reports[CODE]
+    assert "| 株価が古い |" in p_summary
+
+
+def test_006_AC_07_03_day_without_a_close_is_not_the_judge_date(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    p_bars = [
+        *builders.buildWaveBars(x_last=date(2026, 12, 23)),
+        *builders.buildBars([None]),
+    ]
+    builders.saveRunCompany(tmp_path, x_bars=p_bars)
+
+    assert "- 判定日：2026-12-23（" in buildReport(tmp_path, p_deps)
+
+
+def test_006_AC_14_01_reason_shows_the_rule_and_its_values(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    # 最後の日に10%下がった。5日線は25日線と75日線より上に残る。
+    p_bars = builders.buildBars([*range(701, 1000), 900], x_width=5)
+    builders.saveRunCompany(tmp_path, x_bars=p_bars)
+
+    p_report = buildReport(tmp_path, p_deps)
+
+    assert "- 買い時の区分：**待つ**（急落から日がたっていない）" in p_report
+    assert "- 理由：S-401（急落）" in p_report
+    assert "この区分は会社の質と価格を見ていない" in p_report
+    [p_row] = [
+        line
+        for line in getSection(p_report, "## 1. 条件の一覧").splitlines()
+        if line.startswith("| S-401 ")
+    ]
+    assert p_row == (
+        "| S-401 | 急落 | 当てはまる | 急落の日 2026-12-24、前の日からの下落 9.9％ "
+        "| 架空の文 S-401 |"
+    )
+
+
+def test_006_SPEC_11_every_condition_is_listed(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    p_section = getSection(buildReport(tmp_path, p_deps), "## 1. 条件の一覧")
+
+    p_ids = [line.split()[1] for line in p_section.splitlines() if "| S-" in line]
+    assert p_ids == [
+        *["S-302"] * 3,
+        *("S-401", "S-402", "S-403", "S-404", "S-405", "S-406", "S-407"),
+    ]
+    assert "データ不足（取得元がない）" in p_section
+
+
+def test_006_SPEC_12_price_guide_is_written(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    p_section = getSection(buildReport(tmp_path, p_deps), "## 2. 買い方の目安")
+
+    for text in ("本命価格", "B-502", "打診買い価格", "B-504", "適正価格", "S-408"):
+        assert text in p_section
+    assert "打診買い価格で一部を買い、本命価格で本格的に買う" in p_section
+    assert "- 今の終値の価格の区分：" in p_section
+
+
+def test_006_AC_15_02_excluded_company_is_judged(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path, x_sector="銀行業")
+
+    p_report = buildReport(tmp_path, p_deps)
+
+    assert "対象外" in getSection(p_report, "## 2. 買い方の目安")
+    assert "- 買い時の区分：**" in p_report
+
+
+def test_006_SPEC_13_targets_are_written(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    p_section = getSection(buildReport(tmp_path, p_deps), "## 3. 利確の目安")
+
+    for text in ("25日線", "雲の上限", "雲の下限", "+2σ", "+3σ", "+4σ", "S-501"):
+        assert text in p_section
+    assert "直近1年の高値" in p_section
+    assert "すでに超えている" in p_section
+    assert "分けて売る" in p_section
+
+
+def test_006_AC_23_01_specified_prices_are_written_with_their_unit(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    p_position = Position(Decimal("1000.5"), "短期", Decimal(2000))
+
+    p_section = getSection(
+        buildReport(tmp_path, p_deps, p_position), "## 4. 撤退の目安"
+    )
+
+    assert "買値 1,000.5円、短期、根拠のライン 2,000円" in p_section
+    assert "買値は、判定日の株の単位" in p_section
+    # 1000.5×0.92＝920.46。
+    assert "| 買値からの撤退ライン | 920.5円 | 下回っていない | S-505 |" in p_section
+    assert "| 根拠にしたライン | 2,000.0円 | 下回っている | S-505 |" in p_section
+    assert p_section.count("| S-503 |") == 3
+
+
+def test_006_SPEC_14_signs_are_written_without_a_position(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path, x_bars=builders.buildWaveBars(60))
+
+    p_section = getSection(buildReport(tmp_path, p_deps), "## 4. 撤退の目安")
+
+    assert "買値の指定がない（--buy 8035=<価格>）" in p_section
+    assert "データ不足（日数が足りない（要る日数65日、ある日数60日））" in p_section
+    assert "| 出ていない |" in p_section
+
+
+def saveStatements(x_dataDir, *x_records, x_code=CODE):
+    p_rows = [jquants.parseStatement(record, x_code) for record in x_records]
+    with evaluate_builders.openSavedDb(x_dataDir) as p_conn:
+        disclosure_store.saveStatements(p_conn, x_code, p_rows, evaluate_builders.NOW)
+
+
+def test_006_SPEC_20_and_21_results_and_forecasts_are_written(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    saveStatements(
+        tmp_path,
+        fetch_builders.buildStatement("80350", "1", Sales="1234500000"),
+        fetch_builders.buildStatement(
+            "80350",
+            "2",
+            "2026-10-30",
+            DocType="EarnForecastRevision",
+            CurPerType="FY",
+            FOP="900000000",
+            FSales="",
+        ),
+    )
+
+    p_report = buildReport(tmp_path, p_deps)
+
+    p_quarters = getSection(p_report, "## 5. 四半期の業績")
+    assert "### 売上高" in p_quarters
+    assert "| 2027年3月期 第1四半期 | 2026-08-07 | 1,235百万円 | 1,235百万円 |" in (
+        p_quarters
+    )
+    p_forecasts = getSection(p_report, "## 6. 会社の予想の履歴")
+    assert "### 2027年3月期" in p_forecasts
+    assert "| 2026-10-30 | 業績予想の修正 |" in p_forecasts
+    assert "0百万円 → 900百万円（+900百万円）" in p_forecasts
+    assert "予想なしに変わった" in p_forecasts
+
+
+def test_006_AC_26_02_company_without_statements_shows_none(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    p_report = buildReport(tmp_path, p_deps)
+
+    p_quarters = getSection(p_report, "## 5. 四半期の業績")
+    assert "保存した決算の公表がない" in p_quarters
+    assert "予想なし" in getSection(p_report, "## 6. 会社の予想の履歴")
+
+
+def test_006_SPEC_24_appendix_shows_the_values_and_the_sources(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path, x_bars=builders.buildWaveBars(76))
+
+    p_section = getSection(buildReport(tmp_path, p_deps), "## 付記")
+
+    p_first = builders.listDays(76)[0].isoformat()
+    assert f"- 使った株価の期間：{p_first}〜2026-12-24（76営業日）" in p_section
+    assert "J-Quants" in p_section
+    assert "2026-12-25 10:00" in p_section
+    for name in ("RSI（14日）", "MACD（12・26日）", "パラボリック", "75日線"):
+        assert f"| {name} |" in p_section
+    assert "要る日数77日、ある日数76日" in p_section
+    assert "rules-params.yaml 1" in p_section
+
+
+# 一覧
+
+
+def test_006_SPEC_24_summary_lists_the_companies_in_the_given_order(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path, "5803")
+    builders.saveRunCompany(tmp_path)
+
+    _, p_summary = buildReports(tmp_path, p_deps, CODE, "9999", "5803")
+
+    p_table = getSection(p_summary, "## 会社の一覧").splitlines()
+    p_rows = [line for line in p_table if line.startswith("|")][2:]
+    assert [row.split()[1] for row in p_rows] == ["8035", "5803"]
+    assert "| 架空の8035社 | 2026-12-24 |" in p_rows[0]
+    assert "成功2件、失敗1件" in p_summary
+    p_failures = getSection(p_summary, "## 失敗した会社")
+    assert "| 9999 | - | 一覧にない、python -m assethub data fetch 9999" in p_failures
+    # 使った数値の全部と、ルールの版。
+    assert "short_loss: 0.08" in p_summary
+    assert "rules-params.yaml 1、rules-sho.md 3" in p_summary
+    assert "この区分は会社の質と価格を見ていない" in p_summary
+
+
+@pytest.mark.parametrize(("x_month", "x_isShown"), [(10, True), (3, False)])
+def test_006_AC_24_01_and_03_note_is_at_the_top_of_the_summary(
+    tmp_path, x_month, x_isShown
+):
+    p_now = builders.RUN_TIME.replace(month=x_month, day=1)
+    p_deps = builders.buildRunDeps(tmp_path, p_now)
+    builders.saveRunCompany(tmp_path)
+
+    _, p_summary = buildReports(tmp_path, p_deps)
+
+    p_head = p_summary.split("## ")[0]
+    assert ("S-004：架空の文 S-004" in p_head) is x_isShown
+
+
+def test_006_AC_27_02_rule_problems_are_listed_and_the_company_is_judged(tmp_path):
+    p_deps = builders.buildRunDeps(
+        tmp_path, x_changes={"band_walk": None}, x_removed=("S-403",)
+    )
+    builders.saveRunCompany(tmp_path)
+
+    p_reports, p_summary = buildReports(tmp_path, p_deps)
+
+    p_section = getSection(p_summary, "## ルールの読み取り")
+    assert (
+        "- ルールを読み取れない（context/rules-params.yaml、S-402、S-406、S-503）："
+        "timing.band_walk: 必要な項目がない"
+    ) in p_section
+    assert "- ルールを読み取れない（context/rules-sho.md、S-403）" in p_section
+    p_report = p_reports[CODE]
+    assert "**判定できない**" in p_report
+    p_conditions = getSection(p_report, "## 1. 条件の一覧")
+    assert (
+        "| S-402 | 下方向のバンドウォーク "
+        "| ルールを読み取れない（context/rules-params.yaml、S-402） |"
+    ) in p_conditions
