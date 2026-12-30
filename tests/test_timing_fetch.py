@@ -553,3 +553,79 @@ def test_006_SPEC_04_missing_key_is_reported_once_for_a_company(
     p_reasons = [each.reason for each in p_run.failures if each.target == "8035"]
     assert p_reasons.count(service.MISSING_JQUANTS_KEY_REASON) == 1
     assert p_deps.opener.requests == []
+
+
+# ここから、結果ファイル。
+DISCLOSURE_SECTION = "業績と予想・信用残高"
+
+
+def readDisclosureRows(x_dataDir):
+    return test_cli_fetch.readResult(x_dataDir)[DISCLOSURE_SECTION][2:]
+
+
+def test_006_AC_04_01_result_shows_counts_and_latest_balance(
+    fetchDeps, fakeOpener, dataDir
+):
+    replyCompanies(fakeOpener, "8035", "9433")
+    p_statements = [builders.buildStatement("80350", str(n)) for n in (1, 2)]
+    answerRows(fetchDeps, STATEMENTS, *p_statements)
+    p_margins = [
+        builders.buildMargin("80350", day) for day in ("2026-12-18", "2026-12-11")
+    ]
+    answerRows(fetchDeps, MARGINS, *p_margins)
+
+    service.run_fetch(fetchDeps, ["8035", "9433"], False)
+
+    assert readDisclosureRows(dataDir) == [
+        "| 8035 | 2件 | 2026-12-18 | データ不足（取得元がない） |",
+        "| 9433 | 0件 | 保存なし | データ不足（取得元がない） |",
+    ]
+
+
+def test_006_AC_03_02_result_shows_out_of_plan(fetchDeps, fakeOpener, dataDir):
+    with openDb(dataDir) as p_conn:
+        p_row = jquants.MarginRow(DAY1, DAY1, Decimal(300), Decimal(200))
+        disclosure_store.saveMargins(p_conn, "8035", [p_row], LATER)
+    replyCompanies(fakeOpener, "8035", "9433")
+    answer(fetchDeps, STATEMENTS, *[OUT_OF_PLAN] * 4)
+    answer(fetchDeps, MARGINS, *[OUT_OF_PLAN] * 4)
+
+    service.run_fetch(fetchDeps, ["8035", "9433"], False)
+
+    p_reason = "データ不足（契約外）"
+    p_source = "データ不足（取得元がない）"
+    assert readDisclosureRows(dataDir) == [
+        f"| 8035 | {p_reason} | 2026-12-17 {p_reason} | {p_source} |",
+        f"| 9433 | {p_reason} | {p_reason} | {p_source} |",
+    ]
+
+
+def test_006_AC_04_02_failed_company_keeps_not_saved(fetchDeps, fakeOpener, dataDir):
+    replyCompanies(fakeOpener, "8035")
+    answer(fetchDeps, STATEMENTS, *[(500, b"{}")] * 4)
+
+    service.run_fetch(fetchDeps, ["8035"], False)
+
+    [p_row] = readDisclosureRows(dataDir)
+    assert p_row.startswith("| 8035 | 保存なし | 保存なし |")
+
+
+def test_006_SPEC_04_keys_do_not_appear_in_output(
+    fetchDeps, fakeClock, fakeOpener, dataDir, capsys
+):
+    p_key = test_cli_fetch.FAKE_KEY
+    replyCompanies(fakeOpener, "8035")
+    answerRows(fetchDeps, STATEMENTS, builders.buildStatement("80350", "1"))
+    p_body = b'{"message": "' + p_key.encode() + b'"}'
+    answer(fetchDeps, MARGINS, *[(403, p_body)] * 4)
+
+    cli.main(["fetch", "8035"], fetchDeps)
+
+    p_output = "".join(capsys.readouterr())
+    p_texts = [
+        path.read_text(encoding="utf-8")
+        for folder in ("results", "logs")
+        for path in (dataDir / folder).iterdir()
+    ]
+    assert len(p_texts) == 2
+    assert all(p_key not in text for text in (p_output, *p_texts))
