@@ -4,12 +4,13 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from conftest import FakeClock
+
 from assethub.clock import JST
 from assethub.data import store
 from assethub.integrations import jquants
 from assethub.timing import bars, indicators, rules, service
 from tests import evaluate_builders, judge_builders
-from tests.conftest import FakeClock
 
 # 架空の株価の最後の日（木曜）。
 LAST_DAY = date(2026, 12, 24)
