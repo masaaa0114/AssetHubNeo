@@ -747,3 +747,45 @@ def findBandWidth(x_indicators: Indicators, x_index: int) -> tuple[Value, ...]:
     p_sigma = x_indicators.sigma.values[x_index]
     p_width = 2 * BAND_WIDTH_SIGMAS * p_sigma / p_center
     return (Value("バンド幅", p_width, PERCENT),)
+
+
+@dataclass(frozen=True)
+class Conditions:
+    """1社の全部の条件。"""
+
+    # S-302 の3つ。
+    supply: tuple[Finding, ...]
+    # S-401。
+    crash: Finding
+    # S-402〜S-405。
+    avoid: tuple[Finding, ...]
+    # S-406 と S-407。
+    entry: tuple[Finding, ...]
+    # S-503 の3つのサイン。
+    exit: tuple[Finding, ...]
+
+
+def judgeAll(
+    x_series: PriceSeries,
+    x_indicators: Indicators,
+    x_margins: Sequence[MarginRow],
+    x_isOutOfPlan: bool,
+    x_rules: TimingRules,
+) -> Conditions:
+    p_inputs = (x_series, x_indicators, x_rules)
+    return Conditions(
+        supply=(
+            judgeMargin(x_series.judgeDate, x_margins, x_isOutOfPlan, x_rules),
+            judgeHighPassed(x_series, x_rules),
+            judgeLending(x_rules),
+        ),
+        crash=judgeCrash(x_series, x_rules),
+        avoid=(
+            judgeBandWalk(*p_inputs),
+            judgeLongCross(*p_inputs),
+            judgeDivergence(*p_inputs),
+            judgeMiddleCross(*p_inputs),
+        ),
+        entry=(judgeBase(*p_inputs), judgeCross(*p_inputs)),
+        exit=judgeExit(*p_inputs),
+    )

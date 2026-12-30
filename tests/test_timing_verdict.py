@@ -38,7 +38,7 @@ def buildAvoid(x_ruleId):
             "middle": builders.listLater(40, 80),
         }
     elif x_ruleId == "S-404":
-        p_changes = {30: 110, 20: 104, 10: 120, 0: 103}
+        p_changes = {30: 110, 10: 120, 0: 101}
         p_columns = {"rsi": {30: 70, 10: 60}, "x_closePeaks": (30, 10)}
     else:
         p_changes = {1: 99, 0: 99}
