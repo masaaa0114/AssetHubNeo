@@ -37,7 +37,7 @@ def buildRow(x_date, x_docType, x_periodType, x_fyEnd, **x_overrides):
         CurFYEn=x_fyEnd.isoformat(),
         **(p_numbers | {name: str(value) for name, value in x_overrides.items()}),
     )
-    return jquants.parseStatement(p_record)
+    return jquants.parseStatement(p_record, "8035")
 
 
 def buildQuarter(x_fyYear, x_quarter, x_sales, x_docType=JAPAN, x_days=0, **x_values):
