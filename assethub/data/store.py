@@ -19,7 +19,8 @@ EDINET_SOURCE = "EDINET"
 EMPTY_REASON = "値が空"
 # 履歴で、書類の行がないことを表す値。
 NOT_LISTED = "記載なし"
-# 株価の3つの値。Price の属性、price の列、履歴の item に同じ名前を使う。
+# evaluate と judge が使う株価の3つの値。
+# Price の属性、price の列、履歴の item に同じ名前を使う。
 PRICE_ITEMS = ("close", "adj_close", "adj_factor")
 PRICE_COLUMNS = (
     "code",
@@ -30,6 +31,8 @@ PRICE_COLUMNS = (
     "source",
     "fetched_at",
 )
+# 保存するときの列。四本値の列は、読み取り専用で開いた古い保存データにはない。
+SAVED_PRICE_COLUMNS = (*PRICE_COLUMNS, *db.listPriceBarColumns())
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,18 @@ class Price:
     adj_factor_reason: str | None
     source: str
     fetched_at: datetime
+
+
+@dataclass(frozen=True)
+class Bar:
+    """1日分の、調整前の四本値と調整の係数。値がなければ None。"""
+
+    tradeDate: date
+    open: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    close: Decimal | None
+    adjFactor: Decimal | None
 
 
 def save_companies(
@@ -102,13 +117,15 @@ def save_prices(
     """
     p_fetchedAt = x_now.isoformat(timespec="seconds")
     p_upsert = (
-        f"INSERT INTO price ({', '.join(PRICE_COLUMNS)})"
-        f" VALUES ({', '.join('?' * len(PRICE_COLUMNS))})"
+        f"INSERT INTO price ({', '.join(SAVED_PRICE_COLUMNS)})"
+        f" VALUES ({', '.join('?' * len(SAVED_PRICE_COLUMNS))})"
         " ON CONFLICT (code, trade_date) DO UPDATE SET "
-        + ", ".join(f"{column} = excluded.{column}" for column in PRICE_COLUMNS[2:])
+        + ", ".join(
+            f"{column} = excluded.{column}" for column in SAVED_PRICE_COLUMNS[2:]
+        )
     )
     with db.transaction(x_conn):
-        p_saved = {price.trade_date: price for price in load_prices(x_conn, x_code)}
+        p_saved = loadSavedValues(x_conn, x_code)
         for row in x_prices:
             p_texts = [toText(getattr(row, item)) for item in PRICE_ITEMS]
             p_old = p_saved.get(row.trade_date)
@@ -124,23 +141,65 @@ def save_prices(
                     *(EMPTY_REASON if text is None else None for text in p_texts),
                     JQUANTS_SOURCE,
                     p_fetchedAt,
+                    *(
+                        cell
+                        for item in db.PRICE_BAR_ITEMS
+                        for cell in toCells(row, item)
+                    ),
                 ),
             )
+
+
+def toCells(x_price: PriceRow, x_item: str) -> tuple[str | None, str, str | None]:
+    """1つの項目の、保存する値、状態、理由。"""
+    p_text = toText(getattr(x_price, x_item))
+    if p_text is None:
+        return None, MISSING, EMPTY_REASON
+    return p_text, HAS_VALUE, None
+
+
+def loadSavedValues(
+    x_conn: sqlite3.Connection, x_code: str
+) -> dict[date, dict[str, Decimal | None]]:
+    """保存済みの1社の、{取引日: {項目名: 値}}。
+
+    状態が空の項目は、まだ一度も取っていないので入れない。
+    """
+    p_items = (*PRICE_ITEMS, *db.PRICE_BAR_ITEMS)
+    p_statuses = [f"{item}_status" for item in p_items]
+    p_rows = x_conn.execute(
+        f"SELECT trade_date, {', '.join((*p_items, *p_statuses))} FROM price"
+        " WHERE code = ?",
+        (x_code,),
+    )
+    return {
+        date.fromisoformat(tradeDate): {
+            item: toDecimal(value)
+            for item, value, status in zip(
+                p_items, cells[: len(p_items)], cells[len(p_items) :], strict=True
+            )
+            if status is not None
+        }
+        for tradeDate, *cells in p_rows
+    }
+
+
+def toDecimal(x_text: str | None) -> Decimal | None:
+    return None if x_text is None else Decimal(x_text)
 
 
 def logPriceChanges(
     x_conn: sqlite3.Connection,
     x_code: str,
-    x_old: Price,
+    x_old: dict[str, Decimal | None],
     x_new: PriceRow,
     x_changedAt: str,
 ) -> None:
     """1日分の、保存済みと違う値を履歴に残す。取引の中で呼ぶ。"""
-    for item in PRICE_ITEMS:
-        p_oldValue = getattr(x_old, item)
+    for item, oldValue in x_old.items():
         p_newValue = getattr(x_new, item)
         # 文字列ではなく数として比べる（1234.5 と 1234.50 は同じ）。
-        if p_oldValue != p_newValue:
+        if oldValue != p_newValue:
             insertChange(
                 x_conn,
                 x_changedAt,
@@ -148,7 +207,7 @@ def logPriceChanges(
                 item,
                 x_new.trade_date.isoformat(),
                 JQUANTS_SOURCE,
-                MISSING if p_oldValue is None else toText(p_oldValue),
+                MISSING if oldValue is None else toText(oldValue),
                 MISSING if p_newValue is None else toText(p_newValue),
             )
 
@@ -190,6 +249,21 @@ def load_prices(x_conn: sqlite3.Connection, x_code: str) -> list[Price]:
                 p_fields[item] = Decimal(p_fields[item])
         p_prices.append(Price(**p_fields))
     return p_prices
+
+
+def load_bars(x_conn: sqlite3.Connection, x_code: str) -> list[Bar] | None:
+    """保存してある1社の四本値。取引日の古い順。列がない保存データでは None。"""
+    if not db.hasPriceBarColumns(x_conn):
+        return None
+    p_rows = x_conn.execute(
+        "SELECT trade_date, open, high, low, close, adj_factor FROM price"
+        " WHERE code = ? ORDER BY trade_date",
+        (x_code,),
+    )
+    return [
+        Bar(date.fromisoformat(tradeDate), *(toDecimal(text) for text in texts))
+        for tradeDate, *texts in p_rows
+    ]
 
 
 @dataclass(frozen=True)

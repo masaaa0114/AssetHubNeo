@@ -137,14 +137,49 @@ SCHEMA = (
 )
 
 
+# 006 で price に足した項目。項目ごとに、値、状態、理由の3つの列を持つ。
+PRICE_BAR_ITEMS = ("open", "high", "low", "adj_open", "adj_high", "adj_low")
+
+
 def connect(x_path: Path) -> sqlite3.Connection:
-    """保存データを開く。表がなければ作る。"""
+    """保存データを開く。表と、price に足りない列がなければ作る。"""
     x_path.parent.mkdir(parents=True, exist_ok=True)
     # 取引の開始と終了は transaction だけが行う（sqlite3 に任せない）。
     p_conn = sqlite3.connect(x_path, isolation_level=None)
     if p_conn.execute("PRAGMA user_version").fetchone()[0] == 0:
         createTables(p_conn)
+    try:
+        addPriceColumns(p_conn)
+    except BaseException:
+        p_conn.close()
+        raise
     return p_conn
+
+
+def listPriceBarColumns() -> list[str]:
+    return [
+        f"{item}{suffix}"
+        for item in PRICE_BAR_ITEMS
+        for suffix in ("", "_status", "_reason")
+    ]
+
+
+def hasPriceBarColumns(x_conn: sqlite3.Connection) -> bool:
+    """四本値の列があるか。006 より前の保存データにはない。"""
+    p_columns = {row[1] for row in x_conn.execute("PRAGMA table_info(price)")}
+    return p_columns.issuperset(listPriceBarColumns())
+
+
+def addPriceColumns(x_conn: sqlite3.Connection) -> None:
+    """price に四本値の列を足す。今ある行の新しい列は空のまま。
+
+    表の版は上げない（上げると、次の data fetch まで evaluate と judge が開けない）。
+    """
+    if hasPriceBarColumns(x_conn):
+        return
+    with transaction(x_conn):
+        for column in listPriceBarColumns():
+            x_conn.execute(f"ALTER TABLE price ADD COLUMN {column} TEXT")
 
 
 def connectReadOnly(x_path: Path) -> sqlite3.Connection:

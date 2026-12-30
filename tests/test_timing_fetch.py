@@ -143,9 +143,7 @@ def test_006_SPEC_01_stopped_column_addition_leaves_the_data_as_it_was(
     dataDir, monkeypatch
 ):
     with openDb(dataDir) as p_conn:
-        evaluate_builders.savePrices(
-            p_conn, CODE, [evaluate_builders.buildPrice(DAY1)]
-        )
+        evaluate_builders.savePrices(p_conn, CODE, [evaluate_builders.buildPrice(DAY1)])
     dropBarColumns(dataDir)
     p_oldColumns = listColumns(dataDir)
     # 最後の列の追加だけを失敗させる。
@@ -159,9 +157,7 @@ def test_006_SPEC_01_stopped_column_addition_leaves_the_data_as_it_was(
 
 def test_006_SPEC_01_data_without_bar_columns_has_no_bars(dataDir):
     with openDb(dataDir) as p_conn:
-        evaluate_builders.savePrices(
-            p_conn, CODE, [evaluate_builders.buildPrice(DAY1)]
-        )
+        evaluate_builders.savePrices(p_conn, CODE, [evaluate_builders.buildPrice(DAY1)])
     dropBarColumns(dataDir)
 
     with closing(db.connectReadOnly(dataDir / "assethub.db")) as p_conn:

@@ -32,6 +32,12 @@ class PriceRow:
     close: Decimal | None
     adj_close: Decimal | None
     adj_factor: Decimal | None
+    open: Decimal | None = None
+    high: Decimal | None = None
+    low: Decimal | None = None
+    adj_open: Decimal | None = None
+    adj_high: Decimal | None = None
+    adj_low: Decimal | None = None
 
 
 def fetch_companies(
