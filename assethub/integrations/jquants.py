@@ -1,6 +1,7 @@
-"""J-Quants API V2 の上場企業の一覧と日次の株価の取得（002-SPEC-29）。"""
+"""J-Quants API V2 の上場企業の一覧、株価、決算と予想、信用残高の取得（002-SPEC-29、006-SPEC-01〜03）。"""
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -15,6 +16,11 @@ BASE_URL = "https://api.jquants.com/v2"
 INVALID_KEY_MESSAGE = "The incoming api key is invalid or expired."
 OUT_OF_PLAN_REASON = "プランの範囲外（HTTP 403）"
 BAD_FORMAT_REASON = "応答の形が想定と違います"
+TEXT_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+
+
+class OutOfPlanError(FetchError):
+    """今の契約では取れない口（契約外）。"""
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,37 @@ class PriceRow:
     adj_low: Decimal | None = None
 
 
+@dataclass(frozen=True)
+class StatementRow:
+    """決算か会社の予想の公表1件。値がない項目は None。
+
+    決算の値は、その期の初めからの累計。forecast_ は対象の決算期（fy_end）、
+    next_forecast_ は次の決算期（next_fy_end）の通期の予想。
+    """
+
+    disc_no: str
+    disc_date: date
+    disc_time: str
+    doc_type: str
+    period_type: str
+    period_start: date | None
+    period_end: date | None
+    fy_end: date | None
+    next_fy_end: date | None
+    sales: Decimal | None
+    operating_income: Decimal | None
+    ordinary_income: Decimal | None
+    net_income: Decimal | None
+    forecast_sales: Decimal | None
+    forecast_operating_income: Decimal | None
+    forecast_ordinary_income: Decimal | None
+    forecast_net_income: Decimal | None
+    next_forecast_sales: Decimal | None
+    next_forecast_operating_income: Decimal | None
+    next_forecast_ordinary_income: Decimal | None
+    next_forecast_net_income: Decimal | None
+
+
 def fetch_companies(
     x_client: HttpClient, x_key: str
 ) -> tuple[list[CompanyRow], list[bytes]]:
@@ -54,6 +91,14 @@ def fetch_prices(
     p_params = {"code": x_code}
     p_parse = partial(parsePrice, x_code=x_code)
     return fetchAll(x_client, x_key, "/equities/bars/daily", p_params, p_parse)
+
+
+def fetch_statements(
+    x_client: HttpClient, x_key: str, x_code: str
+) -> tuple[list[StatementRow], list[bytes]]:
+    """1社の決算と会社の予想の公表と、生の応答。契約外なら OutOfPlanError。"""
+    p_parse = partial(parseStatement, x_code=x_code)
+    return fetchAll(x_client, x_key, "/fins/summary", {"code": x_code}, p_parse)
 
 
 def fetchAll[T](
@@ -92,7 +137,7 @@ def fetchPage[T](
         if 200 <= x_response.status < 300:
             p_pages.append(parsePage(x_response.body, x_parse))
         elif isOutOfPlan(x_response):
-            raise FetchError(OUT_OF_PLAN_REASON)
+            raise OutOfPlanError(OUT_OF_PLAN_REASON)
 
     p_response = x_client.get(x_url, {"x-api-key": x_key}, checkResponse)
     p_rows, p_nextKey = p_pages[-1]
@@ -138,6 +183,50 @@ def parsePrice(x_record: dict, x_code: str) -> PriceRow | None:
         adj_high=readNumber(x_record["AdjH"]),
         adj_low=readNumber(x_record["AdjL"]),
     )
+
+
+def parseStatement(x_record: dict, x_code: str) -> StatementRow | None:
+    """指定した企業の普通株の行だけを読む。"""
+    if x_record["Code"] != f"{x_code}0":
+        return None
+    return StatementRow(
+        disc_no=x_record["DiscNo"],
+        disc_date=date.fromisoformat(x_record["DiscDate"]),
+        disc_time=x_record["DiscTime"],
+        doc_type=x_record["DocType"],
+        period_type=x_record["CurPerType"],
+        period_start=readDate(x_record["CurPerSt"]),
+        period_end=readDate(x_record["CurPerEn"]),
+        fy_end=readDate(x_record["CurFYEn"]),
+        next_fy_end=readDate(x_record["NxtFYEn"]),
+        sales=readTextNumber(x_record["Sales"]),
+        operating_income=readTextNumber(x_record["OP"]),
+        ordinary_income=readTextNumber(x_record["OdP"]),
+        net_income=readTextNumber(x_record["NP"]),
+        forecast_sales=readTextNumber(x_record["FSales"]),
+        forecast_operating_income=readTextNumber(x_record["FOP"]),
+        forecast_ordinary_income=readTextNumber(x_record["FOdP"]),
+        forecast_net_income=readTextNumber(x_record["FNP"]),
+        next_forecast_sales=readTextNumber(x_record["NxFSales"]),
+        next_forecast_operating_income=readTextNumber(x_record["NxFOP"]),
+        next_forecast_ordinary_income=readTextNumber(x_record["NxFOdP"]),
+        # 応答の名前が、これだけ小文字の p。
+        next_forecast_net_income=readTextNumber(x_record["NxFNp"]),
+    )
+
+
+def readDate(x_value: str | None) -> date | None:
+    """空の文字と null は None。"""
+    return date.fromisoformat(x_value) if x_value else None
+
+
+def readTextNumber(x_value: object) -> Decimal | None:
+    """文字で返る数。空の文字と null は None。数の形でないものは受け付けない。"""
+    if x_value is None or x_value == "":
+        return None
+    if not isinstance(x_value, str) or not TEXT_NUMBER.fullmatch(x_value):
+        raise ValueError("数値ではありません")
+    return Decimal(x_value)
 
 
 def readNumber(x_value: object) -> Decimal | None:

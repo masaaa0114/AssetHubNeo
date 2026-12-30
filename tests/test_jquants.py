@@ -8,7 +8,6 @@ import pytest
 from builders import (
     buildBar,
     buildCompany,
-    buildMargin,
     buildPage,
     buildStatement,
 )
