@@ -76,6 +76,21 @@ class TimingRun:
     # 買い方の目安の価格に使う、004 のルール。
     evaluateRules: evaluate_rules.Rules
 
+    @property
+    def problems(self) -> tuple[evaluate_rules.RuleProblem, ...]:
+        """ルールの読み取りの問題。目安の価格に使う rules-params.yaml の分も含む。"""
+        p_shared = (
+            each
+            for each in self.evaluateRules.problems
+            if each.file == evaluate_rules.PARAMS_FILE
+        )
+        # 同じファイルの同じ番号は、1回だけ出す。
+        p_all = {
+            (each.file, each.rule_id): each
+            for each in (*p_shared, *self.rules.problems)
+        }
+        return tuple(p_all.values())
+
 
 class CompanyFailure(Exception):
     """その会社を判定できない。株価を取り込めば直る。"""

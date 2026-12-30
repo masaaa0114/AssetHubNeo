@@ -314,8 +314,9 @@ def test_006_AC_07_03_day_without_a_close_is_not_the_judge_date(tmp_path):
 
 def test_006_AC_14_01_reason_shows_the_rule_and_its_values(tmp_path):
     p_deps = builders.buildRunDeps(tmp_path)
-    # 最後の日に10%下がった。5日線は25日線と75日線より上に残る。
-    p_bars = builders.buildBars([*range(701, 1000), 900], x_width=5)
+    # 急に上がった後、最後の日に6%下がった。5日線は25日線と75日線より上に残る。
+    p_closes = [*range(701, 996), 1040, 1080, 1120, 1160, 1090]
+    p_bars = builders.buildBars(p_closes, x_width=5)
     builders.saveRunCompany(tmp_path, x_bars=p_bars)
 
     p_report = buildReport(tmp_path, p_deps)
@@ -329,7 +330,7 @@ def test_006_AC_14_01_reason_shows_the_rule_and_its_values(tmp_path):
         if line.startswith("| S-401 ")
     ]
     assert p_row == (
-        "| S-401 | 急落 | 当てはまる | 急落の日 2026-12-24、前の日からの下落 9.9％ "
+        "| S-401 | 急落 | 当てはまる | 急落の日 2026-12-24、前の日からの下落 6.0％ "
         "| 架空の文 S-401 |"
     )
 
@@ -468,7 +469,7 @@ def test_006_SPEC_24_appendix_shows_the_values_and_the_sources(tmp_path):
     p_first = builders.listDays(76)[0].isoformat()
     assert f"- 使った株価の期間：{p_first}〜2026-12-24（76営業日）" in p_section
     assert "J-Quants" in p_section
-    assert "2026-12-25 10:00" in p_section
+    assert "2026-12-25T10:00:00" in p_section
     for name in ("RSI（14日）", "MACD（12・26日）", "パラボリック", "75日線"):
         assert f"| {name} |" in p_section
     assert "要る日数77日、ある日数76日" in p_section
@@ -529,6 +530,7 @@ def test_006_AC_27_02_rule_problems_are_listed_and_the_company_is_judged(tmp_pat
     p_report = p_reports[CODE]
     assert "**判定できない**" in p_report
     p_conditions = getSection(p_report, "## 1. 条件の一覧")
+    assert "| 25日線 |" in getSection(p_report, "### 判定日の指標の値")
     assert (
         "| S-402 | 下方向のバンドウォーク "
         "| ルールを読み取れない（context/rules-params.yaml、S-402） |"
