@@ -331,3 +331,167 @@ def test_006_AC_28_01_undecided_band_walk_is_not_judged(tmp_path):
         "未定",
         "timing.band_walk の値が未定",
     )
+
+
+def test_006_SPEC_09_cross_with_a_missing_day_in_between_is_missing(rules):
+    p_series = builders.buildPrices()
+    p_shorts = {back: 80 for back in range(20)}
+    p_indicators = builders.buildIndicators(p_series, short=p_shorts, long={3: None})
+
+    p_finding = conditions.judgeLongCross(p_series, p_indicators, rules)
+
+    assert p_finding.status == MISSING
+    assert "None" not in p_finding.reason
+
+
+# S-404 と S-503
+
+
+# 30日前と10日前が山。終値は 110 から 120 に上がり、RSI は 70 から 60 に下がった。
+# 2つの山の間の最も低い終値（下値ライン）は 101。
+DIVERGENCE = {30: 110, 20: 101, 10: 120}
+DIVERGENCE_RSI = {30: 70, 10: 60}
+
+
+def buildDivergence(x_changes, x_rsi=None, x_peaks=(30, 10), x_count=300):
+    p_series = builders.buildPrices({**DIVERGENCE, **x_changes}, x_count=x_count)
+    p_indicators = builders.buildIndicators(
+        p_series, x_closePeaks=x_peaks, rsi=x_rsi or DIVERGENCE_RSI
+    )
+    return p_series, p_indicators
+
+
+@pytest.mark.parametrize(
+    ("x_close", "x_rsi", "x_status"),
+    [
+        (100, None, MET),
+        # 下値ラインちょうどは「下回る」に入らない。
+        (101, None, NOT_MET),
+        # RSI が前の山と同じか高ければ、ダイバージェンスではない。
+        (100, {30: 70, 10: 70}, NOT_MET),
+    ],
+)
+def test_006_SPEC_09_below_the_line_after_a_divergence(rules, x_close, x_rsi, x_status):
+    p_series, p_indicators = buildDivergence({0: x_close}, x_rsi)
+
+    p_finding = conditions.judgeDivergence(p_series, p_indicators, rules)
+
+    assert (p_finding.ruleId, p_finding.status) == ("S-404", x_status)
+    if x_status == MET:
+        p_values = getValues(p_finding)
+        assert p_values["下値ライン"] == 101
+        assert p_values["後の山の日"] == p_series.days[-11].date
+
+
+def test_006_SPEC_09_later_peak_must_be_higher(rules):
+    p_series, p_indicators = buildDivergence({10: 110, 0: 100})
+
+    p_finding = conditions.judgeDivergence(p_series, p_indicators, rules)
+
+    assert p_finding.status == NOT_MET
+
+
+@pytest.mark.parametrize(
+    ("x_peaks", "x_status"),
+    [((59, 10), MET), ((60, 10), NOT_MET), ((10,), NOT_MET), ((), NOT_MET)],
+)
+def test_006_SPEC_09_two_peaks_within_sixty_days(rules, x_peaks, x_status):
+    p_first = x_peaks[0] if x_peaks else 40
+    p_series, p_indicators = buildDivergence(
+        {30: 102, p_first: 110, 10: 120, 0: 100}, {p_first: 70, 10: 60}, x_peaks
+    )
+
+    p_finding = conditions.judgeDivergence(p_series, p_indicators, rules)
+
+    assert p_finding.status == x_status
+
+
+@pytest.mark.parametrize(("x_count", "x_status"), [(64, MISSING), (65, MET)])
+def test_006_SPEC_09_peaks_need_sixty_days_and_the_side_days(rules, x_count, x_status):
+    p_series, p_indicators = buildDivergence({0: 100}, x_count=x_count)
+
+    p_finding = conditions.judgeDivergence(p_series, p_indicators, rules)
+
+    assert p_finding.status == x_status
+    if x_status == MISSING:
+        assert p_finding.reason == "日数が足りない（要る日数65日、ある日数64日）"
+
+
+def judgeExit(x_rules, x_series, x_indicators):
+    p_findings = conditions.judgeExit(x_series, x_indicators, x_rules)
+    assert [each.ruleId for each in p_findings] == ["S-503"] * 3
+    return p_findings
+
+
+@pytest.mark.parametrize(("x_back", "x_status"), [(4, MET), (5, NOT_MET)])
+def test_006_AC_17_03_line_is_broken_within_five_days(rules, x_back, x_status):
+    p_below = {back: 100 for back in range(x_back + 1)}
+    p_series, p_indicators = buildDivergence(p_below)
+
+    p_first, *p_others = judgeExit(rules, p_series, p_indicators)
+
+    assert p_first.status == x_status
+    # 006-AC-17-01: ほかのサインは出ていない。
+    assert [each.status for each in p_others] == [NOT_MET, NOT_MET]
+    if x_status == MET:
+        assert getValues(p_first)["サインの日"] == p_series.days[-5].date
+    # S-404 は、下回った日からの日数を見ない。
+    p_finding = conditions.judgeDivergence(p_series, p_indicators, rules)
+    assert p_finding.status == MET
+
+
+@pytest.mark.parametrize(("x_back", "x_status"), [(4, MET), (5, NOT_MET)])
+def test_006_AC_17_03_middle_cross_starts_within_five_days(rules, x_back, x_status):
+    p_days = range(x_back + 1)
+    p_series = builders.buildPrices({back: 99 for back in p_days})
+    p_indicators = builders.buildIndicators(p_series, short={b: 95 for b in p_days})
+
+    p_findings = judgeExit(rules, p_series, p_indicators)
+
+    assert [each.status for each in p_findings] == [NOT_MET, x_status, NOT_MET]
+    if x_status == MET:
+        assert getValues(p_findings[1])["サインの日"] == p_series.days[-5].date
+
+
+@pytest.mark.parametrize(("x_back", "x_status"), [(4, MET), (5, NOT_MET)])
+def test_006_AC_17_03_upward_walk_ends_within_five_days(rules, x_back, x_status):
+    # +2σ は 110、+1σ は 105。3日続けて上に沿った後、104 に落ちた。
+    p_closes = {x_back + day: 110 for day in (1, 2, 3)}
+    p_closes |= {back: 104 for back in range(x_back + 1)}
+    p_series = builders.buildPrices(p_closes)
+
+    p_findings = judgeExit(rules, p_series, builders.buildIndicators(p_series))
+
+    assert [each.status for each in p_findings] == [NOT_MET, NOT_MET, x_status]
+    if x_status == MET:
+        assert getValues(p_findings[2])["サインの日"] == p_series.days[-5].date
+
+
+def test_006_SPEC_14_walk_can_end_some_days_after_it(rules):
+    # バンドウォークの後、+1σ より上に5日とどまってから下回った。
+    p_closes = {back: 110 for back in (8, 7, 6)}
+    p_closes |= {back: 106 for back in range(1, 6)} | {0: 104}
+    p_series = builders.buildPrices(p_closes)
+
+    p_findings = judgeExit(rules, p_series, builders.buildIndicators(p_series))
+
+    assert p_findings[2].status == MET
+
+
+def test_006_AC_17_02_short_history_is_missing_and_not_absent(rules):
+    p_series = builders.buildPrices({0: 99}, x_count=26)
+
+    p_findings = judgeExit(rules, p_series, builders.buildIndicators(p_series))
+
+    assert [each.status for each in p_findings] == [MISSING] * 3
+    assert all("日数が足りない" in each.reason for each in p_findings)
+
+
+def test_006_SPEC_14_unreadable_rule_stops_only_the_signs_that_use_it(tmp_path):
+    p_rules = builders.buildTimingRules(tmp_path, {"band_walk": None, "peak": "未定"})
+    p_series = builders.buildPrices()
+
+    p_findings = judgeExit(p_rules, p_series, builders.buildIndicators(p_series))
+
+    p_statuses = [each.status for each in p_findings]
+    assert p_statuses == ["未定", NOT_MET, "ルールを読み取れない"]
