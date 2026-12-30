@@ -131,6 +131,12 @@ def parsePrice(x_record: dict, x_code: str) -> PriceRow | None:
         readNumber(x_record["C"]),
         readNumber(x_record["AdjC"]),
         readNumber(x_record["AdjFactor"]),
+        open=readNumber(x_record["O"]),
+        high=readNumber(x_record["H"]),
+        low=readNumber(x_record["L"]),
+        adj_open=readNumber(x_record["AdjO"]),
+        adj_high=readNumber(x_record["AdjH"]),
+        adj_low=readNumber(x_record["AdjL"]),
     )
 
 

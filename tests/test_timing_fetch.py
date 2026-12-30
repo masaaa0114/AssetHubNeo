@@ -20,8 +20,9 @@ from tests import (
     test_cli_fetch,
     test_judge_run,
 )
-from tests.test_cli_fetch import priceDeps  # noqa: F401 フィクスチャ
 
+# 株価を確かめる命令の部品（偽の通信。EDINET の書類は0件で答える）。
+fetchDeps = test_cli_fetch.priceDeps
 CODE = "8035"
 DAY1 = date(2026, 12, 17)
 DAY2 = date(2026, 12, 18)
@@ -209,11 +210,11 @@ def readPrices(x_dataDir, x_columns):
 
 
 def test_006_AC_01_01_fetch_saves_eight_values_with_source_and_time(
-    priceDeps, fakeOpener, dataDir
+    fetchDeps, fakeOpener, dataDir
 ):
     replyBars(fakeOpener, "8035", builders.buildBar("80350", "2026-12-21"))
 
-    service.run_fetch(priceDeps, ["8035"], False)
+    service.run_fetch(fetchDeps, ["8035"], False)
 
     [p_row] = readPrices(
         dataDir,
@@ -226,11 +227,11 @@ def test_006_AC_01_01_fetch_saves_eight_values_with_source_and_time(
 
 
 def test_006_AC_01_02_fetch_keeps_an_empty_high_as_missing(
-    priceDeps, fakeOpener, dataDir
+    fetchDeps, fakeOpener, dataDir
 ):
     replyBars(fakeOpener, "8035", builders.buildBar("80350", "2026-12-21", H=None))
 
-    service.run_fetch(priceDeps, ["8035"], False)
+    service.run_fetch(fetchDeps, ["8035"], False)
 
     assert readPrices(dataDir, "high, high_status, low") == [
         (None, "データ不足", "980")
@@ -238,13 +239,13 @@ def test_006_AC_01_02_fetch_keeps_an_empty_high_as_missing(
 
 
 def test_006_AC_01_03_fetch_adds_the_high_to_a_saved_day(
-    priceDeps, fakeClock, fakeOpener, dataDir
+    fetchDeps, fakeClock, fakeOpener, dataDir
 ):
     test_cli_fetch.savePrices(dataDir, fakeClock, "8035", date(2026, 12, 21))
     dropBarColumns(dataDir)
     replyBars(fakeOpener, "8035", builders.buildBar("80350", "2026-12-21"))
 
-    service.run_fetch(priceDeps, ["8035"], False)
+    service.run_fetch(fetchDeps, ["8035"], False)
 
     assert readPrices(dataDir, "trade_date, high, low") == [
         ("2026-12-21", "1010", "980")
