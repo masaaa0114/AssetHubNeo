@@ -10,10 +10,17 @@ import pytest
 
 from assethub import db
 from assethub.clock import JST
-from assethub.data import store
+from assethub.data import service, store
 from assethub.evaluate import service as evaluate_service
 from assethub.integrations.jquants import PriceRow
-from tests import evaluate_builders, judge_builders, test_judge_run
+from tests import (
+    builders,
+    evaluate_builders,
+    judge_builders,
+    test_cli_fetch,
+    test_judge_run,
+)
+from tests.test_cli_fetch import priceDeps  # noqa: F401 フィクスチャ
 
 CODE = "8035"
 DAY1 = date(2026, 12, 17)
@@ -185,3 +192,60 @@ def test_006_SPEC_01_evaluate_and_judge_are_the_same_without_the_columns(dataDir
 
 def test_006_SPEC_01_price_row_can_be_built_without_bars():
     assert PriceRow(DAY1, None, None, None).high is None
+
+
+# ここから、偽の通信で `data fetch` を通す。EDINET の書類は0件で答える。
+def replyBars(x_opener, x_code, *x_bars):
+    """一覧（1社）と株価の応答を登録する。"""
+    test_cli_fetch.replyList(x_opener, builders.buildCompany(f"{x_code}0"))
+    x_opener.reply(200, builders.buildPage(list(x_bars)))
+
+
+def readPrices(x_dataDir, x_columns):
+    with openDb(x_dataDir) as p_conn:
+        return p_conn.execute(
+            f"SELECT {x_columns} FROM price ORDER BY code, trade_date"
+        ).fetchall()
+
+
+def test_006_AC_01_01_fetch_saves_eight_values_with_source_and_time(
+    priceDeps, fakeOpener, dataDir
+):
+    replyBars(fakeOpener, "8035", builders.buildBar("80350", "2026-12-21"))
+
+    service.run_fetch(priceDeps, ["8035"], False)
+
+    [p_row] = readPrices(
+        dataDir,
+        "open, high, low, close, adj_open, adj_high, adj_low, adj_close,"
+        " high_status, source, fetched_at",
+    )
+    assert p_row[:8] == ("990", "1010", "980", "1000", "495", "505", "490", "500")
+    assert p_row[8:10] == ("値あり", "J-Quants")
+    assert p_row[10].startswith("2026-12-22T10:00:")
+
+
+def test_006_AC_01_02_fetch_keeps_an_empty_high_as_missing(
+    priceDeps, fakeOpener, dataDir
+):
+    replyBars(fakeOpener, "8035", builders.buildBar("80350", "2026-12-21", H=None))
+
+    service.run_fetch(priceDeps, ["8035"], False)
+
+    assert readPrices(dataDir, "high, high_status, low") == [
+        (None, "データ不足", "980")
+    ]
+
+
+def test_006_AC_01_03_fetch_adds_the_high_to_a_saved_day(
+    priceDeps, fakeClock, fakeOpener, dataDir
+):
+    test_cli_fetch.savePrices(dataDir, fakeClock, "8035", date(2026, 12, 21))
+    dropBarColumns(dataDir)
+    replyBars(fakeOpener, "8035", builders.buildBar("80350", "2026-12-21"))
+
+    service.run_fetch(priceDeps, ["8035"], False)
+
+    assert readPrices(dataDir, "trade_date, high, low") == [
+        ("2026-12-21", "1010", "980")
+    ]

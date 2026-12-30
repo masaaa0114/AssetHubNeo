@@ -106,7 +106,8 @@ def test_002_SPEC_22_fetch_prices_without_period_follows_pages(client, fakeOpene
 def test_002_SPEC_22_prices_are_decimal_without_float(client, fakeOpener):
     p_body = (
         b'{"data": [{"Date": "2026-12-21", "Code": "99990",'
-        b' "C": 1234.10, "AdjFactor": 0.1, "AdjC": 617}]}'
+        b' "O": 1230.5, "H": 1240, "L": 1229.9, "C": 1234.10, "AdjFactor": 0.1,'
+        b' "AdjO": 615.3, "AdjH": 620, "AdjL": 614.9, "AdjC": 617}]}'
     )
     fakeOpener.reply(200, p_body)
 
@@ -114,7 +115,16 @@ def test_002_SPEC_22_prices_are_decimal_without_float(client, fakeOpener):
 
     p_row = p_rows[0]
     assert p_row == jquants.PriceRow(
-        date(2026, 12, 21), Decimal("1234.10"), Decimal(617), Decimal("0.1")
+        date(2026, 12, 21),
+        Decimal("1234.10"),
+        Decimal(617),
+        Decimal("0.1"),
+        open=Decimal("1230.5"),
+        high=Decimal(1240),
+        low=Decimal("1229.9"),
+        adj_open=Decimal("615.3"),
+        adj_high=Decimal(620),
+        adj_low=Decimal("614.9"),
     )
     assert [
         type(value) for value in (p_row.close, p_row.adj_close, p_row.adj_factor)
@@ -163,6 +173,7 @@ def test_002_SPEC_22_no_data_returns_empty_list(client, fakeOpener):
         buildPage([buildBar("99990", "2026-12-21", "1000")]),
         buildPage([buildBar("99990", "2026-12-21", float("nan"))]),
         buildPage([buildBar("99990", "not a date")]),
+        buildPage([buildBar("99990", "2026-12-21", H="1010")]),
     ],
 )
 def test_002_SPEC_22_unexpected_body_is_retried_and_fails(client, fakeOpener, x_body):

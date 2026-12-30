@@ -17,14 +17,27 @@ def buildCompany(x_code, x_name="架空商事", x_sector="卸売業"):
     }
 
 
-def buildBar(x_code, x_date, x_close=1000, x_adjClose=500, x_adjFactor=1):
-    """日次の株価の1行。None は応答の null になる。"""
+def buildBar(
+    x_code, x_date, x_close=1000, x_adjClose=500, x_adjFactor=1, **x_overrides
+):
+    """日次の株価の1行。None は応答の null になる。
+
+    四本値は、終値がなければ全部なし。x_overrides は応答の名前で上書きする。
+    """
+    p_hasBar = x_close is not None
     return {
         "Date": x_date,
         "Code": x_code,
+        "O": 990 if p_hasBar else None,
+        "H": 1010 if p_hasBar else None,
+        "L": 980 if p_hasBar else None,
         "C": x_close,
         "AdjFactor": x_adjFactor,
+        "AdjO": 495 if p_hasBar else None,
+        "AdjH": 505 if p_hasBar else None,
+        "AdjL": 490 if p_hasBar else None,
         "AdjC": x_adjClose,
+        **x_overrides,
     }
 
 
