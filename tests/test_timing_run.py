@@ -1,8 +1,11 @@
 """006: `timing` の命令、判定の流れ、結果の文書（006-SPEC-05〜07、11、18、22〜25）。"""
 
+import ast
+import re
 import socket
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -535,3 +538,275 @@ def test_006_AC_27_02_rule_problems_are_listed_and_the_company_is_judged(tmp_pat
         "| S-402 | 下方向のバンドウォーク "
         "| ルールを読み取れない（context/rules-params.yaml、S-402） |"
     ) in p_conditions
+
+
+# 結果のフォルダと画面
+
+
+def listFolders(x_dataDir):
+    p_dir = x_dataDir / "timing"
+    return sorted(p_dir.iterdir()) if p_dir.exists() else []
+
+
+def readFiles(x_folder):
+    return {path.name: path.read_bytes() for path in x_folder.iterdir()}
+
+
+def test_006_AC_05_03_eleven_companies_are_written(tmp_path, capsys):
+    p_codes = [str(code) for code in range(8001, 8012)]
+    p_deps = builders.buildRunDeps(tmp_path)
+    for code in p_codes:
+        builders.saveRunCompany(tmp_path, code, builders.buildWaveBars(110))
+
+    assert runCommand(p_deps, *p_codes) == 0
+
+    [p_folder] = listFolders(tmp_path)
+    assert p_folder.name == "2026-12-25_100000"
+    assert sorted(readFiles(p_folder)) == [
+        *(f"company-{code}.md" for code in p_codes),
+        "summary.md",
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "成功11件、失敗0件",
+        f"結果のフォルダ: {p_folder}",
+    ]
+
+
+def test_006_AC_06_01_and_02_failure_is_shown_and_the_exit_code_is_one(
+    tmp_path, capsys
+):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    assert runCommand(p_deps, CODE) == 0
+    assert "data fetch" not in capsys.readouterr().out
+
+    assert runCommand(p_deps, "9999", CODE) == 1
+
+    p_output = capsys.readouterr().out
+    assert "成功1件、失敗1件" in p_output
+    assert "失敗: 9999 一覧にない、python -m assethub data fetch 9999" in p_output
+    assert set(readFiles(listFolders(tmp_path)[1])) == {
+        "company-8035.md",
+        "summary.md",
+    }
+
+
+def test_006_SPEC_24_unreadable_rule_makes_the_exit_code_one(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path, x_removed=("S-402",))
+    builders.saveRunCompany(tmp_path)
+
+    assert runCommand(p_deps, CODE) == 1
+    assert len(listFolders(tmp_path)) == 1
+
+
+def test_006_SPEC_06_unopened_saved_data_writes_no_results(tmp_path, capsys):
+    p_deps = builders.buildRunDeps(tmp_path)
+
+    assert runCommand(p_deps, CODE) == 1
+
+    assert "失敗: 8035 保存データを開けない" in capsys.readouterr().out
+    assert listFolders(tmp_path) == []
+
+
+def test_006_SPEC_24_report_error_fails_only_that_company(tmp_path, monkeypatch):
+    p_deps = builders.buildRunDeps(tmp_path)
+    for code in (CODE, "5803"):
+        builders.saveRunCompany(tmp_path, code, builders.buildWaveBars(110))
+    p_original = company_report.buildCompanyReport
+
+    def failFor8035(x_run, x_company):
+        if x_company.company.code == CODE:
+            raise RuntimeError("壊れた")
+        return p_original(x_run, x_company)
+
+    monkeypatch.setattr(company_report, "buildCompanyReport", failFor8035)
+
+    assert runCommand(p_deps, CODE, "5803") == 1
+
+    p_files = readFiles(listFolders(tmp_path)[0])
+    assert set(p_files) == {"company-5803.md", "summary.md"}
+    assert "予想外のエラー: RuntimeError" in p_files["summary.md"].decode()
+
+
+def test_006_SPEC_24_unwritable_result_is_reported(tmp_path, capsys):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    (tmp_path / "timing").write_text("ファイル", encoding="utf-8")
+
+    assert runCommand(p_deps, CODE) == 1
+
+    assert "結果を書けない" in capsys.readouterr().err
+
+
+def test_006_AC_29_01_second_run_leaves_the_first(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    runCommand(p_deps, CODE)
+    [p_first] = listFolders(tmp_path)
+    p_before = readFiles(p_first)
+
+    runCommand(p_deps, CODE)
+
+    p_folders = listFolders(tmp_path)
+    assert [each.name for each in p_folders] == [
+        "2026-12-25_100000",
+        "2026-12-25_100000-2",
+    ]
+    assert readFiles(p_first) == p_before
+    for folder in p_folders:
+        for content in readFiles(folder).values():
+            p_text = content.decode()
+            assert "S-" in p_text
+            assert "rules-sho.md 3" in p_text
+
+
+def test_006_AC_14_02_files_of_judge_are_not_changed(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    p_judgeDir = tmp_path / "judge" / "runs" / "2026-12-24_100000"
+    p_judgeDir.mkdir(parents=True)
+    (p_judgeDir / "company-8035.md").write_text("投資対象", encoding="utf-8")
+    p_before = readFiles(p_judgeDir)
+
+    runCommand(p_deps, CODE)
+
+    assert readFiles(p_judgeDir) == p_before
+    [p_folder] = listFolders(tmp_path)
+    p_texts = [content.decode() for content in readFiles(p_folder).values()]
+    # judge の区分は読まず、合わせた点数も出さない。
+    assert all("投資対象" not in text and "点" not in text for text in p_texts)
+
+
+def test_006_AC_23_02_specified_price_is_not_kept(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    p_before = (tmp_path / "assethub.db").read_bytes()
+    p_options = ("--buy", "8035=98765.4", "--term", "8035=短期", "--line", "8035=87654")
+    runCommand(p_deps, CODE, *p_options)
+
+    runCommand(p_deps, CODE)
+
+    p_first, p_second = listFolders(tmp_path)
+    assert "98,765.4円" in readFiles(p_first)["company-8035.md"].decode()
+    p_others = [*readFiles(p_second).values(), *readFiles(tmp_path / "logs").values()]
+    p_others.append(readFiles(p_first)["summary.md"])
+    for content in p_others:
+        p_text = content.decode()
+        for price in ("98765", "98,765", "87654", "87,654"):
+            assert price not in p_text
+    assert (tmp_path / "assethub.db").read_bytes() == p_before
+
+
+def test_006_AC_27_01_longer_line_is_used_without_changing_the_program(tmp_path):
+    p_changes = {"moving_average": "{short: 5, middle: 25, long: 200}"}
+    p_deps = builders.buildRunDeps(tmp_path, x_changes=p_changes)
+    p_bars = builders.buildWaveBars()
+    builders.saveRunCompany(tmp_path, x_bars=p_bars)
+
+    runCommand(p_deps, CODE)
+
+    p_report = readFiles(listFolders(tmp_path)[0])["company-8035.md"].decode()
+    p_average = sum(bar.close for bar in p_bars[-200:]) / 200
+    assert f"| 200日線 | {company_report.formatPrice(p_average)} |" in p_report
+    assert "75日線" not in p_report
+
+
+def test_006_SPEC_22_program_has_no_float_and_no_decimal_fraction():
+    p_folder = Path(service.__file__).parent
+    for path in p_folder.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Name):
+                assert node.id != "float", path.name
+            if isinstance(node, ast.Constant):
+                assert not isinstance(node.value, float), path.name
+                p_isNumber = isinstance(node.value, str) and re.fullmatch(
+                    r"[0-9]*\.[0-9]+", node.value
+                )
+                assert not p_isNumber, path.name
+
+
+# ログと中断
+
+
+def readLogs(x_dataDir):
+    return "\n".join(
+        path.read_text(encoding="utf-8") for path in (x_dataDir / "logs").iterdir()
+    )
+
+
+def test_006_SPEC_25_run_is_logged_and_old_logs_are_deleted(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    p_logs = tmp_path / "logs"
+    p_logs.mkdir()
+    p_today = builders.RUN_TIME.date()
+    p_names = [
+        f"{(p_today - timedelta(days=days)).isoformat()}.log" for days in (90, 91)
+    ]
+    for name in p_names:
+        (p_logs / name).write_text("前のログ\n", encoding="utf-8")
+
+    runCommand(p_deps, "9999", CODE)
+
+    assert (p_logs / p_names[0]).exists()
+    assert not (p_logs / p_names[1]).exists()
+    p_text = readLogs(tmp_path)
+    assert "始め: 指定 9999、8035" in p_text
+    assert "9999" in p_text
+    assert "一覧にない" in p_text
+    assert "終わり: 成功1件、失敗1件" in p_text
+
+
+def test_006_SPEC_25_unwritable_log_does_not_stop_the_run(tmp_path, capsys):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    (tmp_path / "logs").write_text("ファイル", encoding="utf-8")
+
+    assert runCommand(p_deps, CODE) == 0
+
+    assert "ログを書けない" in capsys.readouterr().err
+    assert len(listFolders(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("x_isWriting", [False, True])
+def test_006_AC_29_02_interrupted_run_leaves_only_the_earlier_results(
+    tmp_path, monkeypatch, capsys, x_isWriting
+):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    runCommand(p_deps, CODE)
+    [p_first] = listFolders(tmp_path)
+    p_before = readFiles(p_first)
+    capsys.readouterr()
+
+    def interrupt(*x_args, **x_kwargs):
+        raise KeyboardInterrupt
+
+    if x_isWriting:
+        # 一時フォルダに書き終えて、名前を変えるところ。
+        monkeypatch.setattr(Path, "rename", interrupt)
+    else:
+        monkeypatch.setattr(service.conditions, "judgeAll", interrupt)
+
+    assert runCommand(p_deps, CODE) == 1
+
+    assert "中断しました" in capsys.readouterr().err
+    assert listFolders(tmp_path) == [p_first]
+    assert readFiles(p_first) == p_before
+    assert "中断しました" in readLogs(tmp_path)
+
+
+def test_006_SPEC_24_keys_do_not_appear_in_the_results(tmp_path, monkeypatch, capsys):
+    p_key = "fake-key-for-timing"
+    for name in ("ASSETHUB_EDINET_API_KEY", "ASSETHUB_JQUANTS_API_KEY"):
+        monkeypatch.setenv(name, p_key)
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+
+    runCommand(p_deps, CODE)
+
+    p_output = "".join(capsys.readouterr())
+    p_files = readFiles(listFolders(tmp_path)[0]).values()
+    p_texts = [p_output, readLogs(tmp_path), *(each.decode() for each in p_files)]
+    assert all(p_key not in text for text in p_texts)

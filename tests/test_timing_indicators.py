@@ -95,12 +95,15 @@ def test_006_SPEC_08_day_with_only_a_part_of_the_values_is_kept():
     assert p_series.days[1].close == Decimal(100)
 
 
-def test_006_SPEC_08_later_prices_do_not_change_the_series_of_an_older_date():
-    p_bars = builders.buildBars([100, 90, 80])
+def test_006_SPEC_08_later_prices_do_not_change_the_earlier_values(tmp_path):
+    p_bars = builders.buildBars(buildWave(130), x_width=3)
 
-    p_series = bars.buildSeries(p_bars, p_bars[1].tradeDate)
+    p_before = calculate(tmp_path / "a", p_bars[:120])
+    p_after = calculate(tmp_path / "b", p_bars)
 
-    assert p_series == bars.buildSeries(p_bars[:2])
+    for name in builders.NEUTRAL_COLUMNS:
+        p_values = getattr(p_after, name).values
+        assert getattr(p_before, name).values == p_values[:120], name
 
 
 SMALL = {

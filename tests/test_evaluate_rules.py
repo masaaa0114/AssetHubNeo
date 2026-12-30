@@ -547,10 +547,12 @@ def test_006_SPEC_22_items_of_the_timing_are_left_to_timing(tmp_path):
         for key in ("timing", "S-302", "S-401", "S-406", "S-407", "S-501", "S-505")
     )
 
+    p_before = readText(tmp_path, PARAMS_TEXT)
     p_rules = readText(tmp_path, PARAMS_TEXT + p_items)
 
     assert p_rules.unsupported == ()
     assert p_rules.problems == ()
+    assert p_rules.entries == p_before.entries
 
 
 @pytest.mark.parametrize("x_value", ["低い", '"0.02"', "2e-2", "未定", "[0.02]"])
