@@ -10,8 +10,9 @@ import pytest
 
 from assethub import db
 from assethub.clock import JST
-from assethub.data import service, store
+from assethub.data import disclosure_store, service, store
 from assethub.evaluate import service as evaluate_service
+from assethub.integrations import jquants
 from assethub.integrations.jquants import PriceRow
 from tests import (
     builders,
@@ -250,3 +251,114 @@ def test_006_AC_01_03_fetch_adds_the_high_to_a_saved_day(
     assert readPrices(dataDir, "trade_date, high, low") == [
         ("2026-12-21", "1010", "980")
     ]
+
+
+# ここから、決算と予想、信用残高、取得の状態の保存（disclosure_store）。
+NEW_TABLES = {"statement", "margin_balance", "jquants_fetch_state"}
+
+
+def buildStatementRow(x_number, x_date=date(2026, 8, 7), **x_fields):
+    """第1四半期の決算の公表。来期の予想はない。"""
+    p_record = builders.buildStatement("80350", x_number, x_date.isoformat())
+    p_row = jquants.parseStatement(p_record, CODE)
+    return replace(p_row, **x_fields)
+
+
+def listTables(x_conn):
+    return {
+        row[0]
+        for row in x_conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+
+
+def test_006_AC_02_01_statements_are_read_back_in_order(dataDir):
+    p_older = buildStatementRow("9", date(2026, 5, 11), sales=Decimal("0.10"))
+    p_morning = buildStatementRow("7", disc_time="09:00:00")
+    p_newer = buildStatementRow("8", next_fy_end=None, forecast_sales=None)
+    with openDb(dataDir) as p_conn:
+        disclosure_store.saveStatements(
+            p_conn, CODE, [p_newer, p_older, p_morning], LATER
+        )
+        disclosure_store.saveStatements(p_conn, "9433", [buildStatementRow("1")], LATER)
+
+        p_loaded = disclosure_store.loadStatements(p_conn, CODE)
+        p_states = disclosure_store.loadFetchStates(p_conn, CODE)
+        [p_source] = p_conn.execute(
+            "SELECT DISTINCT source, fetched_at FROM statement"
+        ).fetchall()
+
+    assert p_loaded == [p_older, p_morning, p_newer]
+    assert type(p_loaded[0].sales) is Decimal
+    assert p_states == {"statement": disclosure_store.FetchState("取得済み", LATER)}
+    assert p_source == ("J-Quants", "2026-12-26T10:00:00+09:00")
+
+
+def test_006_SPEC_02_same_disclosure_is_one_and_a_correction_is_another(dataDir):
+    with openDb(dataDir) as p_conn:
+        p_first = buildStatementRow("1")
+        disclosure_store.saveStatements(p_conn, CODE, [p_first], LATER)
+        p_again = replace(p_first, sales=Decimal(1001))
+        p_correction = buildStatementRow("2", date(2026, 8, 20))
+        disclosure_store.saveStatements(p_conn, CODE, [p_again, p_correction], LATER)
+
+        p_loaded = disclosure_store.loadStatements(p_conn, CODE)
+
+    assert p_loaded == [p_again, p_correction]
+
+
+def test_006_AC_02_02_yearly_financials_are_not_changed(dataDir):
+    p_columns = ("code", "trade_date", "close")
+    with openDb(dataDir) as p_conn:
+        evaluate_builders.saveYear(p_conn, CODE, date(2026, 3, 31), {"net_sales": 1})
+        p_before = readTables(dataDir, p_columns)
+        p_row = buildStatementRow("1", period_type="FY", sales=Decimal(999))
+        disclosure_store.saveStatements(p_conn, CODE, [p_row], LATER)
+    p_after = readTables(dataDir, p_columns)
+
+    assert {name: p_after[name] for name in p_before} == p_before
+    assert set(p_after) - set(p_before) == NEW_TABLES
+
+
+def test_006_AC_03_01_margins_are_read_back_in_order(dataDir):
+    p_rows = [
+        jquants.MarginRow(day, day, Decimal(300), short)
+        for day, short in ((DAY2, None), (DAY1, Decimal(0)))
+    ]
+    with openDb(dataDir) as p_conn:
+        disclosure_store.saveMargins(p_conn, CODE, p_rows, LATER)
+        p_changed = replace(p_rows[0], short_std=Decimal(5))
+        disclosure_store.saveMargins(p_conn, CODE, [p_changed], LATER)
+
+        assert disclosure_store.loadMargins(p_conn, CODE) == [p_rows[1], p_changed]
+        assert disclosure_store.loadMargins(p_conn, "9433") == []
+
+
+def test_006_SPEC_03_out_of_plan_state_keeps_the_saved_balances(dataDir):
+    p_row = jquants.MarginRow(DAY1, DAY1, Decimal(300), Decimal(200))
+    with openDb(dataDir) as p_conn:
+        disclosure_store.saveMargins(p_conn, CODE, [p_row], LATER)
+        disclosure_store.saveOutOfPlan(p_conn, CODE, disclosure_store.MARGIN, LATER)
+
+        assert disclosure_store.loadMargins(p_conn, CODE) == [p_row]
+        p_states = disclosure_store.loadFetchStates(p_conn, CODE)
+        assert p_states["margin"].state == "契約外"
+
+
+def test_006_SPEC_02_data_without_the_tables_is_read_as_empty(dataDir):
+    with openDb(dataDir) as p_conn:
+        assert disclosure_store.loadStatements(p_conn, CODE) == []
+        assert disclosure_store.loadMargins(p_conn, CODE) == []
+        assert disclosure_store.loadFetchStates(p_conn, CODE) == {}
+        # 読むだけでは表を作らない。
+        assert not listTables(p_conn) & NEW_TABLES
+
+
+def test_006_SPEC_02_stopped_save_changes_nothing(dataDir):
+    p_first = buildStatementRow("1")
+    with openDb(dataDir) as p_conn:
+        disclosure_store.saveStatements(p_conn, CODE, [p_first], LATER)
+        p_rows = [buildStatementRow("2"), buildStatementRow("3", sales="文字")]
+        with pytest.raises(TypeError):
+            disclosure_store.saveStatements(p_conn, CODE, p_rows, LATER)
+
+        assert disclosure_store.loadStatements(p_conn, CODE) == [p_first]
