@@ -1,6 +1,13 @@
 """006: 架空のルールのファイルと、狙った条件になる架空の株価を作る。"""
 
+from datetime import date, timedelta
+from decimal import Decimal
+
+from assethub.data import store
 from assethub.timing import rules
+
+# 架空の株価の最後の日（木曜）。
+LAST_DAY = date(2026, 12, 24)
 
 # spec §3「context/rules-params.yaml に足す項目」。
 TIMING_LINES = {
@@ -72,3 +79,37 @@ def saveTimingContext(x_contextDir, x_changes=None, x_removed=()):
 def buildTimingRules(x_dir, x_changes=None, x_removed=()):
     saveTimingContext(x_dir, x_changes, x_removed)
     return rules.readTimingRules(x_dir)
+
+
+def listDays(x_count, x_last=LAST_DAY):
+    """x_last までの、土日を除いた x_count 日。古い順。"""
+    p_days = []
+    p_day = x_last
+    while len(p_days) < x_count:
+        if p_day.weekday() < 5:
+            p_days.append(p_day)
+        p_day -= timedelta(days=1)
+    return p_days[::-1]
+
+
+def toDecimal(x_value):
+    return None if x_value is None else Decimal(str(x_value))
+
+
+def buildBars(x_closes, x_width=0, x_last=LAST_DAY, x_factors=None):
+    """終値の並びから四本値の並び。高値と安値は、終値から x_width だけ離す。
+
+    終値が None の日は、四本値が全部ない（売買がない）日。
+    x_factors は {何番目の日か: 調整の係数}。ほかの日は 1。
+    """
+    p_width = Decimal(str(x_width))
+    p_bars = []
+    for number, (day, close) in enumerate(
+        zip(listDays(len(x_closes), x_last), x_closes, strict=True)
+    ):
+        p_close = toDecimal(close)
+        p_high = None if p_close is None else p_close + p_width
+        p_low = None if p_close is None else p_close - p_width
+        p_factor = toDecimal((x_factors or {}).get(number, 1))
+        p_bars.append(store.Bar(day, p_close, p_high, p_low, p_close, p_factor))
+    return p_bars

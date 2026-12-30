@@ -29,14 +29,12 @@ def test_006_SPEC_22_numbers_are_read_without_float(tmp_path):
     assert p_rules.versions == {"rules-params.yaml": "3", "rules-sho.md": "3"}
 
 
-def test_006_SPEC_22_repository_files_have_the_approved_values(tmp_path):
-    p_real = rules.readTimingRules(CONTEXT_DIR)
-    p_expected = builders.buildTimingRules(tmp_path)
+def test_006_SPEC_22_repository_files_have_every_item():
+    # 値は利用者が書き換えるので、読めることだけを確かめる。
+    p_rules = rules.readTimingRules(CONTEXT_DIR)
 
-    assert p_real.problems == ()
-    assert p_real.unsupported == ()
-    assert p_real.entries == p_expected.entries
-    assert p_real.versions == {"rules-params.yaml": "3", "rules-sho.md": "3"}
+    assert p_rules.problems == ()
+    assert p_rules.unsupported == ()
     # evaluate は、足した項目を「未対応」に出さない。
     p_evaluateRules = base.readRules(CONTEXT_DIR)
     assert p_evaluateRules.unsupported == ()
