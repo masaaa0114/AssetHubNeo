@@ -10,10 +10,12 @@ from datetime import date
 from decimal import Context, Decimal, localcontext
 
 from assethub.evaluate.rules import RuleValues
-from assethub.timing.bars import PriceSeries
+from assethub.timing.bars import Day, PriceSeries
 from assethub.timing.rules import TimingRules
 
 PRECISION = 28
+# パラボリックの向きを決めるのに要る日数。
+PARABOLIC_NEED = 2
 Values = tuple[Decimal | None, ...]
 
 
@@ -21,7 +23,7 @@ Values = tuple[Decimal | None, ...]
 class Column:
     """1つの指標の列。出せない日は None。"""
 
-    values: Values
+    values: Values | tuple[bool | None, ...]
     # 1つの値を出すのに要る日数。
     need: int
     # その日まで、使う株価が続けてそろっている日数。
@@ -51,13 +53,26 @@ class Indicators:
     rsi: Column | None
     macd: Column | None
     signal: Column | None
+    cloudTop: Column | None
+    cloudBottom: Column | None
+    # パラボリックの線と、その向き（上向きなら True）。
+    sar: Column | None
+    isRising: Column | None
+    # 終値と RSI の山の、日の番号。古い順。
+    closePeaks: tuple[int, ...] | None
+    rsiPeaks: tuple[int, ...] | None
 
 
 def calculate(x_series: PriceSeries, x_rules: TimingRules) -> Indicators:
     p_closes = tuple(day.close for day in x_series.days)
 
-    def build(x_values, x_need):
-        return buildColumn(x_series, x_values, x_need, p_closes)
+    # 高値、安値、終値の全部がある日だけを、それらを使う指標に使う。
+    p_ranges = tuple(
+        None if None in (day.high, day.low, day.close) else day for day in x_series.days
+    )
+
+    def build(x_values, x_need, x_inputs=p_closes):
+        return buildColumn(x_series, x_values, x_need, x_inputs)
 
     with localcontext(Context(prec=PRECISION)):
         p_columns = dict.fromkeys(Indicators.__dataclass_fields__)
@@ -79,6 +94,21 @@ def calculate(x_series: PriceSeries, x_rules: TimingRules) -> Indicators:
             p_columns["signal"] = build(
                 smooth(p_macd, p_macdDays["signal"]), p_slow + p_macdDays["signal"] - 1
             )
+        p_cloudDays = getValues(x_rules, "ichimoku")
+        if p_cloudDays:
+            p_top, p_bottom = calculateCloud(p_ranges, *p_cloudDays.values())
+            p_need = max(p_cloudDays.values()) + p_cloudDays["base"] - 1
+            p_columns["cloudTop"] = build(p_top, p_need, p_ranges)
+            p_columns["cloudBottom"] = build(p_bottom, p_need, p_ranges)
+        p_steps = getValues(x_rules, "parabolic")
+        if p_steps:
+            p_sar, p_isRising = followParabolic(p_ranges, *p_steps.values())
+            p_columns["sar"] = build(p_sar, PARABOLIC_NEED, p_ranges)
+            p_columns["isRising"] = build(p_isRising, PARABOLIC_NEED, p_ranges)
+    for sideDays in getValues(x_rules, "peak").values():
+        p_columns["closePeaks"] = findPeaks(p_closes, sideDays)
+        if p_columns["rsi"] is not None:
+            p_columns["rsiPeaks"] = findPeaks(p_columns["rsi"].values, sideDays)
     return Indicators(**p_columns)
 
 
@@ -180,3 +210,120 @@ def toRsi(x_gain: Decimal, x_loss: Decimal) -> Decimal:
     if x_loss == 0:
         return Decimal(50 if x_gain == 0 else 100)
     return 100 * x_gain / (x_gain + x_loss)
+
+
+def calculateCloud(
+    x_days: Sequence[Day | None], x_conversion: int, x_base: int, x_span: int
+) -> tuple[Values, Values]:
+    """一目の雲の上限と下限。
+
+    先行スパンは、計算した日を1日目として x_base 日目に置く。
+    """
+
+    def findMiddle(x_count):
+        return [
+            None
+            if window is None
+            else (max(day.high for day in window) + min(day.low for day in window)) / 2
+            for window in listWindows(x_days, x_count)
+        ]
+
+    p_tops = []
+    p_bottoms = []
+    for fast, slow, spanB in zip(
+        findMiddle(x_conversion), findMiddle(x_base), findMiddle(x_span), strict=True
+    ):
+        if None in (fast, slow, spanB):
+            p_tops.append(None)
+            p_bottoms.append(None)
+        else:
+            p_spanA = (fast + slow) / 2
+            p_tops.append(max(p_spanA, spanB))
+            p_bottoms.append(min(p_spanA, spanB))
+    p_blank = [None] * (x_base - 1)
+    p_count = len(x_days)
+    return (
+        tuple((p_blank + p_tops)[:p_count]),
+        tuple((p_blank + p_bottoms)[:p_count]),
+    )
+
+
+def followParabolic(
+    x_days: Sequence[Day | None], x_step: Decimal, x_max: Decimal
+) -> tuple[Values, tuple[bool | None, ...]]:
+    """ワイルダーの方法の、線と向き。値がない日で途切れたら、始め直す。
+
+    下向きは、高値と安値、最大と最小を入れ替えて、上向きと同じに計算する。
+    """
+    p_lines = []
+    p_directions = []
+    p_line = p_extreme = p_speed = p_isRising = None
+    # 使える続きの、前の日と前の前の日。
+    p_last = p_beforeLast = None
+    for day in x_days:
+        if day is None or p_last is None:
+            p_line = p_isRising = p_beforeLast = None
+        elif p_line is None:
+            p_isRising = day.close >= p_last.close
+            p_line = getFarSide(p_last, p_isRising)
+            p_extreme = pickBest(
+                p_isRising,
+                getNearSide(p_last, p_isRising),
+                getNearSide(day, p_isRising),
+            )
+            p_speed = x_step
+        else:
+            p_line += p_speed * (p_extreme - p_line)
+            # 線は、前の2日の安値（下向きなら高値）を越えて近づけない。
+            p_line = pickBest(
+                not p_isRising,
+                p_line,
+                getFarSide(p_last, p_isRising),
+                getFarSide(p_beforeLast, p_isRising),
+            )
+            if pickBest(p_isRising, p_line, getFarSide(day, p_isRising)) == p_line:
+                p_isRising = not p_isRising
+                p_line = p_extreme
+                p_extreme = getNearSide(day, p_isRising)
+                p_speed = x_step
+            else:
+                p_newExtreme = pickBest(
+                    p_isRising, p_extreme, getNearSide(day, p_isRising)
+                )
+                if p_newExtreme != p_extreme:
+                    p_extreme = p_newExtreme
+                    p_speed = min(p_speed + x_step, x_max)
+        p_beforeLast, p_last = p_last, day
+        p_lines.append(p_line)
+        p_directions.append(p_isRising)
+    return tuple(p_lines), tuple(p_directions)
+
+
+def getNearSide(x_day: Day, x_isRising: bool) -> Decimal:
+    """向かっている側の値。上向きなら高値。"""
+    return x_day.high if x_isRising else x_day.low
+
+
+def getFarSide(x_day: Day, x_isRising: bool) -> Decimal:
+    return x_day.low if x_isRising else x_day.high
+
+
+def pickBest(x_isRising: bool, *x_values: Decimal) -> Decimal:
+    """向かっている側に、最も進んだ値。"""
+    return max(x_values) if x_isRising else min(x_values)
+
+
+def findPeaks(x_values: Values, x_sideDays: int) -> tuple[int, ...]:
+    """前後 x_sideDays 日を含む中で最高の日の番号。同じ値なら古い日。
+
+    後の日がそろうまでは山としない。
+    """
+    p_peaks = []
+    for index in range(x_sideDays, len(x_values) - x_sideDays):
+        p_before = x_values[index - x_sideDays : index]
+        p_after = x_values[index : index + x_sideDays + 1]
+        if None in p_before or None in p_after:
+            continue
+        if max(p_before) < x_values[index] == max(p_after):
+            p_peaks.append(index)
+    return tuple(p_peaks)
