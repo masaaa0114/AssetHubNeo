@@ -1,0 +1,201 @@
+"""買い時の判定の流れ（plan §1.7）。006-SPEC-06、07、18、24、25。
+
+保存データは読むだけで、通信はしない。鍵を持たないので、`.env` も読まない。
+"""
+
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from assethub import db
+from assethub.clock import Clock
+from assethub.data import disclosure_store, store
+from assethub.evaluate import rules as evaluate_rules
+from assethub.evaluate import saved
+from assethub.evaluate.service import NOT_OPENED, describeUnexpected
+from assethub.timing import (
+    bars,
+    conditions,
+    earnings,
+    guides,
+    indicators,
+    rules,
+    verdict,
+)
+
+NO_RANGES = "高値と安値がまだ取り込まれていない"
+
+
+@dataclass(frozen=True)
+class Deps:
+    dataDir: Path
+    contextDir: Path
+    clock: Clock
+
+
+@dataclass(frozen=True)
+class FailedCompany:
+    code: str
+    # 一覧にない会社は、社名を持たない。
+    name: str | None
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TimedCompany:
+    """1社の結果。"""
+
+    company: store.Company
+    series: bars.PriceSeries
+    # 株価が古いか。日数のルールを使えなければ None。
+    isStale: bool | None
+    indicators: indicators.Indicators
+    conditions: conditions.Conditions
+    verdict: verdict.Verdict
+    priceGuide: guides.PriceGuide
+    targets: tuple[guides.Target, ...]
+    position: guides.Position
+    exitGuide: guides.ExitGuide
+    quarters: tuple[earnings.Quarter, ...]
+    forecasts: tuple[earnings.ForecastYear, ...]
+    # 判定日の株価の、取得元と取得日時。
+    priceSource: str
+    pricedAt: datetime
+    fetchStates: dict[str, disclosure_store.FetchState]
+
+
+@dataclass(frozen=True)
+class TimingRun:
+    startedAt: datetime
+    codes: tuple[str, ...]
+    companies: tuple[TimedCompany, ...]
+    failures: tuple[FailedCompany, ...]
+    rules: rules.TimingRules
+    # 買い方の目安の価格に使う、004 のルール。
+    evaluateRules: evaluate_rules.Rules
+
+
+class CompanyFailure(Exception):
+    """その会社を判定できない。株価を取り込めば直る。"""
+
+
+def runTiming(
+    x_deps: Deps, x_codes: list[str], x_positions: dict[str, guides.Position]
+) -> TimingRun:
+    """指定の順に判定する。同じコードは最初の1回だけ扱う。"""
+    p_codes = tuple(dict.fromkeys(x_codes))
+    p_startedAt = x_deps.clock.now()
+    p_rules = rules.readTimingRules(x_deps.contextDir)
+    p_evaluateRules = evaluate_rules.readRules(x_deps.contextDir)
+    p_companies = []
+    p_failures = []
+    try:
+        # 全社の分を1つの取引で読み、途中で変わらない。閉じると取引も終わる。
+        with closing(db.connectReadOnly(x_deps.dataDir / "assethub.db")) as p_conn:
+            p_conn.execute("BEGIN")
+            p_list = store.load_companies(p_conn)
+            for code in p_codes:
+                p_name = p_list[code].name if code in p_list else None
+                try:
+                    p_companies.append(
+                        judgeCompany(
+                            p_conn,
+                            p_list,
+                            code,
+                            x_positions.get(code, guides.Position()),
+                            p_startedAt,
+                            p_rules,
+                            p_evaluateRules,
+                        )
+                    )
+                except CompanyFailure as p_err:
+                    p_command = f"python -m assethub data fetch {code} で取り込む"
+                    p_reasons = (str(p_err), p_command)
+                    p_failures.append(FailedCompany(code, p_name, p_reasons))
+                except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
+                    p_reasons = (describeUnexpected(p_err),)
+                    p_failures.append(FailedCompany(code, p_name, p_reasons))
+    except sqlite3.Error:
+        p_companies = []
+        p_failures = [FailedCompany(code, None, (NOT_OPENED,)) for code in p_codes]
+    return TimingRun(
+        p_startedAt,
+        p_codes,
+        tuple(p_companies),
+        tuple(p_failures),
+        p_rules,
+        p_evaluateRules,
+    )
+
+
+def judgeCompany(
+    x_conn: sqlite3.Connection,
+    x_companies: dict[str, store.Company],
+    x_code: str,
+    x_position: guides.Position,
+    x_now: datetime,
+    x_rules: rules.TimingRules,
+    x_evaluateRules: evaluate_rules.Rules,
+) -> TimedCompany:
+    if x_code not in x_companies:
+        raise CompanyFailure(saved.NOT_LISTED)
+    p_prices = store.load_prices(x_conn, x_code)
+    if all(price.close is None for price in p_prices):
+        raise CompanyFailure(saved.NO_PRICES)
+    p_bars = store.load_bars(x_conn, x_code)
+    if p_bars is None or all(None in (bar.high, bar.low) for bar in p_bars):
+        raise CompanyFailure(NO_RANGES)
+    p_series = bars.buildSeries(p_bars)
+    p_indicators = indicators.calculate(p_series, x_rules)
+    p_states = disclosure_store.loadFetchStates(x_conn, x_code)
+    p_marginState = p_states.get(disclosure_store.MARGIN)
+    p_conditions = conditions.judgeAll(
+        p_series,
+        p_indicators,
+        disclosure_store.loadMargins(x_conn, x_code),
+        p_marginState is not None
+        and p_marginState.state == disclosure_store.OUT_OF_PLAN,
+        x_rules,
+    )
+    p_statements = disclosure_store.loadStatements(x_conn, x_code)
+    p_judgePrice = next(
+        price for price in reversed(p_prices) if price.trade_date == p_series.judgeDate
+    )
+    return TimedCompany(
+        company=x_companies[x_code],
+        series=p_series,
+        isStale=findStale(p_series, x_now, x_rules),
+        indicators=p_indicators,
+        conditions=p_conditions,
+        verdict=verdict.decide(p_conditions),
+        priceGuide=buildPriceGuide(x_conn, x_companies, x_code, x_evaluateRules),
+        targets=guides.buildTargets(p_series, p_indicators, x_rules),
+        position=x_position,
+        exitGuide=guides.buildExitGuide(x_code, x_position, p_series.close, x_rules),
+        quarters=earnings.buildQuarters(p_statements),
+        forecasts=earnings.buildForecasts(p_statements, x_now.date()),
+        priceSource=p_judgePrice.source,
+        pricedAt=p_judgePrice.fetched_at,
+        fetchStates=p_states,
+    )
+
+
+def findStale(
+    x_series: bars.PriceSeries, x_now: datetime, x_rules: rules.TimingRules
+) -> bool | None:
+    p_entry = x_rules.get("stale_price")
+    if not isinstance(p_entry, evaluate_rules.RuleValues):
+        return None
+    p_overDays = p_entry.values["over_days"]
+    return bars.isStale(x_series.judgeDate, x_now.date(), p_overDays)
+
+
+def buildPriceGuide(x_conn, x_companies, x_code, x_rules) -> guides.PriceGuide:
+    """財務がない会社も、買い時の判定は続ける。"""
+    try:
+        p_saved = saved.loadCompany(x_conn, x_companies, x_code)
+    except saved.CompanyFailure as p_err:
+        return guides.buildMissingPriceGuide(p_err.reasons)
+    return guides.buildPriceGuide(p_saved, x_rules)

@@ -258,4 +258,6 @@ def saveRunCompany(x_dataDir, x_code="8035", x_bars=None, x_sector="電気機器
     """財務と株価があり、価格の目安も出る会社。"""
     with evaluate_builders.openSavedDb(x_dataDir) as p_conn:
         judge_builders.savePricedCompany(p_conn, x_code, x_sector)
+        # 一緒に入る1日分の株価は使わない。
+        p_conn.execute("DELETE FROM price WHERE code = ?", (x_code,))
         saveBars(p_conn, x_code, buildWaveBars() if x_bars is None else x_bars)

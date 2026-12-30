@@ -156,8 +156,7 @@ def test_006_AC_06_02_company_without_prices_names_the_command(tmp_path):
 def test_006_SPEC_06_saved_data_without_the_new_columns_names_the_command(tmp_path):
     p_deps = builders.buildRunDeps(tmp_path)
     builders.saveRunCompany(tmp_path)
-    with evaluate_builders.openSavedDb(tmp_path) as p_conn:
-        test_timing_fetch.dropBarColumns(p_conn)
+    test_timing_fetch.dropBarColumns(tmp_path)
 
     [p_failure] = runTiming(p_deps, CODE).failures
 
