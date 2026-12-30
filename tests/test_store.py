@@ -49,6 +49,10 @@ PLAN_TABLES = {
         (
             "close adj_close adj_factor close_status close_reason adj_close_status"
             " adj_close_reason adj_factor_status adj_factor_reason source fetched_at"
+            " open high low adj_open adj_high adj_low open_status open_reason"
+            " high_status high_reason low_status low_reason adj_open_status"
+            " adj_open_reason adj_high_status adj_high_reason adj_low_status"
+            " adj_low_reason"
         ),
     ),
     "change_log": ("id", "changed_at code item target origin old_value new_value"),
