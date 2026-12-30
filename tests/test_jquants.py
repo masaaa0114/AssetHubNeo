@@ -8,6 +8,7 @@ import pytest
 from builders import (
     buildBar,
     buildCompany,
+    buildMargin,
     buildPage,
     buildStatement,
 )
@@ -315,7 +316,7 @@ def test_006_SPEC_02_number_that_cannot_be_read_is_a_failure(
     assert p_caught.value.reason == "応答の形が想定と違います"
 
 
-@pytest.mark.parametrize("x_name", ["fetch_statements"])
+@pytest.mark.parametrize("x_name", ["fetch_statements", "fetch_margins"])
 def test_006_SPEC_02_out_of_plan_can_be_told_apart(client, fakeOpener, x_name):
     replyError(fakeOpener, 403, messageBody("架空の文言: 契約の対象外"))
 
@@ -332,3 +333,28 @@ def test_006_SPEC_02_invalid_key_is_not_out_of_plan(client, fakeOpener):
         jquants.fetch_statements(client, KEY, "9999")
 
     assert not isinstance(p_caught.value, jquants.OutOfPlanError)
+
+
+def test_006_AC_03_01_margin_balances_are_read_without_general_margin(
+    client, fakeOpener
+):
+    # 週末の時点と日次の時点が混ざる。
+    p_records = [
+        buildMargin("99990", "2026-09-18", 3000.5, 0),
+        buildMargin("99995", "2026-09-18", 1, 1),
+        buildMargin("99990", "2026-12-28", 100, 200, PubDate="2026-12-29"),
+    ]
+    fakeOpener.reply(200, buildPage(p_records))
+
+    p_rows, p_bodies = jquants.fetch_margins(client, KEY, "9999")
+
+    assert p_rows == [
+        jquants.MarginRow(
+            date(2026, 9, 18), date(2026, 9, 18), Decimal("3000.5"), Decimal(0)
+        ),
+        jquants.MarginRow(
+            date(2026, 12, 28), date(2026, 12, 29), Decimal(100), Decimal(200)
+        ),
+    ]
+    assert p_bodies == [buildPage(p_records)]
+    assert calledUrls(fakeOpener) == [f"{BASE_URL}/markets/margin-interest?code=9999"]
