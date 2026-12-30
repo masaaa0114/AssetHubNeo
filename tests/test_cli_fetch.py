@@ -1,5 +1,6 @@
 """命令から結果ファイルまでの通し。"""
 
+import io
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 from builders import (
@@ -49,6 +51,30 @@ FAKE_KEY = "fake key/+|1"
 MASTER_URL = "https://api.jquants.com/v2/equities/master"
 
 
+class DisclosureOpener:
+    """決算と予想、信用残高に答え、ほかの呼び出しは x_opener に渡す。
+
+    answers は {呼び出し先の終わり: (番号, 本文) の一覧}。登録がなければ0件で答える。
+    """
+
+    def __init__(self, x_opener):
+        self.opener = x_opener
+        self.answers = {"/fins/summary": [], "/markets/margin-interest": []}
+        self.requests = []
+
+    def open(self, x_request, timeout=None):
+        for path, replies in self.answers.items():
+            if f"{path}?" in x_request.full_url:
+                self.requests.append(x_request)
+                p_status, p_body = replies.pop(0) if replies else (200, buildPage([]))
+                if p_status == 200:
+                    return FakeResponse(200, p_body, "application/json")
+                raise HTTPError(
+                    x_request.full_url, p_status, "error", {}, io.BytesIO(p_body)
+                )
+        return self.opener.open(x_request, timeout=timeout)
+
+
 def buildDeps(x_clock, x_opener, x_dataDir, x_jquantsKey=FAKE_KEY):
     """偽の時計と通信を使う、命令の部品一式。EDINET の鍵は持たない。"""
     p_settings = config.Settings(
@@ -61,7 +87,8 @@ def buildDeps(x_clock, x_opener, x_dataDir, x_jquantsKey=FAKE_KEY):
         timeout=30,
         data_dir=x_dataDir,
     )
-    return service.Deps(p_settings, x_clock, x_opener, x_clock.sleep, x_clock.monotonic)
+    p_opener = DisclosureOpener(x_opener)
+    return service.Deps(p_settings, x_clock, p_opener, x_clock.sleep, x_clock.monotonic)
 
 
 @pytest.fixture

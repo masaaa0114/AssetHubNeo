@@ -10,7 +10,7 @@ import pytest
 
 from assethub import db
 from assethub.clock import JST
-from assethub.data import disclosure_store, service, store
+from assethub.data import cli, disclosure_store, service, store
 from assethub.evaluate import service as evaluate_service
 from assethub.integrations import jquants
 from assethub.integrations.jquants import PriceRow
@@ -362,3 +362,185 @@ def test_006_SPEC_02_stopped_save_changes_nothing(dataDir):
             disclosure_store.saveStatements(p_conn, CODE, p_rows, LATER)
 
         assert disclosure_store.loadStatements(p_conn, CODE) == [p_first]
+
+
+# ここから、`data fetch` が決算と予想、信用残高を取る流れ。
+OUT_OF_PLAN = (403, b'{"message": "This API is not available on your plan."}')
+STATEMENTS = "/fins/summary"
+MARGINS = "/markets/margin-interest"
+BAR_DAY = "2026-12-21"
+
+
+def answer(x_deps, x_path, *x_replies):
+    x_deps.opener.opener.answers[x_path] += x_replies
+
+
+def answerRows(x_deps, x_path, *x_rows):
+    answer(x_deps, x_path, (200, builders.buildPage(list(x_rows))))
+
+
+def listCalls(x_deps):
+    """決算と予想、信用残高の呼び出し先（証券コードまで）。"""
+    return [
+        request.full_url.removeprefix(jquants.BASE_URL)
+        for request in x_deps.opener.opener.requests
+    ]
+
+
+def replyCompanies(x_opener, *x_codes):
+    """一覧と、それぞれの会社の1日分の株価。"""
+    p_companies = [builders.buildCompany(f"{code}0") for code in x_codes]
+    test_cli_fetch.replyList(x_opener, *p_companies)
+    for code in x_codes:
+        test_cli_fetch.replyPrices(x_opener, code, BAR_DAY)
+
+
+def test_006_AC_02_01_fetch_saves_statements(fetchDeps, fakeOpener, dataDir):
+    replyCompanies(fakeOpener, "8035")
+    answerRows(fetchDeps, STATEMENTS, builders.buildStatement("80350", "1"))
+
+    p_run = service.run_fetch(fetchDeps, ["8035"], False)
+
+    assert p_run.failures == []
+    with openDb(dataDir) as p_conn:
+        [p_row] = disclosure_store.loadStatements(p_conn, "8035")
+    assert (p_row.disc_date, p_row.forecast_sales) == (date(2026, 8, 7), Decimal(4000))
+    p_names = [path.name for path in (dataDir / "raw" / "jquants").iterdir()]
+    assert sum("_statements_8035_1.json" in name for name in p_names) == 1
+    assert sum("_margins_8035_1.json" in name for name in p_names) == 1
+
+
+def test_006_AC_02_02_fetch_keeps_yearly_financials_of_edinet(
+    fetchDeps, fakeOpener, dataDir
+):
+    with openDb(dataDir) as p_conn:
+        evaluate_builders.saveYear(p_conn, "8035", date(2026, 3, 31), {"net_sales": 7})
+    replyCompanies(fakeOpener, "8035")
+    p_record = builders.buildStatement(
+        "80350", "1", CurPerType="FY", CurPerEn="2026-03-31", CurFYEn="2026-03-31"
+    )
+    answerRows(fetchDeps, STATEMENTS, p_record)
+
+    service.run_fetch(fetchDeps, ["8035"], False)
+
+    with openDb(dataDir) as p_conn:
+        [p_year] = store.load_years(p_conn, "8035")
+    assert (p_year.items["net_sales"].value, p_year.source) == (7, "EDINET")
+
+
+def test_006_AC_03_01_fetch_saves_margins(fetchDeps, fakeOpener, dataDir):
+    replyCompanies(fakeOpener, "8035")
+    answerRows(fetchDeps, MARGINS, builders.buildMargin("80350", "2026-12-18"))
+
+    service.run_fetch(fetchDeps, ["8035"], False)
+
+    with openDb(dataDir) as p_conn:
+        [p_row] = disclosure_store.loadMargins(p_conn, "8035")
+    assert (p_row.long_std, p_row.short_std) == (Decimal(3000), Decimal(2000))
+
+
+def test_006_AC_03_02_out_of_plan_margin_does_not_fail_the_company(
+    fetchDeps, fakeOpener, dataDir, capsys
+):
+    replyCompanies(fakeOpener, "8035", "9433")
+    answer(fetchDeps, MARGINS, *[OUT_OF_PLAN] * 4)
+
+    assert cli.main(["fetch", "8035", "9433"], fetchDeps) == 0
+
+    assert "成功2件、失敗0件" in capsys.readouterr().out
+    assert len(readPrices(dataDir, "code")) == 2
+    with openDb(dataDir) as p_conn:
+        for code in ("8035", "9433"):
+            p_states = disclosure_store.loadFetchStates(p_conn, code)
+            assert p_states["margin"].state == "契約外"
+            assert p_states["statement"].state == "取得済み"
+    # 1社目で契約外と分かった口は、2社目では呼ばない。
+    assert listCalls(fetchDeps) == [
+        f"{STATEMENTS}?code=8035",
+        *[f"{MARGINS}?code=8035"] * 4,
+        f"{STATEMENTS}?code=9433",
+    ]
+
+
+def test_006_AC_04_01_three_companies_all_succeed(fetchDeps, fakeOpener, capsys):
+    replyCompanies(fakeOpener, "1301", "8035", "9433")
+
+    assert cli.main(["fetch", "1301", "8035", "9433"], fetchDeps) == 0
+
+    assert "成功3件、失敗0件" in capsys.readouterr().out
+
+
+def test_006_AC_04_02_second_company_fails_and_the_others_are_saved(
+    fetchDeps, fakeOpener, dataDir
+):
+    replyCompanies(fakeOpener, "1301", "8035", "9433")
+    answerRows(fetchDeps, STATEMENTS, builders.buildStatement("13010", "1"))
+    answer(fetchDeps, STATEMENTS, *[(500, b"{}")] * 4)
+    answerRows(fetchDeps, STATEMENTS, builders.buildStatement("94330", "3"))
+    for code in ("1301", "8035", "9433"):
+        answerRows(fetchDeps, MARGINS, builders.buildMargin(f"{code}0", "2026-12-18"))
+
+    p_run = service.run_fetch(fetchDeps, ["1301", "8035", "9433"], False)
+
+    assert [(each.target, each.reason, each.side) for each in p_run.failures] == [
+        ("8035", "J-Quants の取得に失敗（決算と予想）: HTTP 500", "J-Quants")
+    ]
+    with openDb(dataDir) as p_conn:
+        p_counts = [
+            (
+                len(disclosure_store.loadStatements(p_conn, code)),
+                len(disclosure_store.loadMargins(p_conn, code)),
+            )
+            for code in ("1301", "8035", "9433")
+        ]
+    # 決算と予想の失敗で、同じ会社の信用残高と株価を止めない。
+    assert p_counts == [(1, 1), (0, 1), (1, 1)]
+    assert len(readPrices(dataDir, "code")) == 3
+
+
+def test_006_SPEC_04_price_error_does_not_stop_the_other_stages(
+    fetchDeps, fakeOpener, dataDir
+):
+    test_cli_fetch.replyList(fakeOpener, builders.buildCompany("80350"))
+    test_cli_fetch.replyFourTimes(fakeOpener)
+    answerRows(fetchDeps, STATEMENTS, builders.buildStatement("80350", "1"))
+    answer(fetchDeps, MARGINS, *[(500, b"{}")] * 4)
+
+    p_run = service.run_fetch(fetchDeps, ["8035"], False)
+
+    assert [each.reason for each in p_run.failures] == [
+        "J-Quants の取得に失敗: HTTP 500",
+        "J-Quants の取得に失敗（信用残高）: HTTP 500",
+    ]
+    with openDb(dataDir) as p_conn:
+        assert len(disclosure_store.loadStatements(p_conn, "8035")) == 1
+
+
+def test_006_SPEC_04_unexpected_error_of_one_stage_does_not_stop_the_next(
+    fetchDeps, fakeOpener, dataDir, monkeypatch
+):
+    def fail(*x_args):
+        raise RuntimeError("壊れた")
+
+    monkeypatch.setattr(jquants, "fetch_statements", fail)
+    replyCompanies(fakeOpener, "8035")
+
+    p_run = service.run_fetch(fetchDeps, ["8035"], False)
+
+    [p_failure] = p_run.failures
+    assert "予想外のエラー: RuntimeError" in p_failure.reason
+    assert listCalls(fetchDeps) == [f"{MARGINS}?code=8035"]
+
+
+def test_006_SPEC_04_missing_key_is_reported_once_for_a_company(
+    fakeClock, fakeOpener, dataDir
+):
+    p_companies = [jquants.CompanyRow("8035", "架空電機", "電気機器")]
+    test_cli_fetch.saveCompanies(dataDir, fakeClock, p_companies)
+    p_deps = test_cli_fetch.buildDeps(fakeClock, fakeOpener, dataDir, None)
+
+    p_run = service.run_fetch(p_deps, ["8035"], False)
+
+    p_reasons = [each.reason for each in p_run.failures if each.target == "8035"]
+    assert p_reasons.count(service.MISSING_JQUANTS_KEY_REASON) == 1
+    assert p_deps.opener.requests == []
