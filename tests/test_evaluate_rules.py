@@ -541,6 +541,18 @@ def test_005_AC_26_02_items_of_the_judgement_are_left_to_judge(tmp_path, x_isBro
     assert p_rules.problems == ()
 
 
+def test_006_SPEC_22_items_of_the_timing_are_left_to_timing(tmp_path):
+    p_items = "".join(
+        f"{key}: 壊れた値\n"
+        for key in ("timing", "S-302", "S-401", "S-406", "S-407", "S-501", "S-505")
+    )
+
+    p_rules = readText(tmp_path, PARAMS_TEXT + p_items)
+
+    assert p_rules.unsupported == ()
+    assert p_rules.problems == ()
+
+
 @pytest.mark.parametrize("x_value", ["低い", '"0.02"', "2e-2", "未定", "[0.02]"])
 def test_004_AC_29_04_bond_yield_that_is_not_a_number_is_B_501(tmp_path, x_value):
     p_text = changeText("{value: ,", "{value: " + x_value + ",")
