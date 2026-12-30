@@ -1,10 +1,12 @@
 """006: 架空のルールのファイルと、狙った条件になる架空の株価を作る。"""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
 from assethub.data import store
-from assethub.timing import rules
+from assethub.integrations import jquants
+from assethub.timing import bars, indicators, rules
 
 # 架空の株価の最後の日（木曜）。
 LAST_DAY = date(2026, 12, 24)
@@ -113,3 +115,67 @@ def buildBars(x_closes, x_width=0, x_last=LAST_DAY, x_factors=None):
         p_factor = toDecimal((x_factors or {}).get(number, 1))
         p_bars.append(store.Bar(day, p_close, p_high, p_low, p_close, p_factor))
     return p_bars
+
+
+# どの条件にも当てはまらない株価と指標。日を指定して、一部だけを変えて使う。
+NEUTRAL_CLOSE = 102
+NEUTRAL_COLUMNS = {
+    "short": (110, 5),
+    "middle": (100, 25),
+    "long": (90, 75),
+    "center": (100, 25),
+    "sigma": (5, 25),
+    "rsi": (50, 15),
+    "macd": (1, 26),
+    "signal": (2, 34),
+    "cloudTop": (120, 77),
+    "cloudBottom": (80, 77),
+    "sar": (130, 2),
+    "isRising": (False, 2),
+}
+
+
+def fillDays(x_count, x_value, x_changes):
+    """x_changes は {何日前か（判定日は0）: 値}。ほかの日は x_value。"""
+    p_values = [x_value] * x_count
+    for back, value in (x_changes or {}).items():
+        p_values[x_count - 1 - back] = value
+    return p_values
+
+
+def buildPrices(x_changes=None, x_count=300, x_width=0, x_lows=None, x_highs=None):
+    """終値、安値、高値を、何日前かで変えた株価の列。"""
+    p_bars = buildBars(fillDays(x_count, NEUTRAL_CLOSE, x_changes), x_width)
+    for name, changes in (("low", x_lows), ("high", x_highs)):
+        for back, value in (changes or {}).items():
+            p_index = x_count - 1 - back
+            p_bars[p_index] = replace(p_bars[p_index], **{name: toDecimal(value)})
+    return bars.buildSeries(p_bars)
+
+
+def buildIndicators(x_series, x_closePeaks=(), x_rsiPeaks=(), **x_columns):
+    """x_columns は {列の名前: {何日前か: 値} か None（列がない）}。山も何日前か。"""
+    p_count = len(x_series.days)
+    p_columns = {}
+    for name, (value, need) in NEUTRAL_COLUMNS.items():
+        p_changes = x_columns.get(name, {})
+        if p_changes is None:
+            p_columns[name] = None
+            continue
+        p_values = [
+            item if item is None or isinstance(item, bool) else toDecimal(item)
+            for item in fillDays(p_count, value, p_changes)
+        ]
+        p_values[: need - 1] = [None] * min(need - 1, p_count)
+        p_columns[name] = indicators.buildColumn(
+            x_series, p_values, need, x_series.days
+        )
+    return indicators.Indicators(
+        **p_columns,
+        closePeaks=tuple(p_count - 1 - back for back in x_closePeaks),
+        rsiPeaks=tuple(p_count - 1 - back for back in x_rsiPeaks),
+    )
+
+
+def buildMargins(x_long=100, x_short=200, x_date=LAST_DAY):
+    return [jquants.MarginRow(x_date, x_date, toDecimal(x_long), toDecimal(x_short))]
