@@ -320,8 +320,9 @@ def findDeadCross(x_series, x_short: Column, x_line: Column, x_name, x_rules, x_
     """
     p_within = x_rules.get("dead_cross").values["within"]
 
+    # 短期線は、相手の線が出る日には必ず出る。
     def explain(x_back):
-        p_reason = x_line.explain(x_index, x_back) or x_short.explain(x_index, x_back)
+        p_reason = describeLack(x_line.runs, x_index, x_line.need + x_back)
         return f"{describeLine(x_line, x_name)}：{p_reason}"
 
     p_values = ()
@@ -348,3 +349,189 @@ def findDeadCross(x_series, x_short: Column, x_line: Column, x_name, x_rules, x_
 
 def describeLine(x_column: Column, x_name: str) -> str:
     return f"{x_name}（{x_column.need}日）"
+
+
+# S-404
+
+
+@dataclass(frozen=True)
+class Divergence:
+    """終値の山が高くなり、RSI の山が低くなった2つの山。"""
+
+    laterPeak: int
+    # 下値ライン。2つの山の間の最も低い終値。
+    line: Decimal
+    values: tuple[Value, ...]
+
+
+def findDivergence(x_series: PriceSeries, x_indicators: Indicators, x_rules):
+    """判定日までの新しい2つの山のダイバージェンス。(あれば Divergence, 理由)。
+
+    どちらも None なら、確かめられたが、なかった。
+    """
+    p_window = x_rules.get("divergence").values["window"]
+    p_judge = len(x_series.days) - 1
+    p_rsi = x_indicators.rsi
+    p_closes = [day.close for day in x_series.days]
+    p_runs = countRuns(p_closes)
+    # 期間の最も古い日が山かどうかは、その前の日も見て決める。
+    p_need = p_window + x_rules.get("peak").values["side_days"]
+    if p_runs[p_judge] < p_need:
+        return None, describeLack(p_runs, p_judge, p_need)
+    p_peaks = [peak for peak in x_indicators.closePeaks if peak > p_judge - p_window]
+    if len(p_peaks) < 2:
+        return None, None
+    p_first, p_second = p_peaks[-2:]
+    if p_rsi.values[p_first] is None:
+        return None, f"RSI：{p_rsi.explain(p_judge, p_judge - p_first)}"
+    if (
+        p_closes[p_second] <= p_closes[p_first]
+        or p_rsi.values[p_second] >= p_rsi.values[p_first]
+    ):
+        return None, None
+    p_line = min(p_closes[p_first + 1 : p_second])
+    p_values = tuple(
+        value
+        for name, index in (("前", p_first), ("後", p_second))
+        for value in (
+            Value(f"{name}の山の日", x_series.days[index].date, DATE),
+            Value(f"{name}の山の終値", p_closes[index], PRICE),
+            Value(f"{name}の山の RSI", p_rsi.values[index], NUMBER),
+        )
+    )
+    p_values += (Value("下値ライン", p_line, PRICE),)
+    return Divergence(p_second, p_line, p_values), None
+
+
+def judgeDivergence(
+    x_series: PriceSeries, x_indicators: Indicators, x_rules: TimingRules
+) -> Finding:
+    p_id = ("S-404", "ダイバージェンス後の下値ライン割れ")
+    p_stop = stop(*p_id, x_rules, "rsi", "peak", "divergence")
+    if p_stop:
+        return p_stop
+    p_divergence, p_reason = findDivergence(x_series, x_indicators, x_rules)
+    if p_reason:
+        return lack(*p_id, p_reason)
+    if p_divergence is None:
+        return decide(*p_id, False)
+    p_close = x_series.close
+    return decide(
+        *p_id,
+        p_close < p_divergence.line,
+        *p_divergence.values,
+        Value("終値", p_close, PRICE),
+    )
+
+
+# S-503
+
+
+def judgeExit(
+    x_series: PriceSeries, x_indicators: Indicators, x_rules: TimingRules
+) -> tuple[Finding, ...]:
+    """トレンド終了の3つのサイン。「当てはまる」は、サインが出ていること。"""
+    p_ruleId = "S-503"
+    p_signs = (
+        (
+            "ダイバージェンス後の下値ライン割れ",
+            ("rsi", "peak", "divergence"),
+            findLineBreak,
+        ),
+        (
+            "25日線割れとデッドクロス",
+            ("moving_average", "dead_cross"),
+            findMiddleBreak,
+        ),
+        ("上方向のバンドウォークの終わり", ("bollinger", "band_walk"), findWalkEnd),
+    )
+    p_findings = []
+    for label, keys, find in p_signs:
+        p_finding = stop(p_ruleId, label, x_rules, *keys, "signal")
+        if p_finding is None:
+            p_within = x_rules.get("signal").values["within"]
+            p_index, p_values, p_reason = find(
+                x_series, x_indicators, x_rules, p_within
+            )
+            if p_reason:
+                p_finding = lack(p_ruleId, label, p_reason)
+            elif p_index is None:
+                p_finding = decide(p_ruleId, label, False)
+            else:
+                p_date = Value("サインの日", x_series.days[p_index].date, DATE)
+                p_finding = decide(p_ruleId, label, True, p_date, *p_values)
+        p_findings.append(p_finding)
+    return tuple(p_findings)
+
+
+# 次の3つは、(直近 x_within 日の中のサインの日, 値, 確かめられない理由) を返す。
+
+
+def findLineBreak(x_series, x_indicators, x_rules, x_within):
+    p_divergence, p_reason = findDivergence(x_series, x_indicators, x_rules)
+    if p_divergence is None:
+        return None, (), p_reason
+    p_judge = len(x_series.days) - 1
+    for index in range(p_divergence.laterPeak + 1, p_judge + 1):
+        if x_series.days[index].close < p_divergence.line:
+            # 初めて下回った日だけを見る。
+            p_found = index if index > p_judge - x_within else None
+            return p_found, p_divergence.values, None
+    return None, (), None
+
+
+def findMiddleBreak(x_series, x_indicators, x_rules, x_within):
+    p_judge = len(x_series.days) - 1
+    p_firstReason = None
+    # 日ごとの (当否, 値, 理由)。新しい順で、最後は期間の前の日。
+    p_states = []
+    for back in range(x_within + 1):
+        if back > p_judge:
+            p_middle = x_indicators.middle
+            p_reason = describeLack(p_middle.runs, p_judge, p_middle.need + x_within)
+            p_states.append((None, (), p_reason))
+            continue
+        p_states.append(isBelowMiddle(x_series, x_indicators, x_rules, p_judge - back))
+    for back in range(x_within):
+        p_isMet, p_values, p_reason = p_states[back]
+        p_isMetBefore, _, p_reasonBefore = p_states[back + 1]
+        if p_isMet and p_isMetBefore is False:
+            return p_judge - back, p_values, None
+        p_firstReason = p_firstReason or p_reason or p_reasonBefore
+    return None, (), p_firstReason
+
+
+def findWalkEnd(x_series, x_indicators, x_rules, x_within):
+    """バンドウォークの後、終値が内側の線を初めて下回った日。"""
+    p_bandValues = x_rules.get("band_walk").values
+    p_walk = BandWalk(x_series, x_indicators, p_bandValues, 1)
+    p_judge = len(x_series.days) - 1
+    p_isLacking = False
+    for back in range(x_within):
+        p_end = p_judge - back
+        p_isAbove = p_walk.isOutside(p_end, "end_sigma") if p_end >= 0 else None
+        if p_isAbove is None:
+            p_isLacking = True
+        if p_isAbove is not False:
+            continue
+        # 内側の線より上に続けていた間に、バンドウォークの日があったか。
+        p_index = p_end - 1
+        while p_index >= 0 and p_walk.isOutside(p_index, "end_sigma"):
+            p_isWalking = p_walk.isWalking(p_index)
+            if p_isWalking:
+                p_line = p_walk.getLine(p_end, "end_sigma")
+                return (
+                    p_end,
+                    (
+                        Value("バンドウォークの日", x_series.days[p_index].date, DATE),
+                        Value("その日の終値", x_series.days[p_end].close, PRICE),
+                        Value(f"+{p_bandValues['end_sigma']}σ", p_line, PRICE),
+                    ),
+                    None,
+                )
+            if p_isWalking is None:
+                break
+            p_index -= 1
+        if p_index < 0 or p_walk.isOutside(p_index, "end_sigma") is not False:
+            p_isLacking = True
+    return None, (), p_walk.explain(p_judge, x_within) if p_isLacking else None
