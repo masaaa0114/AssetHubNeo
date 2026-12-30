@@ -1,5 +1,5 @@
-version: 2
-updated: 2026-12-25
+version: 3
+updated: 2026-12-30
 common:
   judge_years: 5        # 数える直近の年数
   pass_years: 4         # ○になる年数
@@ -55,3 +55,22 @@ B-451: {required: [BS-14, BS-9, BS-10]}      # 買収基準#3
 B-704: {repay_years_over: 4, debt_ratio_over: 0.80, rising_times: 3}
 B-705: {consecutive_periods: 2}
 B-706: {below: 1.0}
+timing:                 # 買い時の判定で使う日数と設定（006）
+  moving_average: {short: 5, middle: 25, long: 75}
+  bollinger: {days: 25}
+  rsi: {days: 14}
+  macd: {fast: 12, slow: 26, signal: 9}
+  ichimoku: {conversion: 9, base: 26, span: 52}
+  parabolic: {step: 0.02, max: 0.20}
+  band_walk: {window: 5, min_days: 3, sigma: 2, end_sigma: 1}
+  dead_cross: {within: 25}
+  peak: {side_days: 5}
+  divergence: {window: 60}
+  signal: {within: 5}
+  stale_price: {over_days: 7}         # 暦の日数
+S-302: {ratio_below: 1.0, high_months: 12, passed_months: 6}
+S-401: {one_day_drop: 0.05, three_day_drop: 0.10, wait_days: 3}
+S-406: {walk_within: 60, base_days: 10}
+S-407: {gap_days: 3}
+S-501: {sigmas: [2, 3, 4]}
+S-505: {short_loss: 0.08}             # 短期の損切り
