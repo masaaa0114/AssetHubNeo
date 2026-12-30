@@ -11,6 +11,8 @@ import yaml
 from assethub.evaluate import rules as base
 
 RULES_FILE = "rules-sho.md"
+# rules-sho.md の行は「ID、区分、ルール」の3つの欄。
+ROW_CELLS = 3
 # 文を使うルールの番号。
 TEXT_IDS = (
     "S-004",
@@ -96,6 +98,8 @@ class TimingRules:
     versions: dict[str, str | None]
     # 項目の名前（timing の下は、その名前だけ）から、値か、使えない理由。
     entries: dict[str, base.RuleValues | base.RuleProblem | str]
+    # 番号から、rules-sho.md の文。読めない番号は入れない。
+    texts: dict[str, str]
     problems: tuple[base.RuleProblem, ...] = ()
     unsupported: tuple[str, ...] = ()
 
@@ -103,8 +107,17 @@ class TimingRules:
         """RuleValues、RuleProblem、base.UNDECIDED のどれか。知らない名前は KeyError。"""
         return self.entries[x_key]
 
+    def getText(self, x_ruleId):
+        """rules-sho.md の文。読めなければ None。"""
+        return self.texts.get(x_ruleId)
+
     def findStop(self, x_ruleId, *x_keys):
-        """x_ruleId の条件を、項目 x_keys で判定できない (状態, 理由)。できれば None。"""
+        """x_ruleId の条件を、項目 x_keys で判定できない (状態, 理由)。できれば None。
+
+        根拠の文を示せない条件も、判定しない。
+        """
+        if x_ruleId not in self.texts:
+            return UNREADABLE, describeProblem(RULES_FILE, x_ruleId)
         for key in x_keys:
             p_entry = self.get(key)
             if isinstance(p_entry, base.RuleProblem):
@@ -143,20 +156,55 @@ def readTimingRules(x_contextDir):
             base.RuleProblem(base.PARAMS_FILE, "version", base.VERSION_UNREADABLE)
         )
     p_documentVersion = base.readDocumentVersion(x_contextDir / RULES_FILE)
-    if p_documentVersion is None:
+    p_document = base.readText(x_contextDir / RULES_FILE)
+    p_texts, p_textProblems = readTexts(p_document)
+    # ファイルを読めないときは、版の問題を重ねて出さない。
+    if p_documentVersion is None and p_document is not None:
         p_problems.append(
-            base.RuleProblem(RULES_FILE, base.ALL_RULES, base.VERSION_UNREADABLE)
+            base.RuleProblem(RULES_FILE, "version", base.VERSION_UNREADABLE)
         )
+    p_problems += p_textProblems
     p_problems += [
         entry for entry in p_entries.values() if isinstance(entry, base.RuleProblem)
     ]
     return TimingRules(
         versions={base.PARAMS_FILE: p_version, RULES_FILE: p_documentVersion},
         entries=p_entries,
+        texts=p_texts,
         # ファイル全体が読めないときは、同じ問題を1回だけ出す。
         problems=tuple(dict.fromkeys(p_problems)),
         unsupported=tuple(p_unsupported),
     )
+
+
+def readTexts(x_document):
+    """rules-sho.md の表の行から、({番号: 文}, 読めない番号の問題)。"""
+    if x_document is None:
+        return {}, [base.RuleProblem(RULES_FILE, base.ALL_RULES, "ファイルを読めない")]
+    p_rows = {}
+    for line in x_document.splitlines():
+        if line.startswith("|"):
+            p_cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            p_rows.setdefault(p_cells[0], []).append(p_cells)
+    p_texts = {}
+    p_problems = []
+    for ruleId in TEXT_IDS:
+        try:
+            p_texts[ruleId] = pickText(p_rows.get(ruleId, []))
+        except base.Unreadable as p_error:
+            p_problems.append(base.RuleProblem(RULES_FILE, ruleId, str(p_error)))
+    return p_texts, p_problems
+
+
+def pickText(x_rows):
+    if not x_rows:
+        raise base.Unreadable("行がない")
+    if len(x_rows) > 1:
+        raise base.Unreadable("同じ番号の行が2つ以上ある")
+    p_cells = x_rows[0]
+    if len(p_cells) != ROW_CELLS or not p_cells[-1]:
+        raise base.Unreadable("行の形が合わない")
+    return p_cells[-1]
 
 
 def readEntries(x_top, x_repeated, x_unsupported):
