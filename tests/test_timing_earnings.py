@@ -66,6 +66,40 @@ def test_006_SPEC_14_forecast_history_tells_the_direction_and_the_rate():
     assert earnings.describeDocument(p_result.forecasts[0].row) == "業績予想の修正"
 
 
+def test_006_SPEC_14_revision_of_the_half_year_only_is_listed():
+    p_rows = [
+        timing_builders.buildStatement(
+            date(2026, 8, 6), "1Q", FY_END, {"FNP": 105, "FNP2Q": 40}
+        ),
+        timing_builders.buildStatement(
+            date(2026, 9, 24), "2Q", FY_END, {"FNP2Q": 58}, "EarnForecastRevision"
+        ),
+    ]
+
+    p_result = build(p_rows)
+
+    assert [each.change for each in p_result.forecasts] == [earnings.FIRST]
+    assert [each.change for each in p_result.halfForecasts] == [
+        "純利益 上方 45.0％",
+        earnings.FIRST,
+    ]
+
+
+def test_006_SPEC_14_next_year_half_forecast_belongs_to_the_next_year():
+    p_row = timing_builders.buildStatement(
+        date(2026, 5, 12),
+        "FY",
+        date(2026, 3, 31),
+        {"NxFNp2Q": 40, "NxFSales2Q": 700},
+        x_nextFyEnd=FY_END,
+    )
+
+    p_half = build([p_row]).halfForecasts[0]
+
+    assert p_half.fyEnd == FY_END
+    assert [p_half.values[index].value for index in (0, 3)] == [700, 40]
+
+
 def test_006_SPEC_14_downward_revision_from_a_loss_has_no_rate():
     p_rows = [
         timing_builders.buildStatement(day, "1Q", FY_END, {"FOP": value})

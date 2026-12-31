@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from assethub import db
 from assethub.data import store
+from assethub.evaluate import shares
 from assethub.integrations.jquants import MarginRow, StatementRow
 
 SCHEMA = (
@@ -88,6 +89,8 @@ class TimingData:
     margins: tuple[MarginRow, ...] = ()
     # {種類: 最後の取得の結果}。取得したことがなければ、ない。
     states: dict[str, FetchState] = field(default_factory=dict)
+    # 分割・併合。権利落ち日の古い順。
+    splits: tuple[shares.Split, ...] = ()
 
 
 def createTables(x_conn: sqlite3.Connection) -> None:
@@ -109,7 +112,7 @@ def saveStatements(
         for row in x_rows:
             p_new = toNumbersText(row.numbers)
             p_old = p_saved.get(row.disc_no)
-            if p_old is not None and p_old.numbers != row.numbers:
+            if p_old is not None and isChanged(p_old.numbers, row.numbers):
                 store.insertChange(
                     x_conn,
                     p_time,
@@ -139,6 +142,14 @@ def saveStatements(
                 ),
             )
         saveState(x_conn, x_code, STATEMENTS, "", p_time)
+
+
+def isChanged(x_old: dict[str, Decimal], x_new: dict[str, Decimal]) -> bool:
+    """前からある数字が変わったか、消えたか。
+
+    読む項目を増やした後の取り直しで、増えただけの項目は変更に数えない。
+    """
+    return any(x_new.get(key) != value for key, value in x_old.items())
 
 
 def saveMargins(
@@ -203,11 +214,9 @@ def saveState(x_conn, x_code, x_kind, x_reason, x_time) -> None:
 def loadData(x_conn: sqlite3.Connection, x_code: str) -> TimingData:
     """1社の保存データ。取得したことがない種類は空。"""
     p_ranges = store.load_ranges(x_conn, x_code)
-    p_prices = [
-        price
-        for price in store.load_prices(x_conn, x_code)
-        if price.adj_close is not None
-    ]
+    p_rows = store.load_prices(x_conn, x_code)
+    p_prices = [price for price in p_rows if price.adj_close is not None]
+    p_splits = tuple(shares.findSplits(p_rows))
     p_bars = tuple(
         Bar(
             price.trade_date,
@@ -218,7 +227,7 @@ def loadData(x_conn: sqlite3.Connection, x_code: str) -> TimingData:
     )
     p_priceTime = p_prices[-1].fetched_at if p_prices else None
     if not store.hasTable(x_conn, "timing_fetch"):
-        return TimingData(p_bars, p_priceTime)
+        return TimingData(p_bars, p_priceTime, splits=p_splits)
     p_states = x_conn.execute(
         "SELECT kind, reason, fetched_at FROM timing_fetch WHERE code = ?", (x_code,)
     )
@@ -231,6 +240,7 @@ def loadData(x_conn: sqlite3.Connection, x_code: str) -> TimingData:
             kind: FetchState(reason, datetime.fromisoformat(time))
             for kind, reason, time in p_states
         },
+        p_splits,
     )
 
 

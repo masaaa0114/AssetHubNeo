@@ -165,6 +165,7 @@ def buildCompany(x_run: "TimingRun", x_company: "TimedCompany") -> str:
             [f"# {p_judged.name}（{p_judged.code}）今が買い時か"],
             [
                 f"- 実行日時：{company_report.formatTime(x_run.startedAt)}",
+                f"- 株価：{describeClose(p_timing)}",
                 f"- 会社の質と価格：{describeQuality(x_company)}",
                 f"- 今が買い時か：{p_timing.result}",
                 *(f"  - {reason}" for reason in p_timing.reasons),
@@ -192,13 +193,18 @@ def buildCompany(x_run: "TimingRun", x_company: "TimedCompany") -> str:
             ["## 6. 四半期の業績"],
             *buildQuarters(x_company.earnings),
             ["## 7. 会社の予想と修正の履歴"],
-            buildForecasts(x_company.earnings),
+            *buildForecastParts(x_company),
             ["## 8. 心得"],
             [f"- {ruleId}：{x_run.rules.text(ruleId)}" for ruleId in NOTE_IDS],
             ["## 付記 数字の出どころ"],
             buildSources(x_run, x_company),
         ]
     )
+
+
+def describeClose(x_timing: judging.Timing) -> str:
+    p_day = f"（{x_timing.priceDate} の終値）" if x_timing.priceDate else ""
+    return f"{formatFigure(x_timing.close, figures.PRICE)}{p_day}"
 
 
 def buildFindings(x_findings: tuple[judging.Finding, ...]) -> list[str]:
@@ -272,6 +278,9 @@ def buildLevels(x_timing: judging.Timing) -> list[str]:
     )
 
 
+ALREADY_BROKEN = "（終値がすでに下にある。今から買うときの撤退ラインには使えない）"
+
+
 def listExitLines(x_plan: judging.ExitPlan) -> list[tuple[str, str]]:
     """撤退ラインの (見出し, 中身)。"""
     p_lines = []
@@ -280,8 +289,11 @@ def listExitLines(x_plan: judging.ExitPlan) -> list[tuple[str, str]]:
         p_lines.append(("指定した買値", f"{p_price}（{x_plan.purchase.term}）"))
     p_lines.append(("買値からの撤退ライン", formatFigure(x_plan.line, figures.PRICE)))
     p_lines += [
-        (f"根拠にするラインの候補 {label}", formatFigure(price, figures.PRICE))
-        for label, price in x_plan.bases
+        (
+            f"根拠にするラインの候補 {label}",
+            formatFigure(price, figures.PRICE) + (ALREADY_BROKEN if isBroken else ""),
+        )
+        for label, price, isBroken in x_plan.bases
     ]
     if x_plan.advice is not None:
         p_lines.append(("今の状態", x_plan.advice))
@@ -361,14 +373,45 @@ def buildQuarters(x_earnings: earnings.Earnings) -> list[list[str]]:
     return p_blocks
 
 
-def buildForecasts(x_earnings: earnings.Earnings) -> list[str]:
-    if not x_earnings.forecasts:
+def buildForecastParts(x_company: "TimedCompany") -> list[list[str]]:
+    """通期の予想、中間期の予想、1株の金額の注意。"""
+    p_earnings = x_company.earnings
+    return [
+        ["### 通期の予想"],
+        buildForecasts(p_earnings.forecasts, earnings.FORECAST_ITEMS),
+        ["### 中間期（2Q までの累計）の予想"],
+        buildForecasts(p_earnings.halfForecasts, earnings.HALF_ITEMS),
+        *describeSplits(x_company),
+    ]
+
+
+def describeSplits(x_company: "TimedCompany") -> list[list[str]]:
+    """1株の金額は開示の時のまま。分割があれば、比べられないことを書く。"""
+    p_splits = [
+        f"{each.ex_date}に{each.factor.normalize():f}倍"
+        for each in x_company.data.splits
+    ]
+    if not p_splits:
+        return []
+    return [
+        [
+            (
+                "- 注意：1株利益と1株配当は、会社が開示した時の金額のまま。"
+                f"株式の分割・併合（権利落ち日と株数の倍率：{'、'.join(p_splits)}）の"
+                "前後では、そのまま比べられない"
+            )
+        ]
+    ]
+
+
+def buildForecasts(x_forecasts, x_items) -> list[str]:
+    if not x_forecasts:
         return [f"{figures.MISSING}（会社の予想が保存されていない）"]
     p_header = (
         "対象の決算期",
         "開示日",
         "開示の種類",
-        *(item[0] for item in earnings.FORECAST_ITEMS),
+        *(item[0] for item in x_items),
         "前の予想からの変化",
     )
     p_rows = [
@@ -378,13 +421,11 @@ def buildForecasts(x_earnings: earnings.Earnings) -> list[str]:
             earnings.describeDocument(each.row),
             *(
                 markdown.formatFigure(value, item[-1])
-                for item, value in zip(
-                    earnings.FORECAST_ITEMS, each.values, strict=True
-                )
+                for item, value in zip(x_items, each.values, strict=True)
             ),
             each.change,
         )
-        for each in x_earnings.forecasts
+        for each in x_forecasts
     ]
     return markdown.buildTable(p_header, p_rows)
 
