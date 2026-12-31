@@ -7,11 +7,18 @@ from assethub.evaluate import cli as evaluate_cli
 from assethub.evaluate import service as evaluate_service
 from assethub.judge import cli as judge_cli
 from assethub.judge import service as judge_service
+from assethub.timing import cli as timing_cli
 
-COMMANDS = {"data": cli, "evaluate": evaluate_cli, "judge": judge_cli}
+COMMANDS = {
+    "data": cli,
+    "evaluate": evaluate_cli,
+    "judge": judge_cli,
+    "timing": timing_cli,
+}
 USAGE = (
     f"{cli.USAGE}\n        {evaluate_cli.COMMAND_LINE}"
     f"\n        {judge_cli.COMMAND_LINE}"
+    f"\n        {timing_cli.COMMAND_LINE}"
 )
 
 

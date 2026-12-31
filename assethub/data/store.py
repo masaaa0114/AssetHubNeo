@@ -31,6 +31,16 @@ PRICE_COLUMNS = (
     "fetched_at",
 )
 
+RANGE_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS price_range (
+        code TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        adj_high TEXT,
+        adj_low TEXT,
+        PRIMARY KEY (code, trade_date)
+    )
+"""
+
 
 @dataclass(frozen=True)
 class Company:
@@ -126,6 +136,59 @@ def save_prices(
                     p_fetchedAt,
                 ),
             )
+        saveRanges(x_conn, x_code, x_prices)
+
+
+def saveRanges(
+    x_conn: sqlite3.Connection, x_code: str, x_prices: Sequence[PriceRow]
+) -> None:
+    """調整後の高値と安値を保存する。取引の中で呼ぶ（006-SPEC-02）。
+
+    今ある表は変えず、表の版も上げない。値が1つもなければ表も作らない。
+    """
+    p_rows = [
+        (
+            x_code,
+            row.trade_date.isoformat(),
+            toText(row.adj_high),
+            toText(row.adj_low),
+        )
+        for row in x_prices
+    ]
+    if not any(high or low for _, _, high, low in p_rows):
+        return
+    x_conn.execute(RANGE_SCHEMA)
+    x_conn.executemany(
+        "INSERT INTO price_range (code, trade_date, adj_high, adj_low)"
+        " VALUES (?, ?, ?, ?) ON CONFLICT (code, trade_date) DO UPDATE SET"
+        " adj_high = excluded.adj_high, adj_low = excluded.adj_low",
+        p_rows,
+    )
+
+
+def load_ranges(
+    x_conn: sqlite3.Connection, x_code: str
+) -> dict[date, tuple[Decimal | None, Decimal | None]]:
+    """{取引日: (調整後の高値, 調整後の安値)}。表がなければ空。"""
+    if not hasTable(x_conn, "price_range"):
+        return {}
+    p_rows = x_conn.execute(
+        "SELECT trade_date, adj_high, adj_low FROM price_range WHERE code = ?",
+        (x_code,),
+    )
+    return {
+        date.fromisoformat(day): tuple(
+            None if text is None else Decimal(text) for text in (high, low)
+        )
+        for day, high, low in p_rows
+    }
+
+
+def hasTable(x_conn: sqlite3.Connection, x_name: str) -> bool:
+    p_row = x_conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (x_name,)
+    ).fetchone()
+    return p_row is not None
 
 
 def logPriceChanges(
