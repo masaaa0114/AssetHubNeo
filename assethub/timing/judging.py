@@ -577,6 +577,7 @@ def describeAge(x_days: int) -> str:
 def judgeStrongSign(x_chart: Chart) -> tuple[bool, str]:
     """RSI と MACD がほぼ同時に出たか、狭いバンドが急に広がった初動。"""
     p_gap = x_chart.rules.number("S-407", "gap_days")
+    p_fresh = x_chart.rules.number("S-407", "fresh_days")
     p_narrow = x_chart.rules.number("S-407", "narrow_days")
     p_ratio = x_chart.rules.number("S-407", "expand_ratio")
     p_days = x_chart.rules.period("pivot_days")
@@ -588,7 +589,7 @@ def judgeStrongSign(x_chart: Chart) -> tuple[bool, str]:
         for golden in technical.findCross(p_macd, p_signal, x_isUp=True)
         for each in p_breaks
         if abs(each.index - golden) <= p_gap
-        and x_chart.isRecent(min(each.index, golden))
+        and x_chart.last - max(each.index, golden) <= p_fresh
     ]
     # サインの後に MACD が下へ戻っていれば、消えたとみなす。
     if p_pairs and x_chart.latest(p_macd) > x_chart.latest(p_signal):
@@ -619,7 +620,9 @@ def judgeStrongSign(x_chart: Chart) -> tuple[bool, str]:
             f"直近{p_narrow}日で最も狭いバンドが、{p_within}日以内に"
             f"{formatTimes(p_widths[-1] / p_least)}に広がった"
         )
-    return False, "RSI と MACD の同時のサインも、バンドの急拡大もない"
+    return False, (
+        f"直近{p_fresh}営業日に RSI と MACD の同時のサインがなく、バンドの急拡大もない"
+    )
 
 
 # 利確・撤退

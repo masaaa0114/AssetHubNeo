@@ -54,6 +54,7 @@ RULE_FIELDS = {
     "S-406": {"calm_days": base.POSITIVE},
     "S-407": {
         "gap_days": base.COUNT,
+        "fresh_days": base.POSITIVE,
         "narrow_days": base.POSITIVE,
         "expand_ratio": base.RATIO,
     },
