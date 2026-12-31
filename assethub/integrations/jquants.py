@@ -1,6 +1,10 @@
-"""J-Quants API V2 の上場企業の一覧と日次の株価の取得（002-SPEC-29）。"""
+"""J-Quants API V2 の取得。
+
+上場企業の一覧と日次の株価（002-SPEC-29）、決算の要約と信用残高（006-SPEC-02〜04）。
+"""
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -15,6 +19,11 @@ BASE_URL = "https://api.jquants.com/v2"
 INVALID_KEY_MESSAGE = "The incoming api key is invalid or expired."
 OUT_OF_PLAN_REASON = "プランの範囲外（HTTP 403）"
 BAD_FORMAT_REASON = "応答の形が想定と違います"
+NUMBER_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
+class OutOfPlan(Exception):
+    """プランの範囲外。何度呼んでも同じなので、再試行しない。"""
 
 
 @dataclass(frozen=True)
@@ -32,6 +41,57 @@ class PriceRow:
     close: Decimal | None
     adj_close: Decimal | None
     adj_factor: Decimal | None
+    # 調整後の高値と安値（006-SPEC-02）。
+    adj_high: Decimal | None = None
+    adj_low: Decimal | None = None
+
+
+# 決算の要約から残す数字。応答の項目の名前のまま使う（FNP と NxFNp は公式の綴り）。
+STATEMENT_NUMBERS = (
+    "Sales",
+    "OP",
+    "OdP",
+    "NP",
+    "EPS",
+    "DivAnn",
+    "FSales",
+    "FOP",
+    "FOdP",
+    "FNP",
+    "FEPS",
+    "FDivAnn",
+    "NxFSales",
+    "NxFOP",
+    "NxFOdP",
+    "NxFNp",
+    "NxFEPS",
+    "NxFDivAnn",
+)
+
+
+@dataclass(frozen=True)
+class StatementRow:
+    """開示1件。numbers は値のある項目だけ（四半期の数字は期首からの累計）。"""
+
+    disc_no: str
+    disc_date: date
+    disc_time: str
+    doc_type: str
+    # 1Q、2Q、3Q、FY など。
+    period_type: str
+    period_end: date | None
+    fy_end: date | None
+    next_fy_end: date | None
+    numbers: dict[str, Decimal]
+
+
+@dataclass(frozen=True)
+class MarginRow:
+    """1つの申込日の制度信用の残高（株数）。"""
+
+    margin_date: date
+    std_long: Decimal | None
+    std_short: Decimal | None
 
 
 def fetch_companies(
@@ -50,14 +110,44 @@ def fetch_prices(
     return fetchAll(x_client, x_key, "/equities/bars/daily", p_params, p_parse)
 
 
+def fetch_statements(
+    x_client: HttpClient, x_key: str, x_code: str
+) -> tuple[list[StatementRow], list[bytes]]:
+    """1社の決算短信と予想の修正の要約と、生の応答。"""
+    p_parse = partial(parseStatement, x_code=x_code)
+    return fetchAll(x_client, x_key, "/fins/summary", {"code": x_code}, p_parse)
+
+
+def fetch_margins(
+    x_client: HttpClient, x_key: str, x_code: str
+) -> tuple[list[MarginRow], list[bytes]]:
+    """1社の信用取引残高と、生の応答。プランの範囲外は、すぐに失敗にする。"""
+    p_parse = partial(parseMargin, x_code=x_code)
+    try:
+        return fetchAll(
+            x_client,
+            x_key,
+            "/markets/margin-interest",
+            {"code": x_code},
+            p_parse,
+            x_isOptional=True,
+        )
+    except OutOfPlan:
+        raise FetchError(OUT_OF_PLAN_REASON) from None
+
+
 def fetchAll[T](
     x_client: HttpClient,
     x_key: str,
     x_path: str,
     x_params: dict[str, str],
     x_parse: Callable[[dict], T | None],
+    x_isOptional: bool = False,
 ) -> tuple[list[T], list[bytes]]:
-    """続きがなくなるまで取る。x_parse が None を返した行は使わない。"""
+    """続きがなくなるまで取る。x_parse が None を返した行は使わない。
+
+    x_isOptional なら、プランの範囲外のときに OutOfPlan を出す。
+    """
     p_rows = []
     p_bodies = []
     p_params = dict(x_params)
@@ -65,7 +155,9 @@ def fetchAll[T](
         p_url = BASE_URL + x_path
         if p_params:
             p_url += "?" + urlencode(p_params)
-        p_pageRows, p_nextKey, p_body = fetchPage(x_client, p_url, x_key, x_parse)
+        p_pageRows, p_nextKey, p_body = fetchPage(
+            x_client, p_url, x_key, x_parse, x_isOptional
+        )
         p_rows.extend(p_pageRows)
         p_bodies.append(p_body)
         if p_nextKey is None:
@@ -78,6 +170,7 @@ def fetchPage[T](
     x_url: str,
     x_key: str,
     x_parse: Callable[[dict], T | None],
+    x_isOptional: bool,
 ) -> tuple[list[T], str | None, bytes]:
     """1頁の行、続きの鍵、生の応答。読み取りの失敗も再試行する。"""
     p_pages = []
@@ -86,6 +179,8 @@ def fetchPage[T](
         if 200 <= x_response.status < 300:
             p_pages.append(parsePage(x_response.body, x_parse))
         elif isOutOfPlan(x_response):
+            if x_isOptional:
+                raise OutOfPlan
             raise FetchError(OUT_OF_PLAN_REASON)
 
     p_response = x_client.get(x_url, {"x-api-key": x_key}, checkResponse)
@@ -125,7 +220,55 @@ def parsePrice(x_record: dict, x_code: str) -> PriceRow | None:
         readNumber(x_record["C"]),
         readNumber(x_record["AdjC"]),
         readNumber(x_record["AdjFactor"]),
+        readNumber(x_record.get("AdjH")),
+        readNumber(x_record.get("AdjL")),
     )
+
+
+def parseStatement(x_record: dict, x_code: str) -> StatementRow | None:
+    if x_record["Code"] != f"{x_code}0":
+        return None
+    p_numbers = {key: readText(x_record.get(key)) for key in STATEMENT_NUMBERS}
+    return StatementRow(
+        str(x_record["DiscNo"]),
+        date.fromisoformat(x_record["DiscDate"]),
+        x_record.get("DiscTime") or "",
+        x_record["DocType"],
+        x_record["CurPerType"],
+        readDate(x_record.get("CurPerEn")),
+        readDate(x_record.get("CurFYEn")),
+        readDate(x_record.get("NxtFYEn")),
+        {key: value for key, value in p_numbers.items() if value is not None},
+    )
+
+
+def parseMargin(x_record: dict, x_code: str) -> MarginRow | None:
+    if x_record["Code"] != f"{x_code}0":
+        return None
+    return MarginRow(
+        date.fromisoformat(x_record["Date"]),
+        readText(x_record["LongStdVol"]),
+        readText(x_record["ShrtStdVol"]),
+    )
+
+
+def readDate(x_value: str | None) -> date | None:
+    return date.fromisoformat(x_value) if x_value else None
+
+
+def readText(x_value: object) -> Decimal | None:
+    """文字か数値で書かれた数。空の文字と null は None。
+
+    決算の要約の数字は文字で返る。数でない文字は受け付けない。
+    """
+    if not isinstance(x_value, str):
+        return readNumber(x_value)
+    if not x_value.strip():
+        return None
+    p_number = Decimal(x_value) if NUMBER_TEXT.fullmatch(x_value) else None
+    if p_number is None:
+        raise ValueError("数値ではありません")
+    return p_number
 
 
 def readNumber(x_value: object) -> Decimal | None:
