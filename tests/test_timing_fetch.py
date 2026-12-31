@@ -629,3 +629,26 @@ def test_006_SPEC_04_keys_do_not_appear_in_output(
     ]
     assert len(p_texts) == 2
     assert all(p_key not in text for text in (p_output, *p_texts))
+
+
+HALF_COLUMNS = [
+    f"{prefix}half_forecast_{name}"
+    for prefix in ("", "next_")
+    for name in ("sales", "operating_income", "ordinary_income", "net_income")
+]
+
+
+def test_006_SPEC_02_half_year_columns_are_added_to_the_saved_statements(dataDir):
+    p_old = buildStatementRow("1", date(2026, 5, 11))
+    p_values = {name: Decimal(index) for index, name in enumerate(HALF_COLUMNS)}
+    p_new = buildStatementRow("2", **p_values)
+    with openDb(dataDir) as p_conn:
+        disclosure_store.saveStatements(p_conn, CODE, [p_old], LATER)
+        # 半期の予想を読む前の版が作った表に戻す。
+        for column in HALF_COLUMNS:
+            p_conn.execute(f"ALTER TABLE statement DROP COLUMN {column}")
+
+        assert disclosure_store.loadStatements(p_conn, CODE) == [p_old]
+        disclosure_store.saveStatements(p_conn, CODE, [p_new], LATER)
+
+        assert disclosure_store.loadStatements(p_conn, CODE) == [p_old, p_new]

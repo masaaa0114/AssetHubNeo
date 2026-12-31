@@ -22,7 +22,7 @@
 | 取るもの | 口 | 使う項目 |
 | --- | --- | --- |
 | 株価 | `/equities/bars/daily`（今と同じ） | `O` `H` `L` と `AdjO` `AdjH` `AdjL` を足して読む |
-| 決算と予想 | `/fins/summary` | `DiscNo` `DiscDate` `DiscTime` `DocType` `CurPerType` `CurPerSt` `CurPerEn` `CurFYSt` `CurFYEn` `NxtFYEn`、累計 `Sales` `OP` `OdP` `NP`、通期の予想 `FSales` `FOP` `FOdP` `FNP`、来期の予想 `NxFSales` `NxFOP` `NxFOdP` `NxFNp`（最後だけ `p` が小文字） |
+| 決算と予想 | `/fins/summary` | `DiscNo` `DiscDate` `DiscTime` `DocType` `CurPerType` `CurPerSt` `CurPerEn` `CurFYSt` `CurFYEn` `NxtFYEn`、累計 `Sales` `OP` `OdP` `NP`、通期の予想 `FSales` `FOP` `FOdP` `FNP`、来期の予想 `NxFSales` `NxFOP` `NxFOdP` `NxFNp`（最後だけ `p` が小文字）、半期の予想は、それぞれの名前の後ろに `2Q`（`FSales2Q`、`NxFNp2Q` など） |
 | 信用残高 | `/markets/margin-interest` | `Date` `PubDate` `LongStdVol`（制度信用の買い残）`ShrtStdVol`（制度信用の売り残） |
 
 - **信用残高は、2026-09-25 の分から日次**で、それより前は週末の時点だけです。仕様の「週末残高」は日次も含むものとして扱い、判定日以前で最も新しい時点を使います。
@@ -129,7 +129,7 @@
 | `disclosure_store.loadStatements`、`loadMargins`、`loadFetchStates` | 関数 | `(x_conn, x_code)`。表がなければ空 | 006-SPEC-02、006-SPEC-03、006-SPEC-20、006-SPEC-21 |
 | `bars.buildSeries` | 関数 | `(x_bars) -> PriceSeries`（`days: tuple[Day, ...]`、`judgeDate`、`close`）。値は判定日の単位 | 006-SPEC-07、006-SPEC-08 |
 | `indicators.calculate` | 関数 | `(x_series, x_rules) -> Indicators`。各指標は日と同じ長さの列で、出せない日は None | 006-SPEC-08 |
-| `Finding` | 型 | `ruleId, label, status, values: tuple[tuple[str, Decimal \| date], ...], reason` | 006-SPEC-09 |
+| `Finding` | 型 | `ruleId, label, status, values: tuple[Value, ...], reason`。`Value` は `name, value, unit`（単位は表示の桁を決める） | 006-SPEC-09 |
 | `Finding.status` | 値 | `当てはまる`、`当てはまらない`、`データ不足`、`計算できない`、`未定`、`ルールを読み取れない` | 006-SPEC-09、006-SPEC-10、006-SPEC-23 |
 | `conditions.judgeAll` | 関数 | `(x_series, x_indicators, x_margin, x_rules) -> Conditions`（`supply` 3つ、`crash`、`avoid` 4つ、`entry` 2つ、`exit` 3つ） | 006-SPEC-09、006-SPEC-14 |
 | `verdict.decide` | 関数 | `(x_conditions) -> Verdict`（`kind, reasons: tuple[Finding, ...], note`） | 006-SPEC-10、006-SPEC-11 |
@@ -177,7 +177,7 @@ flowchart TD
 | 表 | 変更 |
 | --- | --- |
 | `price` | 列を18足す（§2.5）。今ある行は空で、次の `data fetch` で、応答にある日だけ入る |
-| `statement`（新規） | `disc_no` を主キーにする。`code`、`disc_date`、`disc_time`、`doc_type`、`period_type`、`period_start`、`period_end`、`fy_end`、`next_fy_end`、累計・予想・来期の予想の各4項目（文字で持つ10進の数）、`source`、`fetched_at` |
+| `statement`（新規） | `disc_no` を主キーにする。`code`、`disc_date`、`disc_time`、`doc_type`、`period_type`、`period_start`、`period_end`、`fy_end`、`next_fy_end`、累計・通期の予想・来期の通期の予想・半期の予想・来期の半期の予想の各4項目（文字で持つ10進の数）。半期の8列がない表には、保存のときに足す、`source`、`fetched_at` |
 | `margin_balance`（新規） | `code` と `balance_date` を主キーにする。`published_date`、`long_std`、`short_std`、`source`、`fetched_at` |
 | `jquants_fetch_state`（新規） | `code` と `kind`（`statement`、`margin`）を主キーにする。`state`（取得済み、契約外）、`fetched_at` |
 
@@ -258,6 +258,7 @@ flowchart TD
 | 2026-12-30 | 信用残高は日次と週末の両方の時点を扱う | 2026-09-25 から日次になった。仕様は「時点ごとに保存」なので振る舞いは変わらない | AI |
 | 2026-12-30 | 計画を承認 | 会話で「承認してタスク分けに進む」と回答 | 人 |
 | 2026-12-30 | 書類の種類は `DocType` で見分け、配当予想の修正を業績予想の履歴に使わない | 本物の応答で、修正の公表も期間の種類が「FY」、業績の欄が空だった。却下：`CurPerType` と空の欄だけで判断する（通期の決算の抜けや、予想の取り下げと誤る） | AI |
+| 2026-12-31 | 半期の予想の表には、第2四半期の決算より後の公表を入れない | 半期が終わると応答の欄が空になり、取り下げと区別できない。却下：空の欄を「予想なしに変わった」と出す | AI |
 <!-- /EDIT:decision-log -->
 
 ## 7. 質問の記録

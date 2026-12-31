@@ -297,3 +297,69 @@ def test_006_SPEC_21_only_the_latest_three_years_are_shown():
     [p_entry] = p_years[0].entries
     # 期間より前の予想は出さないが、変わったかどうかは比べる。
     assert (p_entry.discDate, p_entry.items[1].before) == (date(2023, 12, 25), 700)
+
+
+HALF_LABEL = "2027年3月期 第2四半期累計（半期）"
+
+
+def buildHalf(x_date, x_operating, x_docType=f"1Q{JAPAN}", x_type="1Q", **x_values):
+    p_values = {"FSales2Q": 1900, "FOP2Q": x_operating, "FOdP2Q": 410, "FNP2Q": 280}
+    return buildRow(x_date, x_docType, x_type, FY, **(p_values | x_values))
+
+
+def test_006_AC_26_03_half_year_forecast_is_shown_without_a_full_year_forecast():
+    p_results = buildRow(
+        date(2026, 4, 30),
+        f"FY{JAPAN}",
+        "FY",
+        date(2026, 3, 31),
+        NxtFYEn="2027-03-31",
+        NxFSales2Q=1800,
+        NxFOP2Q=380,
+        NxFOdP2Q=400,
+        NxFNp2Q=270,
+    )
+    p_rows = [p_results, buildHalf(date(2026, 7, 30), 390)]
+
+    [p_half] = earnings.buildForecasts(p_rows, TODAY)
+
+    assert p_half.label == HALF_LABEL
+    p_first, p_second = p_half.entries
+    assert p_first.discDate == date(2026, 4, 30)
+    assert [item.value for item in p_first.items] == [1800, 380, 400, 270]
+    assert p_second.discDate == date(2026, 7, 30)
+    assert [item.value for item in p_second.items] == [1900, 390, 410, 280]
+    p_operating = p_second.items[1]
+    assert (p_operating.before, p_operating.difference) == (380, 10)
+
+
+def test_006_AC_26_04_half_year_results_are_not_a_withdrawal():
+    p_full = {"FSales": 4000, "FOP": 800, "FOdP": 820, "FNP": 560}
+    p_rows = [
+        buildHalf(date(2026, 7, 30), 390, **p_full),
+        buildHalf(date(2026, 10, 10), 400, FORECAST_REVISION, "FY", **p_full),
+        buildRow(date(2026, 10, 30), f"2Q{JAPAN}", "2Q", FY, **p_full),
+        # 半期が終わった後の修正は、半期の欄が空になる。
+        buildRow(date(2026, 12, 1), FORECAST_REVISION, "FY", FY, **p_full),
+    ]
+
+    p_year, p_half = earnings.buildForecasts(p_rows, TODAY)
+
+    assert (p_year.label, len(p_year.entries)) == ("2027年3月期", 4)
+    assert p_half.label == HALF_LABEL
+    assert [each.discDate for each in p_half.entries] == [
+        date(2026, 7, 30),
+        date(2026, 10, 10),
+    ]
+
+
+def test_006_SPEC_21_withdrawn_half_year_forecast_is_a_change():
+    p_empty = dict.fromkeys(("FSales2Q", "FOdP2Q", "FNP2Q"), "")
+    p_rows = [
+        buildHalf(date(2026, 7, 30), 390),
+        buildHalf(date(2026, 9, 1), "", FORECAST_REVISION, "FY", **p_empty),
+    ]
+
+    [p_half] = earnings.buildForecasts(p_rows, TODAY)
+
+    assert all(item.isChanged for item in p_half.entries[-1].items)

@@ -505,6 +505,14 @@ def buildStatement(x_code, x_number, x_date="2026-08-07", **x_overrides):
         "NxFOP": "",
         "NxFOdP": "",
         "NxFNp": "",
+        "FSales2Q": "",
+        "FOP2Q": "",
+        "FOdP2Q": "",
+        "FNP2Q": "",
+        "NxFSales2Q": "",
+        "NxFOP2Q": "",
+        "NxFOdP2Q": "",
+        "NxFNp2Q": "",
     }
     p_record.update(x_overrides)
     return p_record

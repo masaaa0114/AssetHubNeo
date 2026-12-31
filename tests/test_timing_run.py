@@ -811,3 +811,24 @@ def test_006_SPEC_24_keys_do_not_appear_in_the_results(tmp_path, monkeypatch, ca
     p_files = readFiles(listFolders(tmp_path)[0]).values()
     p_texts = [p_output, readLogs(tmp_path), *(each.decode() for each in p_files)]
     assert all(p_key not in text for text in p_texts)
+
+
+def test_006_AC_26_03_half_year_forecast_has_its_own_table(tmp_path):
+    p_deps = builders.buildRunDeps(tmp_path)
+    builders.saveRunCompany(tmp_path)
+    p_half = {"FSales2Q": "1900000000", "FOP2Q": "431000000"}
+    p_noForecast = dict.fromkeys(("FSales", "FOP", "FOdP", "FNP"), "")
+    saveStatements(
+        tmp_path,
+        fetch_builders.buildStatement("80350", "1", **(p_noForecast | p_half)),
+    )
+
+    p_section = getSection(
+        buildReport(tmp_path, p_deps), "## 6. 会社の予想の履歴"
+    ).splitlines()
+
+    assert "### 2027年3月期 第2四半期累計（半期）" in p_section
+    assert (
+        "| 2026-08-07 | 第1四半期の決算 | 1,900百万円 | 431百万円 "
+        "| 予想なし | 予想なし |"
+    ) in p_section
