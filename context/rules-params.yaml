@@ -85,4 +85,4 @@ S-404: {within_days: 60}                             # 案: ダイバージェ�
 S-406: {calm_days: 5}                                # 案: 日柄調整とみなす、最後に触れてからの営業日数
 S-407: {gap_days: 3, narrow_days: 60, expand_ratio: 1.5}  # 案: 「ほぼ同時」の営業日数、狭さを比べる営業日数、急拡大の倍率
 S-501: {sigma_from: 2, sigma_to: 4, round_divisions: 2}   # 案: round_divisions（節目は、株価の桁の大きさ÷2 ごと）
-S-505: {short_loss: 未定}                            # 短期の損切り。例: 買値から −8% なら 0.08。自分で決める
+S-505: {short_loss: 0.08}                            # 短期の損切り。買値から −8%（2026-12-31 に利用者が決めた）

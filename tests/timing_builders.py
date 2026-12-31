@@ -1,5 +1,6 @@
 """006、007: 架空の株価、決算の要約、信用残高を保存する道具。"""
 
+import re
 import shutil
 from contextlib import closing
 from datetime import date, timedelta
@@ -19,10 +20,14 @@ LAST_DAY = date(2026, 12, 24)
 
 
 def copyContext(x_dir, x_changes=None):
-    """本物のルールのファイルを写す。x_changes は {元の文字: 書き換える文字}。"""
+    """本物のルールのファイルを写す。x_changes は {元の文字: 書き換える文字}。
+
+    短期の損切りの割合は、利用者が変えてもテストが変わらないように「未定」にする。
+    """
     shutil.copytree(CONTEXT_DIR, x_dir)
     p_path = x_dir / "rules-params.yaml"
     p_text = p_path.read_text(encoding="utf-8")
+    p_text = re.sub(r"short_loss: [^}]+", "short_loss: 未定", p_text)
     for old, new in (x_changes or {}).items():
         assert p_text.count(old) == 1, old
         p_text = p_text.replace(old, new)
