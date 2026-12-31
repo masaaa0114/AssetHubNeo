@@ -81,8 +81,8 @@ class ExitPlan:
     purchase: Purchase | None
     # 買値から計算したライン。
     line: figures.Figure
-    # 根拠にしたラインの候補。(名前, 値)。
-    bases: tuple[tuple[str, figures.Figure], ...]
+    # 根拠にしたラインの候補。(名前, 値, 終値がもう下にあるか)。
+    bases: tuple[tuple[str, figures.Figure, bool], ...]
     # 指定と今の状態から言えること。
     advice: str | None
 
@@ -569,9 +569,15 @@ def judgeRecovery(x_chart: Chart) -> tuple[bool, str]:
     )
 
 
+def describeAge(x_days: int) -> str:
+    """サインが出てから何営業日たったか。"""
+    return f"出てから{x_days}営業日" if x_days else "最新の取引日に出た"
+
+
 def judgeStrongSign(x_chart: Chart) -> tuple[bool, str]:
     """RSI と MACD がほぼ同時に出たか、狭いバンドが急に広がった初動。"""
     p_gap = x_chart.rules.number("S-407", "gap_days")
+    p_fresh = x_chart.rules.number("S-407", "fresh_days")
     p_narrow = x_chart.rules.number("S-407", "narrow_days")
     p_ratio = x_chart.rules.number("S-407", "expand_ratio")
     p_days = x_chart.rules.period("pivot_days")
@@ -583,14 +589,15 @@ def judgeStrongSign(x_chart: Chart) -> tuple[bool, str]:
         for golden in technical.findCross(p_macd, p_signal, x_isUp=True)
         for each in p_breaks
         if abs(each.index - golden) <= p_gap
-        and x_chart.isRecent(min(each.index, golden))
+        and x_chart.last - max(each.index, golden) <= p_fresh
     ]
     # サインの後に MACD が下へ戻っていれば、消えたとみなす。
     if p_pairs and x_chart.latest(p_macd) > x_chart.latest(p_signal):
         p_break, p_golden = p_pairs[-1]
         return True, (
             f"RSI の上値ライン抜け {x_chart.dayText(p_break)}、"
-            f"MACD のゴールデンクロス {x_chart.dayText(p_golden)}"
+            f"MACD のゴールデンクロス {x_chart.dayText(p_golden)}。"
+            f"{describeAge(x_chart.last - max(p_break, p_golden))}"
         )
     p_widths = [
         width / middle
@@ -613,7 +620,9 @@ def judgeStrongSign(x_chart: Chart) -> tuple[bool, str]:
             f"直近{p_narrow}日で最も狭いバンドが、{p_within}日以内に"
             f"{formatTimes(p_widths[-1] / p_least)}に広がった"
         )
-    return False, "RSI と MACD の同時のサインも、バンドの急拡大もない"
+    return False, (
+        f"直近{p_fresh}営業日に RSI と MACD の同時のサインがなく、バンドの急拡大もない"
+    )
 
 
 # 利確・撤退
@@ -703,13 +712,13 @@ def buildLevels(x_chart: Chart) -> tuple[Level, ...]:
 
 def buildExitPlan(x_chart, x_rules, x_purchase, x_endings) -> ExitPlan:
     """撤退ライン（S-504、S-505）。"""
-    p_bases = tuple(
-        (
-            f"{x_chart.lineName(field)}（終値で割ったら）",
-            calculate(lambda x_field=field: x_chart.latest(x_chart.average(x_field))),
-        )
-        for field in ("middle_days", "long_days")
-    )
+
+    def baseOf(x_field):
+        p_price = calculate(lambda: x_chart.latest(x_chart.average(x_field)))
+        p_isBroken = p_price.value is not None and x_chart.closes[-1] < p_price.value
+        return f"{x_chart.lineName(x_field)}（終値で割ったら）", p_price, p_isBroken
+
+    p_bases = tuple(baseOf(field) for field in ("middle_days", "long_days"))
 
     def lineOf():
         if x_purchase is None:

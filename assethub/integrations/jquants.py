@@ -66,6 +66,16 @@ STATEMENT_NUMBERS = (
     "NxFNp",
     "NxFEPS",
     "NxFDivAnn",
+    "FSales2Q",
+    "FOP2Q",
+    "FOdP2Q",
+    "FNP2Q",
+    "FEPS2Q",
+    "NxFSales2Q",
+    "NxFOP2Q",
+    "NxFOdP2Q",
+    "NxFNp2Q",
+    "NxFEPS2Q",
 )
 
 

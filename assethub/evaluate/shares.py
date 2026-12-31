@@ -3,6 +3,7 @@
 004-SPEC-12、22。
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
@@ -47,9 +48,14 @@ class YearEnd:
 
 def listSplits(x_saved: saved.SavedCompany) -> list[Split]:
     """保存した株価にある分割・併合。権利落ち日の古い順。欠けは含まない。"""
+    return findSplits(x_saved.prices)
+
+
+def findSplits(x_prices: Iterable[store.Price]) -> list[Split]:
+    """x_prices は取引日の古い順。"""
     return [
         Split(price.trade_date, toMultiplier(price.adj_factor))
-        for price in x_saved.prices
+        for price in x_prices
         if price.adj_factor_status == figures.HAS_VALUE and price.adj_factor != 1
     ]
 

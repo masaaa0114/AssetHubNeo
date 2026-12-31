@@ -24,6 +24,11 @@ FORECAST_ITEMS = (
     ("1株利益", "EPS", "FEPS", "NxFEPS", figures.PRICE),
     ("1株配当", "DivAnn", "FDivAnn", "NxFDivAnn", figures.PRICE),
 )
+# 中間期（2Q までの累計）の予想。会社が中間期の予想だけを直すことがある。
+HALF_ITEMS = tuple(
+    (label, actual, f"{current}2Q", f"{following}2Q", unit)
+    for label, actual, current, following, unit in FORECAST_ITEMS[:-1]
+)
 # レポートに出す四半期の数。
 SHOWN_QUARTERS = 9
 NO_VALUE = "開示に値がない"
@@ -54,11 +59,11 @@ class Quarter:
 
 @dataclass(frozen=True)
 class Forecast:
-    """開示1件の、1つの決算期の通期の予想。"""
+    """開示1件の、1つの決算期の予想（通期か中間期）。"""
 
     fyEnd: date
     row: StatementRow
-    # FORECAST_ITEMS の順。
+    # 通期は FORECAST_ITEMS、中間期は HALF_ITEMS の順。
     values: tuple[figures.Figure, ...]
     # 同じ決算期の前の予想からの変化。
     change: str
@@ -80,6 +85,8 @@ class Earnings:
     quarters: tuple[Quarter, ...]
     # 決算期の新しい順、その中は開示の新しい順。
     forecasts: tuple[Forecast, ...]
+    # 中間期の予想。並びは同じ。
+    halfForecasts: tuple[Forecast, ...]
     progress: Progress | None
     # 前の年の同じ時期の開示から見た、次の決算の開示の目安。
     nextHint: str | None
@@ -89,10 +96,11 @@ def buildEarnings(x_rows: tuple[StatementRow, ...], x_today: date) -> Earnings:
     """x_rows は開示の古い順。"""
     with figures.exactContext():
         p_quarters = buildQuarters(x_rows)
-        p_forecasts = buildForecasts(x_rows)
+        p_forecasts = buildForecasts(x_rows, FORECAST_ITEMS)
         return Earnings(
             p_quarters[:SHOWN_QUARTERS],
             p_forecasts,
+            buildForecasts(x_rows, HALF_ITEMS),
             buildProgress(p_quarters, p_forecasts),
             hintNext(p_quarters, x_today),
         )
@@ -156,15 +164,15 @@ def subtract(x_total, x_previous, x_item) -> figures.Figure:
     return figures.combine(sub, x_total, read(x_previous, x_item))
 
 
-def buildForecasts(x_rows) -> tuple[Forecast, ...]:
+def buildForecasts(x_rows, x_items) -> tuple[Forecast, ...]:
     p_forecasts = []
     p_latest = {}
     for row in x_rows:
         for fyEnd, column in ((row.fy_end, 2), (row.next_fy_end, 3)):
-            p_values = tuple(read(row, each[column]) for each in FORECAST_ITEMS)
+            p_values = tuple(read(row, each[column]) for each in x_items)
             if fyEnd is None or all(each.value is None for each in p_values):
                 continue
-            p_change = describeChange(p_latest.get(fyEnd), p_values)
+            p_change = describeChange(x_items, p_latest.get(fyEnd), p_values)
             p_forecasts.append(Forecast(fyEnd, row, p_values, p_change))
             # 配当だけの修正などで空の項目は、前の予想を引き継いで比べる。
             p_before = p_latest.get(fyEnd, p_values)
@@ -177,12 +185,12 @@ def buildForecasts(x_rows) -> tuple[Forecast, ...]:
     return tuple(sorted(p_forecasts, key=lambda x_each: x_each.fyEnd, reverse=True))
 
 
-def describeChange(x_before, x_values) -> str:
+def describeChange(x_items, x_before, x_values) -> str:
     """前の予想から変わった項目と、変わった割合。"""
     if x_before is None:
         return FIRST
     p_changes = []
-    for item, before, value in zip(FORECAST_ITEMS, x_before, x_values, strict=True):
+    for item, before, value in zip(x_items, x_before, x_values, strict=True):
         if value.value is None or value.value == before.value:
             continue
         if before.value is None:

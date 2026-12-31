@@ -7,7 +7,7 @@ import pytest
 
 from assethub.evaluate import figures
 from assethub.integrations import jquants
-from assethub.timing import judging, rules, saved
+from assethub.timing import judging, report, rules, saved
 from tests import timing_builders
 
 TODAY = date(2026, 12, 25)
@@ -185,6 +185,23 @@ def test_006_SPEC_09_sudden_expansion_of_a_narrow_band_is_a_buy_sign(timingRules
     assert "広がった" in p_sign.basis
 
 
+def test_006_SPEC_09_strong_sign_expires_after_five_business_days(timingRules):
+    p_closes = timing_builders.listWaves(DAYS)
+    for index in range(40):
+        p_closes.append(p_closes[-1] + (-6 if index % 8 < 5 else 3))
+
+    p_signs = []
+    for _day in range(7):
+        p_closes.append(p_closes[-1] + 5)
+        p_signs.append(findFinding(judge(timingRules, p_closes).entries, "S-407"))
+
+    assert [each.status for each in p_signs] == [judging.MET] * 5 + [
+        judging.NOT_MET
+    ] * 2
+    assert "出てから1営業日" in p_signs[0].basis
+    assert "出てから5営業日" in p_signs[4].basis
+
+
 def test_006_SPEC_08_margin_ratio_out_of_the_plan_is_a_gap_and_not_a_stop(timingRules):
     p_states = {
         saved.MARGINS: saved.FetchState(jquants.OUT_OF_PLAN_REASON, timing_builders.NOW)
@@ -333,10 +350,24 @@ def test_006_SPEC_12_long_term_has_no_ratio_line(timingRules):
     assert p_plan.line.value is None
     assert "S-504" in p_plan.line.reason
     assert p_plan.advice.startswith("長期は")
-    assert [label for label, _price in p_plan.bases] == [
+    assert [label for label, _price, _broken in p_plan.bases] == [
         "25日線（終値で割ったら）",
         "200日線（終値で割ったら）",
     ]
+
+
+def test_006_SPEC_12_a_line_above_the_price_is_marked_as_broken(timingRules):
+    p_closes = [*timing_builders.listClimb(DAYS), 1500]
+
+    p_plan = judge(timingRules, p_closes).exitPlan
+
+    assert p_plan.bases[0][1].value > 1500
+    assert [isBroken for _label, _price, isBroken in p_plan.bases] == [True, True]
+    assert all(
+        report.ALREADY_BROKEN in text
+        for label, text in report.listExitLines(p_plan)
+        if "候補" in label
+    )
 
 
 def test_006_SPEC_12_the_note_is_for_the_second_half_of_the_year(timingRules):

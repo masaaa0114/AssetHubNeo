@@ -240,6 +240,34 @@ def test_006_R_01_the_key_never_appears(fetchDeps, fakeOpener, capsys):
     )
 
 
+def test_006_SPEC_03_newly_read_items_are_not_a_change(dataDir):
+    p_old = timing_builders.listStatements()[0]
+    p_new = replace(p_old, numbers=p_old.numbers | {"FNP2Q": Decimal(1)})
+    with closing(db.connect(dataDir / "assethub.db")) as p_conn:
+        for row in (p_old, p_new):
+            saved.saveStatements(p_conn, CODE, [row], timing_builders.NOW)
+
+        assert saved.loadStatements(p_conn, CODE) == (p_new,)
+        assert p_conn.execute("SELECT * FROM change_log").fetchall() == []
+
+
+def test_006_SPEC_14_a_split_is_noted_beside_the_per_share_forecasts(runDeps):
+    with closing(db.connect(runDeps.dataDir / "assethub.db")) as p_conn:
+        p_conn.execute(
+            "UPDATE price SET adj_factor = '0.1'"
+            " WHERE code = ? AND trade_date = '2026-06-29'",
+            (CODE,),
+        )
+        p_conn.commit()
+
+    assert cli.main(["run", CODE], runDeps) == 0
+
+    p_report = readRun(runDeps, f"company-{CODE}.md")
+    assert "2026-06-29に10倍" in p_report
+    assert "そのまま比べられない" in p_report
+    assert "- 株価：995円（2026-12-24 の終値）" in p_report
+
+
 def test_006_SPEC_03_changed_numbers_are_kept_in_the_history(dataDir):
     p_old = timing_builders.listStatements()[0]
     p_new = replace(p_old, numbers=p_old.numbers | {"Sales": Decimal(1)})
