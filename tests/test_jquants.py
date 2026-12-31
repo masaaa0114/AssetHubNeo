@@ -239,7 +239,16 @@ def test_002_AC_16_02_other_errors_are_not_out_of_plan(
 
 
 def test_006_AC_02_01_statement_is_read_with_text_numbers(client, fakeOpener):
-    p_record = buildStatement("99990", "20260807500001", Sales="1234.5", OP="-20")
+    p_half = {"FSales2Q": "1900", "FOP2Q": "390", "FOdP2Q": "410", "FNP2Q": "280"}
+    p_nextHalf = {
+        "NxFSales2Q": "2100",
+        "NxFOP2Q": "430",
+        "NxFOdP2Q": "440",
+        "NxFNp2Q": "300",
+    }
+    p_record = buildStatement(
+        "99990", "20260807500001", Sales="1234.5", OP="-20", **p_half, **p_nextHalf
+    )
     fakeOpener.reply(200, buildPage([p_record]))
 
     [p_row], p_bodies = jquants.fetch_statements(client, KEY, "9999")
@@ -266,6 +275,14 @@ def test_006_AC_02_01_statement_is_read_with_text_numbers(client, fakeOpener):
         next_forecast_operating_income=None,
         next_forecast_ordinary_income=None,
         next_forecast_net_income=None,
+        half_forecast_sales=Decimal(1900),
+        half_forecast_operating_income=Decimal(390),
+        half_forecast_ordinary_income=Decimal(410),
+        half_forecast_net_income=Decimal(280),
+        next_half_forecast_sales=Decimal(2100),
+        next_half_forecast_operating_income=Decimal(430),
+        next_half_forecast_ordinary_income=Decimal(440),
+        next_half_forecast_net_income=Decimal(300),
     )
     assert p_bodies == [buildPage([p_record])]
     assert calledUrls(fakeOpener) == [f"{BASE_URL}/fins/summary?code=9999"]

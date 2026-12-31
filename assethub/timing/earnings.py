@@ -3,6 +3,7 @@
 公表の種類は doc_type で見分ける。修正の公表も period_type は「FY」になる。
 """
 
+import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -13,16 +14,18 @@ from assethub.evaluate.figures import HAS_VALUE, MISSING, Figure
 from assethub.integrations.jquants import StatementRow
 from assethub.timing.conditions import addMonths
 
-# (名前, 累計、今期の予想、来期の予想の項目名)。
-ITEMS = tuple(
-    (label, name, f"forecast_{name}", f"next_forecast_{name}")
-    for label, name in (
-        ("売上高", "sales"),
-        ("営業利益", "operating_income"),
-        ("経常利益", "ordinary_income"),
-        ("純利益", "net_income"),
-    )
+# (名前, 累計の項目名)。予想の項目名は、前に FORECASTS の文字が付く。
+ITEMS = (
+    ("売上高", "sales"),
+    ("営業利益", "operating_income"),
+    ("経常利益", "ordinary_income"),
+    ("純利益", "net_income"),
 )
+FULL_FORECAST = "forecast_"
+HALF_FORECAST = "half_forecast_"
+# (決算期の後ろに付ける文字, 予想の種類)。来期の予想は、さらに前に NEXT が付く。
+FORECASTS = (("", FULL_FORECAST), (" 第2四半期累計（半期）", HALF_FORECAST))
+NEXT = "next_"
 ORDINARY = "経常利益"
 NOT_APPLICABLE = "該当なし"
 JAPANESE_STANDARD = "JP"
@@ -114,7 +117,7 @@ def stepBack(x_key: tuple[int, int], x_years: set[int]) -> tuple[int, int]:
 def buildQuarter(x_key: tuple[int, int], x_latest) -> Quarter:
     p_row = x_latest.get(x_key)
     p_items = []
-    for label, name, *_ in ITEMS:
+    for label, name in ITEMS:
         p_yearAgo = (x_key[0] - MONTHS_IN_YEAR, x_key[1])
         p_three = findThreeMonths(x_key, label, name, x_latest)
         p_difference = p_three
@@ -209,7 +212,7 @@ class ForecastEntry:
 
 @dataclass(frozen=True)
 class ForecastYear:
-    """1つの決算期の予想。公表日の順。"""
+    """1つの決算期の、通期か半期の予想。公表日の順。"""
 
     label: str
     entries: tuple[ForecastEntry, ...]
@@ -218,31 +221,53 @@ class ForecastYear:
 def buildForecasts(
     x_rows: Sequence[StatementRow], x_today: date
 ) -> tuple[ForecastYear, ...]:
-    """直近3年の公表を、対象の決算期ごとに。予想が1件もなければ空。"""
+    """直近3年の公表を、対象の決算期ごとに、通期、半期の順。予想がないものは入れない。"""
     p_start = addMonths(x_today, -FORECAST_MONTHS)
     p_years = {}
     for row in sorted(x_rows, key=orderOf):
         p_target = findTarget(row)
         if p_target is not None:
-            p_year, p_values = p_target
-            p_years.setdefault(p_year, []).append((row, p_values))
+            p_year, p_prefix = p_target
+            p_years.setdefault(p_year, []).append((row, p_prefix))
     p_found = []
-    for year, disclosures in sorted(p_years.items()):
-        if all(value is None for _, values in disclosures for value in values):
-            continue
-        p_entries = []
-        p_before = None
-        for row, values in disclosures:
-            if row.disc_date > p_start:
-                p_entries.append(buildEntry(row, values, p_before))
-            p_before = values
-        if p_entries:
-            p_found.append(ForecastYear(describeFiscalYear(year), tuple(p_entries)))
+    for year, rows in sorted(p_years.items()):
+        for suffix, kind in FORECASTS:
+            p_rows = rows
+            if kind == HALF_FORECAST:
+                p_rows = itertools.takewhile(
+                    lambda x_pair: not isHalfOver(*x_pair), rows
+                )
+            p_entries = buildEntries(p_rows, kind, p_start)
+            if p_entries:
+                p_label = f"{describeFiscalYear(year)}{suffix}"
+                p_found.append(ForecastYear(p_label, p_entries))
     return tuple(p_found)
 
 
-def findTarget(x_row: StatementRow):
-    """(対象の決算期の年月, 4つの予想)。業績予想を含まない公表は None。
+def isHalfOver(x_row: StatementRow, x_prefix: str) -> bool:
+    """第2四半期か第3四半期の決算か。その後は、半期の予想の欄が空になる。"""
+    return RESULTS in x_row.doc_type and x_row.period_type in ("2Q", "3Q")
+
+
+def buildEntries(x_rows, x_kind: str, x_start: date) -> tuple[ForecastEntry, ...]:
+    """x_start より後の公表。1つの決算期に予想が1件もなければ空。"""
+    p_disclosures = [
+        (row, tuple(getattr(row, f"{prefix}{x_kind}{name}") for _, name in ITEMS))
+        for row, prefix in x_rows
+    ]
+    if all(value is None for _, values in p_disclosures for value in values):
+        return ()
+    p_entries = []
+    p_before = None
+    for row, values in p_disclosures:
+        if row.disc_date > x_start:
+            p_entries.append(buildEntry(row, values, p_before))
+        p_before = values
+    return tuple(p_entries)
+
+
+def findTarget(x_row: StatementRow) -> tuple[int, str] | None:
+    """(対象の決算期の年月, 予想の項目名の前に付く文字)。業績予想を含まない公表は None。
 
     本決算の公表は、来期の予想を使う。
     """
@@ -255,9 +280,8 @@ def findTarget(x_row: StatementRow):
             if x_row.next_fy_end is None
             else countMonths(x_row.next_fy_end)
         )
-        return p_year, tuple(getattr(x_row, name) for *_, name in ITEMS)
-    p_values = tuple(getattr(x_row, name) for _, _, name, _ in ITEMS)
-    return countMonths(x_row.fy_end), p_values
+        return p_year, NEXT
+    return countMonths(x_row.fy_end), ""
 
 
 def buildEntry(x_row: StatementRow, x_values, x_before) -> ForecastEntry:

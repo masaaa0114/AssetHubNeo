@@ -51,7 +51,8 @@ class StatementRow:
     """決算か会社の予想の公表1件。値がない項目は None。
 
     決算の値は、その期の初めからの累計。forecast_ は対象の決算期（fy_end）、
-    next_forecast_ は次の決算期（next_fy_end）の通期の予想。
+    next_forecast_ は次の決算期（next_fy_end）の通期の予想。half_ が付くものは、
+    その期の第2四半期までの累計（半期）の予想。
     """
 
     disc_no: str
@@ -75,6 +76,14 @@ class StatementRow:
     next_forecast_operating_income: Decimal | None
     next_forecast_ordinary_income: Decimal | None
     next_forecast_net_income: Decimal | None
+    half_forecast_sales: Decimal | None
+    half_forecast_operating_income: Decimal | None
+    half_forecast_ordinary_income: Decimal | None
+    half_forecast_net_income: Decimal | None
+    next_half_forecast_sales: Decimal | None
+    next_half_forecast_operating_income: Decimal | None
+    next_half_forecast_ordinary_income: Decimal | None
+    next_half_forecast_net_income: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -234,6 +243,14 @@ def parseStatement(x_record: dict, x_code: str) -> StatementRow | None:
         next_forecast_ordinary_income=readTextNumber(x_record["NxFOdP"]),
         # 応答の名前が、これだけ小文字の p。
         next_forecast_net_income=readTextNumber(x_record["NxFNp"]),
+        half_forecast_sales=readTextNumber(x_record["FSales2Q"]),
+        half_forecast_operating_income=readTextNumber(x_record["FOP2Q"]),
+        half_forecast_ordinary_income=readTextNumber(x_record["FOdP2Q"]),
+        half_forecast_net_income=readTextNumber(x_record["FNP2Q"]),
+        next_half_forecast_sales=readTextNumber(x_record["NxFSales2Q"]),
+        next_half_forecast_operating_income=readTextNumber(x_record["NxFOP2Q"]),
+        next_half_forecast_ordinary_income=readTextNumber(x_record["NxFOdP2Q"]),
+        next_half_forecast_net_income=readTextNumber(x_record["NxFNp2Q"]),
     )
 
 

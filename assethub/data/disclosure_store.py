@@ -129,9 +129,16 @@ def saveRows(
 
 
 def createTables(x_conn: sqlite3.Connection) -> None:
-    """表がなければ作る。取引の中で呼ぶ。"""
+    """表がなければ作る。後から足した列（半期の予想）も、なければ足す。
+
+    取引の中で呼ぶ。
+    """
     for statement in SCHEMA:
         x_conn.execute(statement)
+    p_columns = listColumns(x_conn, "statement")
+    for column in STATEMENT_COLUMNS:
+        if column not in p_columns:
+            x_conn.execute(f"ALTER TABLE statement ADD COLUMN {column} TEXT")
 
 
 def saveState(
@@ -193,17 +200,24 @@ def loadRows(
     x_columns: tuple[str, ...],
     x_order: str,
 ) -> list[list]:
-    if not hasTable(x_conn, x_table):
+    p_saved = listColumns(x_conn, x_table)
+    if not p_saved:
         return []
+    # 前の版が作った表にまだない列は、値なしとして読む。
+    p_cells = [column if column in p_saved else "NULL" for column in x_columns]
     p_rows = x_conn.execute(
-        f"SELECT {', '.join(x_columns)} FROM {x_table} WHERE code = ?"
-        f" ORDER BY {x_order}",
+        f"SELECT {', '.join(p_cells)} FROM {x_table} WHERE code = ? ORDER BY {x_order}",
         (x_code,),
     )
     return [
         [fromStored(name, text) for name, text in zip(x_columns, texts, strict=True)]
         for texts in p_rows
     ]
+
+
+def listColumns(x_conn: sqlite3.Connection, x_table: str) -> set[str]:
+    """表の列の名前。表がなければ空。"""
+    return {row[1] for row in x_conn.execute(f"PRAGMA table_info({x_table})")}
 
 
 def hasTable(x_conn: sqlite3.Connection, x_table: str) -> bool:
