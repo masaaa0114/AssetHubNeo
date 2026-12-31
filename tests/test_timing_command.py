@@ -119,7 +119,7 @@ def test_006_SPEC_01_wrong_usage_makes_nothing(p_words, runDeps, capsys):
 
 
 def test_006_SPEC_01_interruption_is_told_and_ends_with_1(runDeps, monkeypatch, capsys):
-    def interrupt(*_args):
+    def interrupt(*x_args):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(service, "runTiming", interrupt)
