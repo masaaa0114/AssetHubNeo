@@ -2,6 +2,7 @@
 
 import re
 import sys
+from dataclasses import replace
 from decimal import Decimal
 
 from assethub.data import service as data_service
@@ -14,10 +15,13 @@ from assethub.timing import fetching, judging, report, service
 COMMAND_LINE = (
     "python -m assethub timing fetch <証券コード>...\n"
     "        python -m assethub timing run"
-    " [--buy <証券コード>=<買値>:<短期か長期>]... <証券コード>..."
+    " [--buy <証券コード>=<買値>:<短期か長期>]..."
+    " [--line <証券コード>=<根拠にしたラインの価格>]... <証券コード>..."
 )
 USAGE = f"使い方: {COMMAND_LINE}"
-PURCHASE_PATTERN = re.compile(r"([0-9A-Za-z]+)=([0-9]+(?:\.[0-9]+)?):(短期|長期)")
+PRICE_TEXT = r"([0-9A-Za-z]+)=([0-9]+(?:\.[0-9]+)?)"
+PURCHASE_PATTERN = re.compile(rf"{PRICE_TEXT}(?::(短期|長期))?")
+LINE_PATTERN = re.compile(PRICE_TEXT)
 
 
 class UsageError(Exception):
@@ -54,31 +58,49 @@ def readArguments(
     if x_argv[:1] not in (["fetch"], ["run"]):
         raise UsageError("fetch か run を指定してください")
     p_codes = []
-    p_purchases = {}
+    p_buys = {}
+    p_lines = {}
     p_rest = iter(x_argv[1:])
     for word in p_rest:
-        if word == "--buy" and x_argv[0] == "run":
-            p_code, p_purchase = readPurchase(next(p_rest, ""))
-            if p_code in p_purchases:
-                raise UsageError(f"同じ会社の買値が2回ある: {p_code}")
-            p_purchases[p_code] = p_purchase
+        if word in ("--buy", "--line") and x_argv[0] == "run":
+            p_found = p_buys if word == "--buy" else p_lines
+            p_read = readPurchase if word == "--buy" else readLine
+            p_code, p_value = p_read(next(p_rest, ""))
+            if p_code in p_found:
+                raise UsageError(f"同じ会社の {word} が2回ある: {p_code}")
+            p_found[p_code] = p_value
         elif word.startswith("-"):
             raise UsageError(f"知らない指定: {word}")
         else:
             p_codes.append(word)
     if not p_codes:
         raise UsageError("証券コードを指定してください")
-    p_unknown = [code for code in p_purchases if code not in p_codes]
+    p_given = list(dict.fromkeys([*p_buys, *p_lines]))
+    p_unknown = [code for code in p_given if code not in p_codes]
     if p_unknown:
-        raise UsageError(f"買値の会社が証券コードの指定にない: {'、'.join(p_unknown)}")
-    return p_codes, p_purchases
+        raise UsageError(
+            f"買値かラインの会社が証券コードの指定にない: {'、'.join(p_unknown)}"
+        )
+    return p_codes, {
+        code: replace(p_buys.get(code, judging.Purchase()), line=p_lines.get(code))
+        for code in p_given
+    }
 
 
 def readPurchase(x_text: str) -> tuple[str, judging.Purchase]:
+    """買値。短期か長期がなければ、結果に足りないと出す。"""
     p_match = PURCHASE_PATTERN.fullmatch(x_text)
     if p_match is None or not Decimal(p_match[2]):
         raise UsageError(f"買値の書き方が違う: {x_text}（例: --buy 5803=1200:短期）")
     return p_match[1], judging.Purchase(Decimal(p_match[2]), p_match[3])
+
+
+def readLine(x_text: str) -> tuple[str, Decimal]:
+    """根拠にしたラインの価格。"""
+    p_match = LINE_PATTERN.fullmatch(x_text)
+    if p_match is None or not Decimal(p_match[2]):
+        raise UsageError(f"ラインの書き方が違う: {x_text}（例: --line 5803=1150）")
+    return p_match[1], Decimal(p_match[2])
 
 
 def runFetch(x_deps: data_service.Deps, x_codes: list[str]) -> int:

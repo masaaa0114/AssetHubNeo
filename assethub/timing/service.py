@@ -29,7 +29,6 @@ class TimedCompany:
     timing: judging.Timing | None = None
     earnings: timing_earnings.Earnings | None = None
     data: timing_saved.TimingData | None = None
-    repayment: str | None = None
     failureReasons: tuple[str, ...] = ()
 
     @property
@@ -130,13 +129,11 @@ def timeCompany(
     try:
         with closing(db.connectReadOnly(x_deps.dataDir / "assethub.db")) as p_conn:
             p_data = timing_saved.loadData(p_conn, x_judged.code)
-        p_repayment = judging.describeRepayment(p_data, x_rules)
         return TimedCompany(
             x_judged,
             judging.judgeTiming(p_data, x_rules, p_today, x_purchase),
             timing_earnings.buildEarnings(p_data.statements, p_today),
             p_data,
-            p_repayment.value or f"{p_repayment.status}（{p_repayment.reason}）",
         )
     except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
         p_reason = evaluate_service.describeUnexpected(p_err)

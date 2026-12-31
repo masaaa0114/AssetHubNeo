@@ -2,7 +2,7 @@
 
 from contextlib import closing
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from urllib.error import URLError
 
@@ -100,7 +100,11 @@ def listFiles(x_dir):
         ["show", CODE],
         ["fetch", "--buy", f"{CODE}=100:短期", CODE],
         ["run", "--buy"],
-        ["run", "--buy", f"{CODE}=100", CODE],
+        ["run", "--line"],
+        ["run", "--line", f"{CODE}=0", CODE],
+        ["run", "--line", f"{CODE}=100:短期", CODE],
+        ["run", "--line", f"{OTHER_CODE}=100", CODE],
+        ["run", "--line", f"{CODE}=1", "--line", f"{CODE}=2", CODE],
         ["run", "--buy", f"{CODE}=0:短期", CODE],
         ["run", "--buy", f"{CODE}=-5:短期", CODE],
         ["run", "--buy", f"{CODE}=100:中期", CODE],
@@ -296,10 +300,11 @@ def test_006_SPEC_16_run_writes_the_summary_and_a_report(runDeps, capsys):
     p_summary = readRun(runDeps, "summary.md")
     p_report = readRun(runDeps, f"company-{CODE}.md")
     assert f"| {CODE} |" in p_summary
-    assert "S-401: {drop: 0.10" in p_summary
+    assert "S-401: {day_drop: 0.05, drop: 0.10" in p_summary
+    assert "年の後半の注意（S-004）" in p_summary
     for heading in (
         "## 1. 需給",
-        "## 2. 業績の進み具合",
+        "## 2. 業績の進捗率",
         "## 3. テクニカル",
         "## 4. 分割買いの目安",
         "## 5. 利確・撤退の目安",
@@ -311,7 +316,12 @@ def test_006_SPEC_16_run_writes_the_summary_and_a_report(runDeps, capsys):
         assert heading in p_report
     assert "データ不足（契約外）" in p_report
     assert "年の後半の注意（S-004）" in p_report
-    assert "営業利益 上方 25.0％" in p_report
+    assert "営業利益 上方 25.0％（前 48百万円）" in p_report
+    p_changes = p_report.split("前の年の同じ四半期との差")[1]
+    assert "| 2027-03-31 | 2Q | 2026-11-07 | +20百万円 |" in p_changes
+    # 2026-12-30 に「足さない」と決めたもの。
+    for word in ("返済期限", "次の決算", "S-702", "S-703", "節目"):
+        assert word not in p_report, word
 
 
 def test_006_SPEC_17_a_former_run_is_not_overwritten(runDeps):
@@ -325,9 +335,12 @@ def test_006_SPEC_17_a_former_run_is_not_overwritten(runDeps):
 def test_006_SPEC_12_the_purchase_is_not_saved(runDeps):
     p_before = (runDeps.dataDir / "assethub.db").read_bytes()
 
-    cli.main(["run", "--buy", f"{CODE}=1234.5:短期", CODE], runDeps)
+    p_words = ["--buy", f"{CODE}=1234.5:短期", "--line", f"{CODE}=950"]
+    cli.main(["run", *p_words, CODE], runDeps)
 
-    assert "1,234.5円（短期）" in readRun(runDeps, f"company-{CODE}.md")
+    p_report = readRun(runDeps, f"company-{CODE}.md")
+    assert "1,234.5円（短期）" in p_report
+    assert "根拠にしたライン：950円（終値は下回っていない）" in p_report
     assert (runDeps.dataDir / "assethub.db").read_bytes() == p_before
     cli.main(["run", CODE], runDeps)
     assert "買値の指定がない" in readRun(runDeps, f"company-{CODE}.md")
@@ -375,7 +388,7 @@ def test_006_SPEC_18_no_financials_still_judges_the_prices(runDeps):
 
     p_company = service.runTiming(runDeps, [OTHER_CODE], {}).companies[0]
 
-    assert p_company.timing.result == judging.WATCH
+    assert p_company.timing.result == judging.WAIT
     assert p_company.evaluation is None
     cli.main(["run", OTHER_CODE], runDeps)
     p_report = readRun(runDeps, f"company-{OTHER_CODE}.md")
@@ -392,19 +405,18 @@ def test_006_SPEC_18_unopened_data_writes_no_result(runDeps, capsys):
     assert "失敗" in capsys.readouterr().out
 
 
-def test_006_SPEC_17_older_price_is_marked(runDeps):
-    timing_builders.saveTimedCompany(runDeps.dataDir, OTHER_CODE)
-    with closing(db.connect(runDeps.dataDir / "assethub.db")) as p_conn:
-        evaluate_builders.savePrices(
-            p_conn, OTHER_CODE, [evaluate_builders.buildPrice(date(2026, 12, 25))]
-        )
+@pytest.mark.parametrize("p_day, p_isMarked", [(31, False), (32, True)])
+def test_006_SPEC_17_price_older_than_seven_days_is_marked(p_day, p_isMarked, runDeps):
+    """株価の最後の日は12月24日。7日を超えたら印を付ける。"""
+    p_now = datetime(2026, 12, 24, 9, tzinfo=timing_builders.NOW.tzinfo)
+    runDeps.clock.current = p_now + timedelta(days=p_day - 24)
 
-    cli.main(["run", CODE, OTHER_CODE], runDeps)
+    cli.main(["run", CODE], runDeps)
 
-    p_rows = readRun(runDeps, "summary.md").splitlines()
-    p_marked = [row for row in p_rows if "株価の日付が古い" in row]
-    assert len(p_marked) == 1
-    assert p_marked[0].startswith(f"| {CODE} |")
+    p_summary = readRun(runDeps, "summary.md")
+    p_report = readRun(runDeps, f"company-{CODE}.md")
+    assert ("| 株価が古い |" in p_summary) == p_isMarked
+    assert (f"timing fetch {CODE} で取り直す" in p_report) == p_isMarked
 
 
 def test_006_SPEC_02_old_data_without_the_new_tables_can_be_read(tmp_path):
@@ -431,4 +443,6 @@ def test_006_SPEC_04_former_margins_are_used_with_a_note(runDeps):
     p_report = readRun(runDeps, f"company-{CODE}.md")
     assert "0.80倍（申込日 2026-12-18）" in p_report
     assert "最後の取得では信用残高が取れなかった（つながらない）" in p_report
-    assert figures.MISSING not in p_report.split("何月高値か")[0].split("## 1.")[1]
+    assert (
+        figures.MISSING not in p_report.split("- 注意：最後の取得")[0].split("## 1.")[1]
+    )

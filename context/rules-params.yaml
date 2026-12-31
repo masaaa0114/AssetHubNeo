@@ -1,4 +1,4 @@
-version: 4
+version: 5
 updated: 2026-12-31
 common:
   judge_years: 5        # 数える直近の年数
@@ -59,30 +59,30 @@ B-706: {below: 1.0}
 # ここから「今が買い時か」と、買い方・利確・撤退の目安（rules-sho.md のルール）。
 # rules-sho.md に数値がない値は、AI が一般的な値から選び、2026-12-31 に利用者が了承したもの。
 # 決めない値は 未定 と書くと、その項目は判定しない。
-timing:
+timing:                  # 2026-12-30 に利用者が決めた値
   short_days: 5          # 5日線
   middle_days: 25        # 25日線
-  long_days: 200         # 長期線（200日線）
-  slope_days: 5          # 線の向きを、何営業日前と比べるか
-  signal_days: 25        # クロスやサインを「出ている」とみなす直近の営業日数
-  pivot_days: 3          # 山と谷とみなす、前後の営業日数
-  high_months: 12        # 「何月高値か」の高値を探す月数
-  rsi_days: 14           # 一般的な値。
-  macd_short_days: 12    # 一般的な値。
-  macd_long_days: 26     # 一般的な値。
-  macd_signal_days: 9    # 一般的な値。
-  sar_step: 0.02         # 一般的な値。パラボリックの加速の刻み
-  sar_max: 0.20          # 一般的な値。パラボリックの加速の上限
-  cloud_conversion_days: 9   # 一般的な値。一目均衡表の転換線
-  cloud_base_days: 26        # 一般的な値。基準線と、先行の日数
-  cloud_span_days: 52        # 一般的な値。先行スパン2
+  long_days: 75          # 長期線（75日線）
+  cross_days: 25         # デッドクロスを、何日前のものまで見るか
+  signal_days: 5         # サインを「今」とみなす直近の日数（判定日を1日目とする）
+  pivot_days: 5          # 山とみなす、前後の日数
+  high_months: 12        # 高値を探す月数
+  old_days: 7            # 株価の日付が、暦でこの日数を超えて古ければ印を付ける
+  rsi_days: 14
+  macd_short_days: 12
+  macd_long_days: 26
+  macd_signal_days: 9
+  sar_step: 0.02         # パラボリックの加速の刻み
+  sar_max: 0.20          # パラボリックの加速の上限
+  cloud_conversion_days: 9   # 一目均衡表の転換線
+  cloud_base_days: 26        # 基準線と、先行の日数
+  cloud_span_days: 52        # 先行スパンB
 S-004: {from_month: 7, to_month: 12}                 # 年の後半
-S-302: {margin_ratio_below: 1, months_after_high: 6} # 狙い目
-S-303: {repay_months: 6, weeks_from: 3, weeks_to: 2} # 返済期限と、その何週間前から
-S-401: {drop: 0.10, window_days: 3, wait_days: 3}    # drop と window_days（何日で何割下げたら急落か）
-S-402: {sigma: 2, touch_days: 3, within_days: 5}     # touch_days と within_days（5日のうち3日触れたらバンドウォーク）
-S-404: {within_days: 60}                             # ダイバージェンスの2つの山を探す営業日数
-S-406: {calm_days: 5}                                # 日柄調整とみなす、最後に触れてからの営業日数
-S-407: {gap_days: 3, fresh_days: 5, narrow_days: 60, expand_ratio: 1.5}  # 「ほぼ同時」の営業日数、狭さを比べる営業日数、急拡大の倍率。fresh_days（2つがそろってから何営業日まで買いサインとみなすか）は 2026-12-31 に利用者が決めた
-S-501: {sigma_from: 2, sigma_to: 4, round_divisions: 2}   # round_divisions（節目は、株価の桁の大きさ÷2 ごと）
-S-505: {short_loss: 0.08}                            # 短期の損切り。買値から −8%（2026-12-31 に利用者が決めた）
+S-302: {margin_ratio_below: 1, months_after_high: 6} # 需給の条件
+S-401: {day_drop: 0.05, drop: 0.10, window_days: 3, wait_days: 3}  # 1日で5%以上か、3日前から10%以上の下落。その後3日待つ
+S-402: {sigma: 2, end_sigma: 1, touch_days: 3, within_days: 5}     # 5日のうち3日、終値が−2σ以下ならバンドウォーク。上方向は、終値が+1σを下回ったら終わり
+S-404: {within_days: 60}                             # ダイバージェンスの2つの山を探す日数
+S-406: {walk_days: 60, calm_days: 10}                # バンドウォークを何日前まで探すか、日柄調整の日数
+S-407: {gap_days: 3}                                 # 「ほぼ同時」の日数
+S-501: {sigma_from: 2, sigma_to: 4}                  # 利確の目安にする+2σ〜+4σ
+S-505: {short_loss: 0.08}                            # 短期の損切り。買値から −8%

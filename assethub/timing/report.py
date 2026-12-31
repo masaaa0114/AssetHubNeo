@@ -16,9 +16,14 @@ if TYPE_CHECKING:
     from assethub.timing.service import TimedCompany, TimingRun
 
 NOTHING = company_report.NOTHING
+HOW_TO_BUY = (
+    "買値と期間を入れると撤退ラインを出す。命令では"
+    " --buy <証券コード>=<買値>:短期、根拠のラインは --line <証券コード>=<価格>"
+)
 NOT_COUNTED = "この結果で、会社の質と価格の区分は変わらない"
 ADVICE_NOTE = "投資助言ではない。売買の最終判断は自分でする"
-OLD_PRICE = "株価の日付が古い"
+OLD_PRICE = "株価が古い"
+PROTECT_LABEL = "- 年の後半の注意（S-004）"
 SUMMARY_HEADER = (
     "証券コード",
     "社名",
@@ -33,7 +38,7 @@ SUMMARY_HEADER = (
     "失敗の理由",
 )
 # レポートに文のまま出す心得。
-NOTE_IDS = ("S-408", "S-502", "S-506", "S-604", "S-702", "S-703")
+NOTE_IDS = ("S-408", "S-502", "S-506", "S-604")
 # (価格の区分, 番号, 分割買いの目安)。
 SPLIT_GUIDES = {
     "強い買い": "本格的に買う範囲（本命価格以下）。分けて買う",
@@ -71,16 +76,22 @@ def countEndings(x_timing: judging.Timing) -> str:
 
 
 def listMarks(x_run: "TimingRun", x_company: "TimedCompany") -> list[str]:
-    """ほかの会社より株価の日付が古い印。"""
-    p_days = [
-        each.timing.priceDate
-        for each in x_run.companies
-        if each.timing is not None and each.timing.priceDate
-    ]
+    """株価の日付が、実行日から暦で old_days 日を超えて古い印。"""
     p_timing = x_company.timing
-    if p_timing is None or not p_days or p_timing.priceDate == max(p_days):
+    if p_timing is None or p_timing.priceDate is None:
         return []
-    return [OLD_PRICE]
+    try:
+        p_limit = x_run.rules.period("old_days")
+    except rules.Stopped as p_err:
+        return [f"株価が古いかを確かめられない：{p_err.reason}"]
+    p_days = (x_run.startedAt.date() - p_timing.priceDate).days
+    return [OLD_PRICE] if p_days > p_limit else []
+
+
+def describeMark(x_mark: str, x_company: "TimedCompany") -> str:
+    if x_mark != OLD_PRICE:
+        return x_mark
+    return f"{x_mark}（python -m assethub timing fetch {x_company.code} で取り直す）"
 
 
 def listProblems(x_run: "TimingRun") -> list[str]:
@@ -128,12 +139,14 @@ def buildSummaryRow(x_run: "TimingRun", x_company: "TimedCompany") -> tuple:
 def buildSummary(x_run: "TimingRun") -> str:
     p_failed = len(x_run.listFailed())
     p_problems = listProblems(x_run) or [summary_report.NO_READING_PROBLEMS]
+    p_protect = judging.buildProtectNote(x_run.rules, x_run.startedAt.date())
     return markdown.joinBlocks(
         [
             ["# 今が買い時か：全体の一覧"],
             [
                 f"- 実行日時：{company_report.formatTime(x_run.startedAt)}",
                 f"- 成功{len(x_run.companies) - p_failed}件、失敗{p_failed}件",
+                *([] if p_protect is None else [f"{PROTECT_LABEL}：{p_protect}"]),
                 f"- {NOT_COUNTED}",
                 f"- {ADVICE_NOTE}",
             ],
@@ -156,10 +169,12 @@ def buildSummary(x_run: "TimingRun") -> str:
 def buildCompany(x_run: "TimingRun", x_company: "TimedCompany") -> str:
     p_timing = x_company.timing
     p_judged = x_company.judged
-    p_marks = [f"- 印：{each}" for each in listMarks(x_run, x_company)]
+    p_marks = [
+        f"- 印：{describeMark(each, x_company)}" for each in listMarks(x_run, x_company)
+    ]
     p_protect = []
     if p_timing.protectNote is not None:
-        p_protect = [[f"- 年の後半の注意（S-004）：{p_timing.protectNote}"]]
+        p_protect = [[f"{PROTECT_LABEL}：{p_timing.protectNote}"]]
     return markdown.joinBlocks(
         [
             [f"# {p_judged.name}（{p_judged.code}）今が買い時か"],
@@ -177,7 +192,7 @@ def buildCompany(x_run: "TimingRun", x_company: "TimedCompany") -> str:
             ["## 1. 需給"],
             buildSupplyLines(x_company),
             buildFindings(p_timing.supply),
-            ["## 2. 業績の進み具合"],
+            ["## 2. 業績の進捗率"],
             *buildProgress(x_company.earnings),
             ["## 3. テクニカル"],
             buildFindings(p_timing.entries),
@@ -185,11 +200,12 @@ def buildCompany(x_run: "TimingRun", x_company: "TimedCompany") -> str:
             buildSplitLines(x_run, x_company),
             ["## 5. 利確・撤退の目安"],
             ["### 利確の目安になる価格（S-501）"],
+            ["- 一度に全部ではなく、分けて売る"],
             buildLevels(p_timing),
             ["### トレンド終了のサイン（S-503）"],
             buildFindings(p_timing.endings),
-            ["### 撤退ライン（S-504、S-505）"],
-            buildExitLines(p_timing.exitPlan),
+            ["### 撤退ライン（S-505）"],
+            *buildExitBlocks(p_timing.exitPlan),
             ["## 6. 四半期の業績"],
             *buildQuarters(x_company.earnings),
             ["## 7. 会社の予想と修正の履歴"],
@@ -221,7 +237,6 @@ def buildSupplyLines(x_company: "TimedCompany") -> list[str]:
     p_state = x_company.data.states.get(timing_saved.MARGINS)
     p_lines = [
         f"- 制度信用倍率（S-301）：{p_ratio}{p_day}",
-        f"- 何月高値か（S-303、S-701）：{x_company.repayment}",
     ]
     # 前に取れた値を使っているときは、最後に取れなかったことを知らせる。
     if p_state is not None and p_state.reason and p_timing.marginDate:
@@ -262,58 +277,64 @@ def buildSplitLines(x_run: "TimingRun", x_company: "TimedCompany") -> list[str]:
     ]
 
 
-def describeSide(x_level: judging.Level) -> str:
-    if x_level.isAbove is None:
+def describeGap(x_level: judging.Level) -> str:
+    """今の終値からの差。届いていれば、そのことも書く。"""
+    if x_level.gap is None:
         return "-"
-    return "株価より上" if x_level.isAbove else "株価以下（届いている）"
+    p_gap = figures.Figure(x_level.gap, figures.HAS_VALUE)
+    p_text = markdown.formatFigure(p_gap, figures.PERCENT)
+    if x_level.isPassed:
+        return f"{p_text}（すでに超えている）"
+    return f"+{p_text}"
 
 
 def buildLevels(x_timing: judging.Timing) -> list[str]:
     return markdown.buildTable(
-        ("目安", "価格", "今の株価との関係"),
+        ("目安", "価格", "今の終値との差"),
         [
-            (each.label, formatFigure(each.price, figures.PRICE), describeSide(each))
+            (each.label, formatFigure(each.price, figures.PRICE), describeGap(each))
             for each in x_timing.levels
         ],
     )
 
 
-ALREADY_BROKEN = "（終値がすでに下にある。今から買うときの撤退ラインには使えない）"
+def describeBelow(x_line: judging.ExitLine) -> str:
+    if x_line.isBelow is None:
+        return ""
+    p_text = "下回っている" if x_line.isBelow else "下回っていない"
+    return f"（終値は{p_text}）"
 
 
-def listExitLines(x_plan: judging.ExitPlan) -> list[tuple[str, str]]:
-    """撤退ラインの (見出し, 中身)。"""
+def listExitLines(x_plan: judging.ExitPlan) -> list[str]:
+    """指定した値、撤退ライン、言えること。"""
+    p_given = x_plan.purchase
     p_lines = []
-    if x_plan.purchase is not None:
-        p_price = company_report.formatSaved(x_plan.purchase.price, figures.PRICE)
-        p_lines.append(("指定した買値", f"{p_price}（{x_plan.purchase.term}）"))
-    p_lines.append(("買値からの撤退ライン", formatFigure(x_plan.line, figures.PRICE)))
+    if p_given is not None and p_given.price is not None:
+        p_price = company_report.formatSaved(p_given.price, figures.PRICE)
+        p_term = f"（{p_given.term}）" if p_given.term else ""
+        p_lines.append(f"指定した買値：{p_price}{p_term}。今の株の単位として使う")
     p_lines += [
-        (
-            f"根拠にするラインの候補 {label}",
-            formatFigure(price, figures.PRICE) + (ALREADY_BROKEN if isBroken else ""),
-        )
-        for label, price, isBroken in x_plan.bases
+        f"{each.label}：{formatFigure(each.price, figures.PRICE)}{describeBelow(each)}"
+        for each in x_plan.lines
     ]
-    if x_plan.advice is not None:
-        p_lines.append(("今の状態", x_plan.advice))
-    return p_lines
+    return [*p_lines, *x_plan.messages]
 
 
-def buildExitLines(x_plan: judging.ExitPlan) -> list[str]:
-    return [f"- {label}：{text}" for label, text in listExitLines(x_plan)]
+def buildExitBlocks(x_plan: judging.ExitPlan) -> list[list[str]]:
+    p_blocks = [[f"- {each}" for each in listExitLines(x_plan)]]
+    p_given = x_plan.purchase
+    if p_given is None or None in (p_given.price, p_given.term):
+        p_blocks.append([f"- {HOW_TO_BUY}"])
+    return p_blocks
 
 
 def buildProgress(x_earnings: earnings.Earnings) -> list[list[str]]:
     p_progress = x_earnings.progress
-    p_lines = []
-    if x_earnings.nextHint is not None:
-        p_lines = [[f"- 次の決算の目安（S-305）：{x_earnings.nextHint}"]]
     if p_progress is None:
         p_reason = "データ不足（四半期の業績と予想が保存されていない）"
         if x_earnings.quarters:
-            p_reason = "最新の決算が通期か、その期の予想がないため、進み具合はない"
-        return [[f"- {p_reason}"], *p_lines]
+            p_reason = "最新の決算が通期か、その期の予想がないため、進捗率はない"
+        return [[f"- {p_reason}"]]
     p_quarter = p_progress.quarter
     p_rows = [
         (
@@ -335,41 +356,54 @@ def buildProgress(x_earnings: earnings.Earnings) -> list[list[str]]:
             f"- 営業利益率（累計）：{p_margin}",
         ],
         markdown.buildTable(("項目", "累計", "進捗率"), p_rows),
-        *p_lines,
     ]
+
+
+def formatChange(x_figure: figures.Figure) -> str:
+    """符号つきの差。なければ状態と理由。"""
+    if x_figure.status == figures.HAS_VALUE:
+        return markdown.formatDifference(x_figure, figures.YEN)
+    return formatFigure(x_figure, figures.YEN)
 
 
 def buildQuarters(x_earnings: earnings.Earnings) -> list[list[str]]:
     if not x_earnings.quarters:
         return [[f"{figures.MISSING}（決算の要約が保存されていない）"]]
-    p_header = (
-        "決算期",
-        "四半期",
-        "開示日",
-        *(item[0] for item in earnings.PROFIT_ITEMS),
-        "営業利益率",
-    )
     p_blocks = []
-    for title, pick in (
+    p_profits = tuple(item[0] for item in earnings.PROFIT_ITEMS)
+    for title, columns, pick in (
         (
-            "### 四半期だけの数字",
+            "### 3か月分",
+            (*p_profits, "営業利益率"),
             lambda x_each: (x_each.singles, x_each.singleMargin),
         ),
-        ("### 期首からの累計", lambda x_each: (x_each.totals, x_each.totalMargin)),
+        (
+            "### 3か月分の、前の年の同じ四半期との差",
+            p_profits,
+            lambda x_each: (x_each.differences, None),
+        ),
+        (
+            "### 期首からの累計",
+            (*p_profits, "営業利益率"),
+            lambda x_each: (x_each.totals, x_each.totalMargin),
+        ),
     ):
         p_rows = []
         for quarter in x_earnings.quarters:
             p_values, p_margin = pick(quarter)
-            p_rows.append(
-                (
-                    str(quarter.fyEnd),
-                    quarter.kind,
-                    str(quarter.row.disc_date),
-                    *(formatFigure(each, figures.YEN) for each in p_values),
-                    formatFigure(p_margin, figures.PERCENT),
-                )
-            )
-        p_blocks += [[title], markdown.buildTable(p_header, p_rows)]
+            p_isGap = p_margin is None
+            p_cells = [
+                formatChange(each) if p_isGap else formatFigure(each, figures.YEN)
+                for each in p_values
+            ]
+            if not p_isGap:
+                p_cells.append(formatFigure(p_margin, figures.PERCENT))
+            p_day = "開示がない" if quarter.row is None else str(quarter.row.disc_date)
+            p_rows.append((str(quarter.fyEnd), quarter.kind, p_day, *p_cells))
+        p_blocks += [
+            [title],
+            markdown.buildTable(("決算期", "四半期", "開示日", *columns), p_rows),
+        ]
     return p_blocks
 
 
