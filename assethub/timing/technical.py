@@ -7,7 +7,6 @@
 
 import itertools
 from collections.abc import Sequence
-from dataclasses import dataclass
 from decimal import Decimal
 
 Values = Sequence[Decimal | None]
@@ -97,15 +96,19 @@ def trendSignal(
 def parabolic(
     x_highs: Sequence[Decimal],
     x_lows: Sequence[Decimal],
+    x_closes: Sequence[Decimal],
     x_step: Decimal,
     x_max: Decimal,
 ) -> list[tuple[Decimal, bool] | None]:
-    """パラボリック SAR。日ごとの (値, 上向きか)。最初の日は None。"""
+    """パラボリック SAR。日ごとの (値, 上向きか)。最初の日は None。
+
+    初めの向きは、2日目の終値が1日目以上なら上向き。
+    """
     if len(x_highs) < 2:
         return [None] * len(x_highs)
-    p_isUp = x_highs[1] + x_lows[1] >= x_highs[0] + x_lows[0]
+    p_isUp = x_closes[1] >= x_closes[0]
     p_sar = x_lows[0] if p_isUp else x_highs[0]
-    p_extreme = x_highs[1] if p_isUp else x_lows[1]
+    p_extreme = max(x_highs[:2]) if p_isUp else min(x_lows[:2])
     p_factor = x_step
     p_result = [None, (p_sar, p_isUp)]
     for index in range(2, len(x_highs)):
@@ -114,11 +117,11 @@ def parabolic(
         # 前の2日の安値（下向きなら高値）より内側には入れない。
         if p_isUp:
             p_sar = min(p_sar, x_lows[index - 1], x_lows[index - 2])
-            p_isTurned = p_low < p_sar
+            p_isTurned = p_low <= p_sar
             p_isNew = p_high > p_extreme
         else:
             p_sar = max(p_sar, x_highs[index - 1], x_highs[index - 2])
-            p_isTurned = p_high > p_sar
+            p_isTurned = p_high >= p_sar
             p_isNew = p_low < p_extreme
         if p_isTurned:
             p_isUp = not p_isUp
@@ -156,89 +159,16 @@ def cloud(
     return min(p_spans), max(p_spans)
 
 
-def findCross(x_first: Values, x_second: Values, x_isUp: bool) -> list[int]:
-    """x_first が x_second を上へ（x_isUp が False なら下へ）抜けた日の番号。"""
-    p_sign = 1 if x_isUp else -1
-    p_found = []
-    # 前の日の側。同じ値の日は、前の側のままにする。
-    p_side = None
-    for index, (first, second) in enumerate(zip(x_first, x_second, strict=True)):
-        if first is None or second is None:
-            continue
-        p_gap = (first - second) * p_sign
-        if p_gap > 0:
-            if p_side == -1:
-                p_found.append(index)
-            p_side = 1
-        elif p_gap < 0:
-            p_side = -1
-    return p_found
+def findPeaks(x_values: Values, x_days: int) -> list[int]:
+    """山の日の番号。前後 x_days 日を含む中で最高の日。同じ値なら古い日。
 
-
-def findPivots(x_values: Values, x_days: int, x_isHigh: bool) -> list[int]:
-    """山（x_isHigh が False なら谷）の日の番号。
-
-    前後 x_days 日のどれよりも高い（低い）日。後ろの日数がそろうまでは山にしない。
-    同じ値が続くときは最初の日。
+    後ろの日数がそろうまでは山にしない。
     """
-    p_sign = 1 if x_isHigh else -1
     p_found = []
     for index in range(x_days, len(x_values) - x_days):
         p_window = x_values[index - x_days : index + x_days + 1]
-        if any(value is None for value in p_window):
+        if None in p_window:
             continue
-        p_center = x_values[index] * p_sign
-        p_before = [value * p_sign for value in p_window[:x_days]]
-        p_after = [value * p_sign for value in p_window[x_days + 1 :]]
-        if p_center > max(p_before) and p_center >= max(p_after):
+        if max(p_window[:x_days]) < x_values[index] == max(p_window):
             p_found.append(index)
     return p_found
-
-
-@dataclass(frozen=True)
-class LineBreak:
-    """2つの山（谷）を結んだ線を、終わりの日に抜けたこと。"""
-
-    index: int
-    first: int
-    second: int
-
-
-def findLineBreaks(x_values: Values, x_days: int, x_isUpper: bool) -> list[LineBreak]:
-    """上値ライン（直近の2つの山を結ぶ線）を上へ抜けた日。
-
-    x_isUpper が False なら、下値ライン（2つの谷を結ぶ線）を下へ割った日。
-    その日までに確かめられた山と谷だけを使う。
-    """
-    p_sign = 1 if x_isUpper else -1
-    p_pivots = findPivots(x_values, x_days, x_isUpper)
-    p_breaks = []
-    for index in range(1, len(x_values)):
-        p_known = [pivot for pivot in p_pivots if pivot + x_days <= index - 1]
-        if len(p_known) < 2:
-            continue
-        p_first, p_second = p_known[-2:]
-        p_slope = (x_values[p_second] - x_values[p_first]) / (p_second - p_first)
-
-        def isBeyond(x_index, x_from=p_second, x_slope=p_slope):
-            p_line = x_values[x_from] + x_slope * (x_index - x_from)
-            return (x_values[x_index] - p_line) * p_sign > 0
-
-        if isBeyond(index) and not isBeyond(index - 1):
-            p_breaks.append(LineBreak(index, p_first, p_second))
-    return p_breaks
-
-
-def findDivergences(
-    x_prices: Values, x_strengths: Values, x_days: int, x_within: int
-) -> list[int]:
-    """株価の山は切り上がり、RSI は切り下がった組の、後の山の日の番号。"""
-    p_pivots = findPivots(x_prices, x_days, x_isHigh=True)
-    return [
-        second
-        for first, second in itertools.pairwise(p_pivots)
-        if second - first <= x_within
-        and x_strengths[first] is not None
-        and x_prices[second] > x_prices[first]
-        and x_strengths[second] < x_strengths[first]
-    ]

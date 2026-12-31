@@ -45,7 +45,7 @@ def test_006_SPEC_05_the_repository_rule_files_have_every_item(timingRules):
 
 def test_006_SPEC_05_a_broken_rule_stops_only_its_own_judgement(tmp_path):
     p_rules = timing_builders.readRules(
-        tmp_path / "context", {"S-401: {drop: 0.10,": "S-401: {drop: 壊れた値,"}
+        tmp_path / "context", {"day_drop: 0.05": "day_drop: 壊れた値"}
     )
 
     p_timing = judge(p_rules, timing_builders.listClimb(DAYS))
@@ -70,6 +70,19 @@ def test_006_SPEC_05_ranges_written_the_other_way_are_unreadable(tmp_path):
     assert "確かめられない" in p_timing.protectNote
 
 
+@pytest.mark.parametrize(
+    "p_old, p_new, p_ids",
+    [
+        ("long_days: 75", "long_days: 20", ["timing.middle_days", "timing.long_days"]),
+        ("day_drop: 0.05", "day_drop: 1", ["S-401"]),
+    ],
+)
+def test_006_SPEC_05_values_out_of_range_are_unreadable(p_old, p_new, p_ids, tmp_path):
+    p_rules = timing_builders.readRules(tmp_path / "context", {p_old: p_new})
+
+    assert [each.rule_id for each in p_rules.problems] == p_ids
+
+
 def test_006_SPEC_05_missing_files_stop_every_judgement(tmp_path):
     p_rules = rules.readTimingRules(tmp_path)
 
@@ -80,11 +93,22 @@ def test_006_SPEC_05_missing_files_stop_every_judgement(tmp_path):
     assert p_rules.problems
 
 
-def test_006_SPEC_07_calm_prices_have_no_sign(timingRules):
-    p_timing = judge(timingRules, timing_builders.listClimb(DAYS))
-
-    assert p_timing.result == judging.WATCH
+def test_006_SPEC_07_calm_prices_without_supply_wait(timingRules):
+    p_timing = judge(timingRules, timing_builders.listClimb(150))
+    # 株価が1年分なく、信用残高もないので、需給の3条件のどれも分からない。
+    assert p_timing.result == judging.WAIT
+    assert p_timing.reasons[0] == judging.NO_SUPPLY
     assert {each.status for each in p_timing.entries} == {judging.NOT_MET}
+
+
+def test_006_SPEC_07_the_missing_side_is_the_reason(timingRules):
+    p_climb = timing_builders.listClimb(DAYS)
+
+    p_timing = judge(timingRules, p_climb, **buildMargins(Decimal(80), Decimal(100)))
+
+    assert p_timing.result == judging.WAIT
+    assert p_timing.reasons[0] == "買いのサインが足りない"
+    assert [each[:5] for each in p_timing.reasons[1:]] == ["S-406", "S-407"]
 
 
 def test_006_SPEC_07_no_price_is_undeterminable(timingRules):
@@ -96,49 +120,75 @@ def test_006_SPEC_07_no_price_is_undeterminable(timingRules):
 
 
 def test_006_SPEC_07_short_history_is_undeterminable_with_the_days(timingRules):
-    p_timing = judge(timingRules, timing_builders.listWaves(100))
+    p_timing = judge(timingRules, timing_builders.listClimb(64))
 
     assert p_timing.result == judging.UNDETERMINABLE
-    assert "株価が100日分しかない（要る日数：200）" in "".join(p_timing.reasons)
+    assert "株価が64日分しかない（要る日数：75）" in "".join(p_timing.reasons)
 
 
 @pytest.mark.parametrize(
     "p_elapsed, p_status", [(0, "該当"), (3, "該当"), (4, "該当しない")]
 )
-def test_006_SPEC_09_plunge_waits_three_business_days(timingRules, p_elapsed, p_status):
-    p_closes = [*timing_builders.listWaves(DAYS), *[895] * (p_elapsed + 1)]
+@pytest.mark.parametrize("p_drops", [[950], [968, 936, 900]])
+def test_006_SPEC_09_plunge_waits_three_business_days(
+    timingRules, p_elapsed, p_status, p_drops
+):
+    """1日で5%の下げか、3日で10%の下げ。境目の値も急落に入れる。"""
+    p_closes = [*[1000] * DAYS, *p_drops, *[p_drops[-1]] * p_elapsed]
 
-    p_timing = judge(timingRules, p_closes)
+    p_plunge = findFinding(judge(timingRules, p_closes).entries, "S-401")
 
-    p_plunge = findFinding(p_timing.entries, "S-401")
-    assert p_plunge.status == p_status
-    assert f"{p_elapsed}営業日たった" in p_plunge.basis
+    # 3日前との比べ方では、下げた後の日も急落の日になることがある。
+    assert p_plunge.status == p_status, p_plunge.basis
 
 
-def test_006_SPEC_07_plunge_alone_means_wait():
-    p_findings = (
-        judging.Finding("S-401", "急落", judging.MET, "根拠"),
-        judging.Finding("S-403", "線", judging.NOT_MET, "根拠"),
-        judging.Finding("S-407", "買い", judging.MET, "根拠"),
+@pytest.mark.parametrize("p_drops", [[951], [968, 936, 901]])
+def test_006_SPEC_09_a_smaller_fall_is_not_a_plunge(timingRules, p_drops):
+    p_closes = [*[1000] * DAYS, *p_drops]
+
+    p_plunge = findFinding(judge(timingRules, p_closes).entries, "S-401")
+
+    assert p_plunge.status == judging.NOT_MET
+
+
+def decide(**x_statuses):
+    """書かない条件は「該当しない」。S402 の形で番号を書く。"""
+    p_ids = ("S-401", *judging.SKIP_IDS, *judging.BUY_IDS)
+    p_supply, *p_entries = (
+        judging.Finding(
+            ruleId,
+            "名前",
+            x_statuses.get(ruleId.replace("-", ""), "該当しない"),
+            "根拠",
+        )
+        for ruleId in ("S-302", *p_ids)
     )
+    return judging.decideResult((p_supply,), tuple(p_entries))[0]
 
-    assert judging.decideResult(p_findings)[0] == judging.WAIT
 
-
-def test_006_SPEC_07_buy_sign_needs_every_skip_sign_to_be_checked():
-    p_buy = judging.Finding("S-407", "買い", judging.MET, "根拠")
-    p_clear = judging.Finding("S-403", "線", judging.NOT_MET, "根拠")
-    p_unknown = judging.Finding("S-403", "線", figures.MISSING, "日数")
-    p_skip = judging.Finding("S-405", "割れ", judging.MET, "根拠")
-
-    assert judging.decideResult((p_clear, p_buy))[0] == judging.BUY_SIGN
-    assert judging.decideResult((p_unknown, p_buy))[0] == judging.UNDETERMINABLE
-    # 1つでも見送りのサインがあれば、ほかが分からなくても見送り。
-    assert judging.decideResult((p_unknown, p_skip, p_buy))[0] == judging.SKIP
+@pytest.mark.parametrize(
+    "p_statuses, p_result",
+    [
+        ({}, "待つ"),
+        ({"S302": "該当"}, "待つ"),
+        ({"S407": "該当"}, "待つ"),
+        ({"S302": "該当", "S406": "該当"}, "買い時"),
+        ({"S302": "該当", "S407": "該当"}, "買い時"),
+        ({"S302": "該当", "S407": "該当", "S406": "データ不足"}, "買い時"),
+        ({"S302": "データ不足", "S407": "該当"}, "待つ"),
+        ({"S302": "該当", "S407": "該当", "S401": "該当"}, "待つ"),
+        ({"S302": "該当", "S407": "該当", "S401": "データ不足"}, "判定できない"),
+        ({"S401": "該当", "S403": "データ不足"}, "判定できない"),
+        ({"S302": "該当", "S407": "該当", "S403": "未定"}, "判定できない"),
+        ({"S402": "該当", "S403": "データ不足", "S401": "該当"}, "見送り"),
+    ],
+)
+def test_006_SPEC_07_the_first_matching_row_is_the_result(p_statuses, p_result):
+    assert decide(**p_statuses) == p_result
 
 
 def test_006_SPEC_09_steady_fall_is_a_walk_and_dead_crosses(timingRules):
-    p_fall = [1000 - 2 * step * step for step in range(1, 9)]
+    p_fall = [1000 - 2 * step * step for step in range(1, 7)]
     p_closes = [*timing_builders.listWaves(DAYS), *p_fall]
 
     p_timing = judge(timingRules, p_closes)
@@ -146,7 +196,6 @@ def test_006_SPEC_09_steady_fall_is_a_walk_and_dead_crosses(timingRules):
     assert p_timing.result == judging.SKIP
     for ruleId in ("S-402", "S-403", "S-405"):
         assert findFinding(p_timing.entries, ruleId).status == judging.MET, ruleId
-    assert findFinding(p_timing.endings, "S-503", 1).status == judging.MET
 
 
 def test_006_SPEC_09_an_old_dead_cross_is_not_a_new_sign(timingRules):
@@ -155,51 +204,88 @@ def test_006_SPEC_09_an_old_dead_cross_is_not_a_new_sign(timingRules):
     p_cross = findFinding(judge(timingRules, p_closes).entries, "S-403")
 
     assert p_cross.status == judging.NOT_MET
-    assert "直近の期間に抜けた日はない" in p_cross.basis
+    assert "25日前以降に抜けた日はない" in p_cross.basis
 
 
-def test_006_SPEC_09_recovery_lists_the_steps_that_are_done(timingRules):
+def test_006_SPEC_09_recovery_needs_the_four_steps(timingRules):
     p_fall = [1000 - 2 * step * step for step in range(1, 9)]
-    p_calm = [874, 876, 875, 877, 876, 880]
-    p_rise = [890, 905, 920, 935, 950, 965, 975]
+    p_calm = [874, 876, 875, 877, 876, 880, 878, 881, 880, 882, 881, 884]
+    p_rise = [886, 889, 893, 898, 904, 910, 917, 918, 919, 920, 921]
+    p_base = [*timing_builders.listWaves(DAYS), *p_fall, *p_calm]
 
-    p_middle = judge(timingRules, [*timing_builders.listWaves(DAYS), *p_fall, *p_calm])
-    p_end = judge(
-        timingRules, [*timing_builders.listWaves(DAYS), *p_fall, *p_calm, *p_rise]
-    )
+    def find(x_count):
+        p_timing = judge(timingRules, [*p_base, *p_rise[:x_count]])
+        return findFinding(p_timing.entries, "S-406")
 
-    p_before = findFinding(p_middle.entries, "S-406")
-    assert p_before.status == judging.NOT_MET
-    assert "25日線まで戻る" in p_before.basis.split("まだ：")[1]
-    p_after = findFinding(p_end.entries, "S-406")
-    assert p_after.status == judging.MET, p_after.basis
+    for count, text in (
+        (0, "日柄調整（10日）が済んでいない"),
+        (2, "安値を更新した"),
+        (4, "終値が25日線まで戻っていない"),
+    ):
+        assert find(count).status == judging.NOT_MET
+        assert text in find(count).basis
+    # 25日線に戻った日から5日目まで。
+    assert [find(count).status for count in (6, 10)] == [judging.MET] * 2
+    assert "直近5日より前に戻っている" in find(11).basis
 
 
-def test_006_SPEC_09_sudden_expansion_of_a_narrow_band_is_a_buy_sign(timingRules):
+def test_006_SPEC_09_sudden_expansion_alone_is_not_a_sign(timingRules):
     p_quiet = [2200 + Decimal(index) / 10 for index in range(60)]
     p_closes = [*timing_builders.listClimb(DAYS), *p_quiet, 2210, 2216]
 
     p_sign = findFinding(judge(timingRules, p_closes).entries, "S-407")
 
-    assert p_sign.status == judging.MET
-    assert "広がった" in p_sign.basis
+    assert p_sign.status == judging.NOT_MET
+    # バンド幅は、数字だけを添える。
+    assert "バンド幅（−2σから+2σ、中央線比）" in p_sign.basis
 
 
-def test_006_SPEC_09_strong_sign_expires_after_five_business_days(timingRules):
-    p_closes = timing_builders.listWaves(DAYS)
+def test_006_SPEC_09_strong_sign_lasts_five_days_with_its_first_day(timingRules):
+    p_closes = timing_builders.listWaves(300)
     for index in range(40):
-        p_closes.append(p_closes[-1] + (-6 if index % 8 < 5 else 3))
+        p_closes.append(p_closes[-1] + (-6 if index % 12 < 8 else 3))
+    p_margins = buildMargins(Decimal(80), Decimal(100))
 
-    p_signs = []
-    for _day in range(7):
-        p_closes.append(p_closes[-1] + 5)
-        p_signs.append(findFinding(judge(timingRules, p_closes).entries, "S-407"))
+    p_timings = []
+    for _day in range(8):
+        p_closes.append(p_closes[-1] + 6)
+        p_timings.append(judge(timingRules, p_closes, **p_margins))
 
-    assert [each.status for each in p_signs] == [judging.MET] * 5 + [
-        judging.NOT_MET
-    ] * 2
-    assert "出てから1営業日" in p_signs[0].basis
-    assert "出てから5営業日" in p_signs[4].basis
+    p_signs = [findFinding(each.entries, "S-407").status for each in p_timings]
+    # 2日目に、2つのサインがそろう。
+    assert p_signs == [judging.NOT_MET, *[judging.MET] * 5, *[judging.NOT_MET] * 2]
+    # 需給もそろっているので「買い時」。サインが古くなれば「待つ」。
+    assert [each.result for each in p_timings] == [
+        judging.WAIT,
+        *[judging.BUY] * 5,
+        *[judging.WAIT] * 2,
+    ]
+
+
+def test_006_SPEC_09_divergence_needs_the_break_of_the_line_between_the_peaks(
+    timingRules,
+):
+    p_closes = [
+        *timing_builders.listWaves(DAYS),
+        *[1000 + 10 * step for step in range(1, 13)],
+        *[1120 - 8 * step for step in range(1, 9)],
+        *[1056 + 6 * step for step in range(1, 13)],
+        *[1128 - 7 * step for step in range(1, 11)],
+    ]
+
+    p_timing = judge(timingRules, p_closes)
+    p_broken = judge(timingRules, [*p_closes, 1051])
+    p_old = judge(timingRules, [*p_closes, *[1051] * 6])
+
+    assert findFinding(p_timing.entries, "S-404").status == judging.NOT_MET
+    assert "下値ライン 1,056円" in findFinding(p_timing.entries, "S-404").basis
+    for each in (p_broken, p_old):
+        assert findFinding(each.entries, "S-404").status == judging.MET
+    # トレンド終了のサインは、初めて下回った日から5日目まで。
+    p_statuses = [
+        findFinding(each.endings, "S-503").status for each in (p_broken, p_old)
+    ]
+    assert p_statuses == [judging.MET, judging.NOT_MET]
 
 
 def test_006_SPEC_08_margin_ratio_out_of_the_plan_is_a_gap_and_not_a_stop(timingRules):
@@ -210,7 +296,7 @@ def test_006_SPEC_08_margin_ratio_out_of_the_plan_is_a_gap_and_not_a_stop(timing
     p_timing = judge(timingRules, timing_builders.listClimb(DAYS), states=p_states)
 
     assert p_timing.marginRatio.status == "データ不足（契約外）"
-    assert p_timing.result == judging.WATCH
+    assert p_timing.result == judging.WAIT
 
 
 def test_006_SPEC_08_margin_ratio_is_the_long_over_the_short(timingRules):
@@ -222,40 +308,35 @@ def test_006_SPEC_08_margin_ratio_is_the_long_over_the_short(timingRules):
     p_empty = judge(timingRules, p_waves, **buildMargins(None, Decimal(100)))
 
     assert p_low.marginRatio.value == Decimal("0.8")
-    assert p_low.supply[1].status == judging.MET
+    assert p_low.supply[0].status == judging.MET
     # 線と同じ値は「未満」ではない。
-    assert p_even.supply[1].status == judging.NOT_MET
+    assert p_even.supply[0].status == judging.NOT_MET
     assert p_zero.marginRatio.status == figures.UNCOMPUTABLE
     assert p_empty.marginRatio.status == figures.MISSING
     assert p_low.marginDate == date(2026, 12, 18)
 
 
-def test_006_SPEC_08_target_is_not_claimed_without_the_loan_notice(timingRules):
-    # 高値は400営業日の初めの山ではなく、同じ高さの最後の山なので、半年は経っていない。
+def test_006_SPEC_08_margins_after_the_last_price_are_not_used(timingRules):
     p_waves = timing_builders.listWaves(DAYS)
-    p_waves[200] = 1100
+    p_late = jquants.MarginRow(date(2026, 12, 25), Decimal(1), Decimal(2))
 
-    p_timing = judge(timingRules, p_waves, **buildMargins(Decimal(1), Decimal(2)))
+    p_timing = judge(timingRules, p_waves, margins=(p_late,))
 
-    assert [each.status for each in p_timing.supply] == [
-        figures.MISSING,
-        judging.MET,
-        judging.MET,
-        figures.MISSING,
+    assert p_timing.marginRatio.status == figures.MISSING
+
+
+def test_006_SPEC_08_half_a_year_is_counted_from_the_newest_high(timingRules):
+    p_waves = timing_builders.listWaves(DAYS)
+    p_old, p_new = list(p_waves), list(p_waves)
+    p_old[200] = p_new[200] = p_new[-20] = 1100
+
+    p_statuses = [
+        judge(timingRules, closes).supply[1].status for closes in (p_old, p_new)
     ]
-    assert "貸株注意喚起" in p_timing.supply[0].basis
 
-
-def test_006_SPEC_08_repayment_is_six_months_after_the_high(timingRules):
-    p_waves = timing_builders.listWaves(DAYS)
-    p_waves[-20] = 1200
-    p_data = timing_builders.buildData(p_waves)
-    p_day = p_data.bars[-20].day
-
-    p_text = judging.describeRepayment(p_data, timingRules).value
-
-    assert f"{p_day.month}月高値（{p_day}）" in p_text
-    assert str(judging.addMonths(p_day, 6)) in p_text
+    assert p_statuses == [judging.MET, judging.NOT_MET]
+    p_short = judge(timingRules, timing_builders.listWaves(200)).supply[1]
+    assert "株価が1年分ない" in p_short.basis
 
 
 def test_006_SPEC_08_add_months_stops_at_the_end_of_the_month():
@@ -263,26 +344,34 @@ def test_006_SPEC_08_add_months_stops_at_the_end_of_the_month():
     assert judging.addMonths(date(2026, 1, 31), -2) == date(2025, 11, 30)
 
 
-def test_006_SPEC_10_levels_are_the_lines_and_the_next_round_price(timingRules):
-    p_levels = {
-        each.label: each
-        for each in judge(timingRules, timing_builders.listWaves(DAYS)).levels
-    }
+def test_006_SPEC_10_levels_are_in_the_order_of_the_price(timingRules):
+    p_levels = judge(timingRules, timing_builders.listWaves(DAYS)).levels
 
-    assert set(p_levels) == {
+    assert {each.label for each in p_levels} == {
         "25日線",
         "一目の雲の下限",
         "一目の雲の上限",
         "+2σ",
         "+3σ",
         "+4σ",
-        "節目の価格",
-        "直近の高値",
+        "直近1年の高値",
     }
-    # 終値995円の次の節目は、100円の桁の半分の50円ごと。
-    assert p_levels["節目の価格"].price.value == 1000
-    assert p_levels["直近の高値"].price.value == 1012
-    assert p_levels["+2σ"].isAbove
+    p_prices = [each.price.value for each in p_levels]
+    assert p_prices == sorted(p_prices)
+    p_high = next(each for each in p_levels if "高値" in each.label)
+    assert p_high.price.value == 1012
+    assert round(p_high.gap, 4) == Decimal("0.0171")
+    # 終値995円がもう届いている目安。
+    assert p_levels[0].isPassed == (p_levels[0].price.value <= 995)
+
+
+def test_006_SPEC_10_a_passed_level_is_told(timingRules):
+    p_timing = judge(timingRules, timing_builders.listClimb(DAYS))
+
+    p_rows = report.buildLevels(p_timing)
+
+    p_row = next(row for row in p_rows if "25日線" in row)
+    assert "すでに超えている" in p_row
 
 
 def test_006_SPEC_10_cloud_without_highs_and_lows_is_a_gap(timingRules):
@@ -295,26 +384,43 @@ def test_006_SPEC_10_cloud_without_highs_and_lows_is_a_gap(timingRules):
     p_cloud = next(each for each in p_timing.levels if "雲の下限" in each.label)
     assert p_cloud.price.status == figures.MISSING
     assert "timing fetch" in p_cloud.price.reason
-    assert p_cloud.isAbove is None
+    assert p_cloud.gap is None
+    # 価格がない目安は最後。
+    assert p_cloud in p_timing.levels[-3:]
 
 
 def test_006_SPEC_11_the_end_of_an_upper_walk_is_a_sign(timingRules):
     p_rise = [1000 + 2 * step * step for step in range(1, 9)]
     p_closes = [*timing_builders.listWaves(DAYS), *p_rise]
 
-    p_going = findFinding(judge(timingRules, p_closes).endings, "S-503", 2)
-    p_ended = findFinding(
-        judge(timingRules, [*p_closes, *[1100] * 6]).endings, "S-503", 2
-    )
+    def find(*x_tail):
+        p_timing = judge(timingRules, [*p_closes, *x_tail])
+        return findFinding(p_timing.endings, "S-503", 2)
 
-    assert p_going.status == judging.NOT_MET
-    assert "続いている" in p_going.basis
-    assert p_ended.status == judging.MET
+    assert find().status == judging.NOT_MET
+    assert "続いている" in find().basis
+    # 終値が+1σを初めて下回った日から、5日目まで。
+    assert find(1030).status == judging.MET
+    assert "+1σを初めて下回った" in find(1030).basis
+    assert find(*[1030] * 5).status == judging.MET
+    assert find(*[1030] * 6).status == judging.NOT_MET
+
+
+def test_006_SPEC_11_the_middle_break_is_a_sign_only_when_it_is_new(timingRules):
+    p_fall = [1000 - 2 * step * step for step in range(1, 9)]
+
+    def find(x_count):
+        p_closes = [*timing_builders.listClimb(DAYS, 201, 2), *p_fall[:x_count]]
+        return findFinding(judge(timingRules, p_closes).endings, "S-503", 1).status
+
+    assert find(1) == judging.NOT_MET
+    p_statuses = [find(count) for count in range(1, 9)]
+    assert judging.MET in p_statuses
 
 
 def test_006_SPEC_12_exit_line_needs_the_purchase_and_the_rule(tmp_path, timingRules):
     p_waves = timing_builders.listWaves(DAYS)
-    p_short = judging.Purchase(Decimal(1000), judging.SHORT_TERM)
+    p_short = judging.Purchase(Decimal(1000), judging.SHORT_TERM, Decimal(996))
     p_decided = timing_builders.readRules(
         tmp_path / "decided", {"short_loss: 未定": "short_loss: 0.08"}
     )
@@ -323,51 +429,52 @@ def test_006_SPEC_12_exit_line_needs_the_purchase_and_the_rule(tmp_path, timingR
     p_undecided = judge(timingRules, p_waves, p_short).exitPlan
     p_plan = judge(p_decided, p_waves, p_short).exitPlan
 
-    assert "買値の指定がない" in p_none.line.reason
-    assert p_none.advice is None
-    assert p_undecided.line.status == figures.UNDECIDED
-    assert "S-505" in p_undecided.line.reason
-    assert p_plan.line.value == 920
-    assert "株価は撤退ラインより上" in p_plan.advice
+    assert p_none.lines == ()
+    assert p_none.messages == ("買値の指定がない", "短期か長期の指定がない")
+    assert p_undecided.lines[0].price.status == figures.UNDECIDED
+    assert "S-505" in p_undecided.lines[0].price.reason
+    # 終値は995円。
+    assert [(each.price.value, each.isBelow) for each in p_plan.lines] == [
+        (920, False),
+        (996, True),
+    ]
+    assert "撤退の目安に当たる" in p_plan.messages[0]
 
 
-def test_006_SPEC_12_price_under_the_line_is_told(tmp_path):
+@pytest.mark.parametrize(
+    "p_purchase, p_message",
+    [
+        (judging.Purchase(price=Decimal(1000)), "短期か長期の指定がない"),
+        (judging.Purchase(term=judging.SHORT_TERM), "買値の指定がない"),
+    ],
+)
+def test_006_SPEC_12_half_of_the_purchase_tells_what_is_missing(
+    p_purchase, p_message, timingRules
+):
+    p_plan = judge(timingRules, timing_builders.listWaves(DAYS), p_purchase).exitPlan
+
+    assert (p_plan.lines, p_plan.messages) == ((), (p_message,))
+
+
+def test_006_SPEC_12_the_same_price_as_the_line_is_not_below(tmp_path):
     p_rules = timing_builders.readRules(
-        tmp_path / "context", {"short_loss: 未定": "short_loss: 0.08"}
+        tmp_path / "context", {"short_loss: 未定": "short_loss: 0.5"}
     )
-    p_purchase = judging.Purchase(Decimal(1200), judging.SHORT_TERM)
+    p_purchase = judging.Purchase(Decimal(1990), judging.SHORT_TERM)
 
     p_plan = judge(p_rules, timing_builders.listWaves(DAYS), p_purchase).exitPlan
 
-    assert "株価が撤退ライン以下" in p_plan.advice
+    assert (p_plan.lines[0].price.value, p_plan.lines[0].isBelow) == (995, False)
 
 
-def test_006_SPEC_12_long_term_has_no_ratio_line(timingRules):
-    p_purchase = judging.Purchase(Decimal(1000), judging.LONG_TERM)
+def test_006_SPEC_12_long_term_has_no_line(timingRules):
+    p_purchase = judging.Purchase(Decimal(1000), judging.LONG_TERM, Decimal(950))
 
     p_plan = judge(timingRules, timing_builders.listWaves(DAYS), p_purchase).exitPlan
 
-    assert p_plan.line.value is None
-    assert "S-504" in p_plan.line.reason
-    assert p_plan.advice.startswith("長期は")
-    assert [label for label, _price, _broken in p_plan.bases] == [
-        "25日線（終値で割ったら）",
-        "200日線（終値で割ったら）",
-    ]
-
-
-def test_006_SPEC_12_a_line_above_the_price_is_marked_as_broken(timingRules):
-    p_closes = [*timing_builders.listClimb(DAYS), 1500]
-
-    p_plan = judge(timingRules, p_closes).exitPlan
-
-    assert p_plan.bases[0][1].value > 1500
-    assert [isBroken for _label, _price, isBroken in p_plan.bases] == [True, True]
-    assert all(
-        report.ALREADY_BROKEN in text
-        for label, text in report.listExitLines(p_plan)
-        if "候補" in label
-    )
+    assert p_plan.lines == ()
+    assert "S-504" in p_plan.messages[0]
+    assert "長期では使わない" in p_plan.messages[1]
 
 
 def test_006_SPEC_12_the_note_is_for_the_second_half_of_the_year(timingRules):

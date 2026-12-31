@@ -6,7 +6,7 @@
 import re
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 from urllib.parse import urlencode
 
@@ -101,15 +101,26 @@ def readSector(x_text: str) -> str | None:
 
 
 def readPurchase(x_query: dict[str, list[str]]) -> judging.Purchase | None:
-    """買値の入力。空なら指定なし。"""
-    p_price = getText(x_query, "price")
-    if not p_price:
+    """買値、期間、根拠のラインの入力。買値もラインも空なら指定なし。"""
+    p_price, p_line = (
+        getText(x_query, name).replace(",", "") for name in ("price", "line")
+    )
+    p_term = getText(x_query, "term")
+    if not p_price and not p_line:
         return None
     try:
-        p_text = f"0={p_price.replace(',', '')}:{getText(x_query, 'term')}"
-        return timing_cli.readPurchase(p_text)[1]
+        if p_term not in ("", judging.SHORT_TERM, judging.LONG_TERM):
+            raise timing_cli.UsageError
+        p_purchase = judging.Purchase(term=p_term or None)
+        if p_price:
+            p_purchase = timing_cli.readPurchase(f"0={p_price}:{p_term}")[1]
+        if p_line:
+            p_purchase = replace(p_purchase, line=timing_cli.readLine(f"0={p_line}")[1])
     except timing_cli.UsageError:
-        raise BadRequest("買値は0より大きい数字、期間は短期か長期で入れる") from None
+        raise BadRequest(
+            "買値と根拠のラインは0より大きい数字、期間は短期か長期で入れる"
+        ) from None
+    return p_purchase
 
 
 def getText(x_query: dict[str, list[str]], x_name: str) -> str:
@@ -535,11 +546,13 @@ def buildPurchaseForm(
     p_hidden = f'<input type="hidden" name="code" value="{escape(x_code)}">' + "".join(
         f'<input type="hidden" name="with" value="{escape(code)}">' for code in x_peers
     )
-    p_price = "" if x_purchase is None else f"{x_purchase.price:f}"
-    p_term = judging.SHORT_TERM if x_purchase is None else x_purchase.term
+    p_given = x_purchase or judging.Purchase(term=judging.SHORT_TERM)
+    p_price, p_line = (
+        "" if each is None else f"{each:f}" for each in (p_given.price, p_given.line)
+    )
     p_radios = "".join(
         f'<label><input type="radio" name="term" value="{term}"'
-        f"{' checked' if term == p_term else ''}>{term}</label>"
+        f"{' checked' if term == p_given.term else ''}>{term}</label>"
         for term in (judging.SHORT_TERM, judging.LONG_TERM)
     )
     return (
@@ -547,8 +560,11 @@ def buildPurchaseForm(
         "<label>買値（1株、円）"
         f'<input name="price" inputmode="decimal" autocomplete="off"'
         f' value="{escape(p_price)}"></label>'
+        "<label>根拠にしたライン（円、なくてもよい）"
+        f'<input name="line" inputmode="decimal" autocomplete="off"'
+        f' value="{escape(p_line)}"></label>'
         f"<fieldset><legend>期間</legend>{p_radios}</fieldset>"
-        "<button>撤退の目安を出す</button><small>買値は保存しない</small></form>"
+        "<button>撤退の目安を出す</button><small>入れた値は保存しない</small></form>"
     )
 
 

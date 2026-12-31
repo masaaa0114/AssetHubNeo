@@ -18,10 +18,11 @@ PERIOD_FIELDS = {
     "short_days": base.POSITIVE,
     "middle_days": base.POSITIVE,
     "long_days": base.POSITIVE,
-    "slope_days": base.POSITIVE,
+    "cross_days": base.POSITIVE,
     "signal_days": base.POSITIVE,
     "pivot_days": base.POSITIVE,
     "high_months": base.POSITIVE,
+    "old_days": base.POSITIVE,
     "rsi_days": base.POSITIVE,
     "macd_short_days": base.POSITIVE,
     "macd_long_days": base.POSITIVE,
@@ -35,43 +36,39 @@ PERIOD_FIELDS = {
 RULE_FIELDS = {
     "S-004": {"from_month": base.POSITIVE, "to_month": base.POSITIVE},
     "S-302": {"margin_ratio_below": base.RATIO, "months_after_high": base.POSITIVE},
-    "S-303": {
-        "repay_months": base.POSITIVE,
-        "weeks_from": base.COUNT,
-        "weeks_to": base.COUNT,
-    },
     "S-401": {
+        "day_drop": base.RATIO,
         "drop": base.RATIO,
         "window_days": base.POSITIVE,
         "wait_days": base.COUNT,
     },
     "S-402": {
         "sigma": base.RATIO,
+        "end_sigma": base.RATIO,
         "touch_days": base.POSITIVE,
         "within_days": base.POSITIVE,
     },
     "S-404": {"within_days": base.POSITIVE},
-    "S-406": {"calm_days": base.POSITIVE},
-    "S-407": {
-        "gap_days": base.COUNT,
-        "fresh_days": base.POSITIVE,
-        "narrow_days": base.POSITIVE,
-        "expand_ratio": base.RATIO,
-    },
-    "S-501": {
-        "sigma_from": base.POSITIVE,
-        "sigma_to": base.POSITIVE,
-        "round_divisions": base.POSITIVE,
-    },
+    "S-406": {"walk_days": base.POSITIVE, "calm_days": base.POSITIVE},
+    "S-407": {"gap_days": base.COUNT},
+    "S-501": {"sigma_from": base.POSITIVE, "sigma_to": base.POSITIVE},
     "S-505": {"short_loss": base.RATIO},
 }
 # 大小が逆だと意味をなさない組（小さいほう, 大きいほう）。
 ORDERED_FIELDS = {
     "S-004": ("from_month", "to_month"),
-    "S-303": ("weeks_to", "weeks_from"),
     "S-402": ("touch_days", "within_days"),
     "S-501": ("sigma_from", "sigma_to"),
 }
+ORDERED_PERIODS = (
+    ("short_days", "middle_days"),
+    ("middle_days", "long_days"),
+    ("macd_short_days", "macd_long_days"),
+    ("sar_step", "sar_max"),
+)
+# 0より大きく1より小さい割合。
+FRACTION_FIELDS = ("day_drop", "drop", "short_loss")
+OUT_OF_RANGE = "値の範囲が合わない"
 
 
 class Stopped(Exception):
@@ -158,7 +155,7 @@ def readPeriods(x_top, x_repeated, x_ids):
         p_nodes, p_repeated = base.readMap(base.takeChild(x_top, x_repeated, "timing"))
     except base.Unreadable as p_error:
         return base.stopAll(x_ids, p_error, "timing")
-    return {
+    p_entries = {
         f"timing.{key}": base.readEntry(
             f"timing.{key}",
             lambda x_key=key, x_kind=kind: readValues(
@@ -167,16 +164,34 @@ def readPeriods(x_top, x_repeated, x_ids):
         )
         for key, kind in PERIOD_FIELDS.items()
     }
+    p_values = {
+        key: p_entries[f"timing.{key}"].values[key]
+        for key in PERIOD_FIELDS
+        if isinstance(p_entries[f"timing.{key}"], base.RuleValues)
+    }
+    for pair in ORDERED_PERIODS:
+        if (
+            all(key in p_values for key in pair)
+            and p_values[pair[0]] > p_values[pair[1]]
+        ):
+            for key in pair:
+                p_id = f"timing.{key}"
+                p_entries[p_id] = base.RuleProblem(base.PARAMS_FILE, p_id, OUT_OF_RANGE)
+    return p_entries
 
 
 def readRule(x_node, x_ruleId, x_fields):
     p_entry = readValues(
         base.readFields(x_node, tuple(x_fields), x_ruleId, []), x_fields
     )
-    if p_entry != base.UNDECIDED and x_ruleId in ORDERED_FIELDS:
-        p_small, p_large = ORDERED_FIELDS[x_ruleId]
-        if p_entry.values[p_small] > p_entry.values[p_large]:
-            raise base.Unreadable("値の範囲が合わない")
+    if p_entry == base.UNDECIDED:
+        return p_entry
+    p_values = p_entry.values
+    p_small, p_large = ORDERED_FIELDS.get(x_ruleId, (None, None))
+    if (p_small and p_values[p_small] > p_values[p_large]) or any(
+        not 0 < p_values[field] < 1 for field in FRACTION_FIELDS if field in p_values
+    ):
+        raise base.Unreadable(OUT_OF_RANGE)
     return p_entry
 
 

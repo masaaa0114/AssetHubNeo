@@ -217,10 +217,16 @@ def test_007_SPEC_05_the_purchase_makes_the_exit_line(fakeClock, tmp_path):
     )
 
     _status, p_html = ask(
-        p_deps, "/company", ("code", CODE), ("price", "1,000"), ("term", "短期")
+        p_deps,
+        "/company",
+        ("code", CODE),
+        ("price", "1,000"),
+        ("line", "998"),
+        ("term", "短期"),
     )
 
-    assert "買値からの撤退ライン：920.00円" in toText(p_html)
+    assert "買値からの撤退ライン：920.00円（終値は下回っていない）" in toText(p_html)
+    assert "根拠にしたライン：998円（終値は下回っている）" in toText(p_html)
 
 
 def test_007_SPEC_04_missing_financials_show_the_command(deps):
@@ -233,7 +239,7 @@ def test_007_SPEC_04_missing_financials_show_the_command(deps):
     assert p_status == 200
     assert "python -m assethub data fetch 5706" in p_html
     assert "python -m assethub timing fetch 5706" in p_html
-    assert "様子見（買いのサインなし）" in p_html
+    assert "需給の条件が足りない" in p_html
 
 
 def test_007_SPEC_04_unknown_company_is_told(deps):

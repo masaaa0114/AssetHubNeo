@@ -70,7 +70,7 @@ input[type=checkbox], input[type=radio] { width: 20px; height: 20px; flex: none;
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 form label { display: block; }
 .pick, .buy { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 12px; }
-.pick select, .buy input[name=price], .companies input[name=extra] { display: block; width: 100%; max-width: 420px; }
+.pick select, .buy input[name=price], .buy input[name=line], .companies input[name=extra] { display: block; width: 100%; max-width: 420px; }
 .companies { padding-top: 8px; }
 .companies > label { margin-bottom: 12px; }
 .boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 16px; max-height: 50vh; overflow-y: auto; margin-bottom: 12px; }
