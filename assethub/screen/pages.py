@@ -20,7 +20,7 @@ from assethub.evaluate import comparison, figures, markdown, overview_report
 from assethub.judge import company_report as judge_report
 from assethub.judge import criteria, sectors, summary_report, verdict
 from assethub.judge.service import Deps
-from assethub.screen import glossary, margin_chart, oplog, target_form
+from assethub.screen import glossary, margin_chart, oplog, target_form, year_table
 from assethub.screen.markup import Markup, splitSections
 from assethub.timing import cli as timing_cli
 from assethub.timing import entry as timing_entry
@@ -944,6 +944,8 @@ def buildCompanyPage(x_deps: Deps, x_query: dict[str, list[str]]) -> str:
         buildGaps(p_company),
         buildPanels(p_run, p_company, p_markup),
     ]
+    if p_company.evaluation is not None:
+        p_parts.append(year_table.buildSection(p_company.evaluation, p_markup))
     if p_company.entry is not None:
         p_parts.append(buildPrices(p_run, p_company, p_markup))
         p_parts.append(
@@ -1068,7 +1070,11 @@ def buildPanels(x_run, x_company: service.TimedCompany, x_markup: Markup) -> str
         p_head = splitSections(
             judge_report.buildCompanyReport(x_run.judgeRun, p_judged)
         )[0]
-        p_short = (*p_row["会社の質と価格"][1:], f"割安度：{p_row['割安度'][0]}")
+        p_short = (
+            *p_row["会社の質と価格"][1:],
+            f"割安度：{p_row['割安度'][0]}",
+            f"財務データ：{year_table.describeYears(x_company.evaluation)}",
+        )
         p_qualityBody = (
             f"<ul>{''.join(f'<li>{x_markup.labeled(line)}</li>' for line in p_short)}"
             '</ul><details class="long"><summary>区分の理由と、他社との差</summary>'

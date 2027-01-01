@@ -463,18 +463,17 @@ def test_004_SPEC_18_item_8_shows_the_bond_yield_and_its_date(
 
 
 def test_004_SPEC_15_prices_without_value_show_the_missing_item(tmp_path):
-    p_changes = {2025: {"net_income": item_result.notWritten()}}
+    p_changes = {2025: {"cash_and_deposits": item_result.notWritten()}}
 
     _, p_report = buildReport(tmp_path, x_changes=p_changes)
 
     p_chapter = getChapter(p_report, 8)
-    # 利益の伸びは残る9年度で測るので、その印も付く。
-    p_text = f"データ不足（{item_result.NOT_WRITTEN}、9年で計算）"
+    p_text = f"データ不足（{item_result.NOT_WRITTEN}）"
     for label in ("適正価格", "打診買い価格", "本命価格"):
         assert f"- {label}：{p_text}" in p_chapter.splitlines()
     assert "- 価格の区分：出せない（データ不足）" in p_chapter.splitlines()
     assert (
-        f"当期純利益 2025年度（2026-03-31）データ不足：{item_result.NOT_WRITTEN}"
+        f"現金及び預金 2025年度（2026-03-31）データ不足：{item_result.NOT_WRITTEN}"
         in p_chapter
     )
 
@@ -720,7 +719,12 @@ def test_004_SPEC_35_columns_of_the_own_sector_are_listed(
         "50160": ("架空石油", "石油・石炭製品"),
     }
     saveReportCompanies(
-        tmp_path, p_companies, {2025: {"investing_cf": item_result.notWritten()}}
+        tmp_path,
+        p_companies,
+        {
+            year: {"investing_cf": item_result.notWritten()}
+            for year in range(2016, 2026)
+        },
     )
     p_rules = builders.buildReportRules(tmp_path)
     p_run = builders.buildRun(tmp_path, p_rules, tuple(p_companies))
@@ -1644,7 +1648,8 @@ def test_004_SPEC_30_sectors_of_two_companies_are_compared_without_excluded_ones
         "5802": ("架空電線2", "非鉄金属"),
     }
     # 投資CF がないので、比較の「現金を生む力」がデータ不足になる。
-    p_changes = {2025: {"investing_cf": item_result.notWritten()}}
+    p_none = {"investing_cf": item_result.notWritten()}
+    p_changes = {year: p_none for year in range(2016, 2026)}
     p_deps = buildDeps(tmp_path, fakeClock, p_companies, x_changes=p_changes)
 
     runCommand(p_deps, *p_companies)

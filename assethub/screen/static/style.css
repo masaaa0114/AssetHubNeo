@@ -188,6 +188,16 @@ tbody tr:hover > * { background: var(--bg); }
 .matrix th.drop-before { box-shadow: inset 3px 0 0 var(--accent); }
 .matrix th.drop-after { box-shadow: inset -3px 0 0 var(--accent); }
 .matrix .move { display: flex; gap: 4px; margin-top: 6px; }
+/* 年度ごとの財務データ。見出しの行と項目の列を残して動かす。 */
+.scroll.tall { max-height: 75vh; overflow: auto; }
+.years th, .years td { padding: 5px 7px; min-width: 0; }
+.years th:first-child { width: 15em; min-width: 15em; }
+.years thead small { font-size: .72rem; }
+.years td { text-align: right; white-space: nowrap; }
+.years thead th { position: sticky; top: 0; z-index: 2; text-align: right; vertical-align: bottom; }
+.years thead th:first-child { z-index: 3; text-align: left; }
+.years .group th, .years .group td { background: var(--accent-bg); color: var(--accent-deep); font-weight: 700; }
+.years .gap .tip { min-height: 0; color: inherit; }
 .matrix .move button { min-width: 32px; min-height: 28px; padding: 2px 8px; line-height: 1; }
 /* 「判定できない」の理由が、細い列で縦に伸びないようにする。 */
 .cards td:nth-child(2) { min-width: 17em; }

@@ -21,6 +21,8 @@ ABOVE_FAIR_ZONE = ("見送り", "B-506")
 NO_EARNINGS = "基準オーナー収益が0以下"
 NO_VALUE = "1株の価値が0以下"
 NO_BOND_YIELD = "利回りが未入力"
+# 利益が1年分だけのときの理由と印。
+ONE_YEAR = "1年分では利益の伸びを出せない"
 
 # 価格に使う common の年数（spec §3「読めないときに止まる範囲」）。
 COMMON_KEYS = ("long_years", "min_long_years", "average_years")
@@ -111,7 +113,7 @@ def valueCompany(x_saved: saved.SavedCompany, x_rules: rules.Rules) -> Valuation
     p_baseEarnings = p_baseStop
     if p_baseEarnings is None:
         p_years = indicators.listRecentYears(x_saved, p_priceRule.values["base_years"])
-        p_baseEarnings = figures.average(
+        p_baseEarnings = figures.averageAvailable(
             [x_saved.item(year, "net_income") for year in p_years]
         )
     p_rawGrowth = None
@@ -386,10 +388,10 @@ def calculateGrowth(
 
     どちらかが負か計算できないときは0。x_years は平均を取る直近の年度。
     """
-    p_returns = figures.average(
+    p_returns = figures.averageAvailable(
         [indicators.returnOnEquity(x_saved, year) for year in x_years]
     )
-    p_retentions = figures.average(
+    p_retentions = figures.averageAvailable(
         [
             figures.ratio(
                 indicators.retainedProfit(x_saved, year),
@@ -399,9 +401,13 @@ def calculateGrowth(
             for year in x_years
         ]
     )
+    p_profitGrowth = calculateProfitGrowth(x_saved, x_rules)
+    if p_profitGrowth.reason == ONE_YEAR:
+        # 伸びを見込まず、低い方の価格にする。
+        return figures.Figure(Decimal(0), figures.HAS_VALUE, notes=(ONE_YEAR,))
     p_lower = figures.combine(
         min,
-        calculateProfitGrowth(x_saved, x_rules),
+        p_profitGrowth,
         figures.combine(mul, p_returns, p_retentions),
     )
     if p_lower.status == figures.UNCOMPUTABLE:
@@ -417,6 +423,9 @@ def calculateProfitGrowth(
     p_profits, p_notes, p_missing = collectLongProfits(x_saved, x_rules)
     if p_missing is not None:
         return p_missing
+    if len(p_profits) == 1:
+        return figures.Figure(None, figures.MISSING, ONE_YEAR, notes=p_notes)
+    p_averageYears = figures.fitAverageYears(len(p_profits), p_averageYears)
     return replace(figures.annualGrowth(p_profits, p_averageYears), notes=p_notes)
 
 

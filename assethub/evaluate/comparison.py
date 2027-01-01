@@ -114,9 +114,21 @@ def averageRecentYears(x_function):
         p_short = averageOver(p_years)
         if p_short.status == figures.HAS_VALUE:
             return replace(p_short, notes=(*p_short.notes, f"{p_years}年の値"))
-        if p_short.status in LACKING_STATUSES:
-            return replace(p_short, reason=f"{p_years}年分の値がない")
-        return p_short
+        if p_short.status not in LACKING_STATUSES:
+            return p_short
+        # 直近がそろわなくても、値のある年度が1年でもあれば、その平均で比べる。
+        p_found = [
+            figure
+            for figure in (
+                x_function(p_saved, year)
+                for year in indicators.listRecentYears(p_saved, p_judgeYears)
+            )
+            if not figures.isLacking(figure)
+        ]
+        if not p_found:
+            return replace(p_short, reason="値のある年度がない")
+        p_partial = figures.average(p_found)
+        return replace(p_partial, notes=(*p_partial.notes, f"{len(p_found)}年の値"))
 
     return calculate
 

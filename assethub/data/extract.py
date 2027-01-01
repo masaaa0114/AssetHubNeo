@@ -106,12 +106,16 @@ def extract_year(
     x_which: str,
     x_isCorrection: bool = False,
 ) -> YearRows | None:
-    """当期（"current"）か前期（"prior"）の行。値がなければ None。
+    """当期（"current"）、前期（"prior"）、前々期（"older"）の行。値がなければ None。
 
     訂正（x_isCorrection）は書かれた行だけを重ねるので、
     数値の値がなくても行を返す。
     """
-    p_period = {"current": x_filing.current, "prior": x_filing.prior}[x_which]
+    p_period = {
+        "current": x_filing.current,
+        "prior": x_filing.prior,
+        "older": x_filing.older,
+    }[x_which]
     if p_period is None:
         return None
     p_sections = selectSections(x_filing)
@@ -158,7 +162,8 @@ def buildDebtRows(x_filing: Filing, x_which: str, x_isCorrection: bool) -> list[
     # debt_schedule はこのファイルの Row を使うので、先頭で import すると輪になる。
     from assethub.data import debt_schedule
 
-    p_html = findDebtSchedule(x_filing)
+    # 明細表にあるのは、当期末と当期首（前期末）の残高だけ。
+    p_html = None if x_which == "older" else findDebtSchedule(x_filing)
     if p_html is None:
         return [] if x_isCorrection else [buildUnreadableRow("明細表がない")]
     try:

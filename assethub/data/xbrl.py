@@ -16,6 +16,8 @@ from html.parser import HTMLParser
 from xml.etree import ElementTree
 
 PUBLIC_DOC = "XBRL/PublicDoc/"
+# 新規公開時の有価証券届出書の様式。
+REGISTRATION_FORM = "第二号の四様式"
 
 _XBRLI = "{http://www.xbrl.org/2003/instance}"
 _XBRLDI = "{http://xbrl.org/2006/xbrldi}"
@@ -80,6 +82,8 @@ class Filing:
     current: Period
     # 前期の文脈がなければ None。
     prior: Period | None
+    # 前々期。新規公開時の届出書だけが持つ（002-SPEC-34）。
+    older: Period | None = None
 
 
 def read_filing(x_zipBytes: bytes) -> Filing:
@@ -118,6 +122,14 @@ def readArchive(x_zip: zipfile.ZipFile) -> Filing:
     if p_consolidated not in ("true", "false"):
         raise UnreadableFiling("連結の有無の記載がない")
     p_current = readPeriod(p_contexts, "CurrentYearDuration")
+    p_prior = readPeriod(p_contexts, "Prior1YearDuration")
+    p_older = None
+    p_form = str(p_texts.get("jpdei_cor:DocumentTypeDEI", ""))
+    if p_current is None and p_form.startswith(REGISTRATION_FORM):
+        # 届出書は、直近の事業年度を「前期」、その前を「前々期」と書く。
+        p_current, p_prior, p_older = (
+            readYearPeriod(p_contexts, f"Prior{count}Year") for count in (1, 2, 3)
+        )
     if p_current is None:
         raise UnreadableFiling("当期の期間の記載がない")
 
@@ -133,7 +145,8 @@ def readArchive(x_zip: zipfile.ZipFile) -> Filing:
         standard=p_texts.get("jpdei_cor:AccountingStandardsDEI") or None,
         consolidated=p_consolidated == "true",
         current=p_current,
-        prior=readPeriod(p_contexts, "Prior1YearDuration"),
+        prior=p_prior,
+        older=p_older,
     )
 
 
@@ -341,6 +354,12 @@ def readPeriod(x_contexts: dict[str, Context], x_contextId: str) -> Period | Non
     if p_context is None or p_context.start is None:
         return None
     return Period(p_context.start, p_context.end)
+
+
+def readYearPeriod(x_contexts: dict[str, Context], x_year: str) -> Period | None:
+    """事業年度の期間。単体などの区分が付いた文脈しかない年度も読む。"""
+    p_ids = [each for each in x_contexts if each.startswith(f"{x_year}Duration")]
+    return readPeriod(x_contexts, min(p_ids, key=len)) if p_ids else None
 
 
 def readLocators(x_link: ElementTree.Element) -> dict[str, str]:

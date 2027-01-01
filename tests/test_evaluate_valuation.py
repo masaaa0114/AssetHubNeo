@@ -306,9 +306,6 @@ def test_004_SPEC_15_too_few_growth_years_is_missing(tmp_path):
 @pytest.mark.parametrize(
     ("x_item", "x_year"),
     [
-        ("net_income", RECENT_YEARS[0]),
-        ("equity", RECENT_YEARS[1]),
-        ("dividends_paid", RECENT_YEARS[2]),
         ("cash_and_deposits", RECENT_YEARS[-1]),
         ("shares_issued", RECENT_YEARS[-1]),
     ],
@@ -1118,3 +1115,33 @@ def test_004_SPEC_29_derived_values_year_ends_and_splits(tmp_path):
     # 出どころ（元の行）が残る。
     assert p_derived[0].points[-1][1].sources
     assert p_result.splits == (shares.Split(date(2026, 6, 1), Decimal("2.00000")),)
+
+
+@pytest.mark.parametrize(
+    ("x_item", "x_year"),
+    [
+        ("net_income", RECENT_YEARS[0]),
+        ("equity", RECENT_YEARS[1]),
+        ("dividends_paid", RECENT_YEARS[2]),
+    ],
+)
+def test_004_SPEC_15_averages_use_the_years_with_values(tmp_path, x_item, x_year):
+    p_result = valueSaved(tmp_path, {x_year: {x_item: item_result.notWritten()}})
+
+    for name in PRICE_FIGURES:
+        p_figure = getattr(p_result, name)
+        assert p_figure.status == figures.HAS_VALUE
+        assert "4年で計算" in p_figure.notes
+
+
+def test_004_SPEC_15_one_year_gives_prices_without_growth(tmp_path):
+    p_result = valueSaved(
+        tmp_path, x_ruleChanges={"min_long_years": 1}, x_years=YEARS[-1:]
+    )
+
+    assert p_result.growth.value == 0
+    assert p_result.growth.notes == ("1年分では利益の伸びを出せない",)
+    for name in PRICE_FIGURES:
+        p_figure = getattr(p_result, name)
+        assert p_figure.status == figures.HAS_VALUE
+        assert "1年で計算" in p_figure.notes

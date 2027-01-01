@@ -1,6 +1,6 @@
 """EDINET の書類一覧の差分、書類の索引への反映、年度の計画、書類の注意。
 
-002-SPEC-05、002-SPEC-06、002-SPEC-17、002-SPEC-20、002-SPEC-21。
+002-SPEC-05、002-SPEC-06、002-SPEC-17、002-SPEC-20、002-SPEC-21、002-SPEC-34。
 """
 
 import sqlite3
@@ -17,9 +17,25 @@ YEARS = 10
 FINISHED_AFTER = timedelta(days=2)
 # 書類種別（有価証券報告書と、その訂正）。
 REPORT_TYPE, CORRECTION_TYPE = edinet.DOC_TYPES
+# 新規公開時の有価証券届出書と、その訂正。
+REGISTRATION_TYPE, REGISTRATION_CORRECTION_TYPE = edinet.REGISTRATION_TYPES
+# 元の書類の種別ごとの、訂正の種別。
+CORRECTION_TYPES = {
+    REPORT_TYPE: CORRECTION_TYPE,
+    REGISTRATION_TYPE: REGISTRATION_CORRECTION_TYPE,
+}
+# 届出書は、上場日の前のこの日数の間に出たものを探す。
+REGISTRATION_DAYS = timedelta(days=60)
+# 届出書から補う、有価証券報告書で分かる最も古い決算期より前の年数。
+REGISTRATION_YEARS = 2
+# 届出書も読み取った日。今ある表は変えず、表の版も上げない。
+REGISTRATION_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS registration_scan (file_date TEXT NOT NULL PRIMARY KEY)"
+)
 # 年度の値の区分。
 CURRENT_VALUE = "当年の値"
 PRIOR_VALUE = "後の書類の前期の値"
+REGISTRATION_VALUE = "新規公開時の届出書の値"
 # 注意の種類。
 NO_XBRL_REPORT = "有価証券報告書に読めるデータがない"
 NO_XBRL_CORRECTION = "訂正報告書に読めるデータがない"
@@ -32,7 +48,7 @@ class YearPlan:
     """1つの決算期に使う書類。"""
 
     period_end: date
-    # CURRENT_VALUE か PRIOR_VALUE。
+    # CURRENT_VALUE、PRIOR_VALUE、REGISTRATION_VALUE のどれか。
     value_kind: str
     # 元の書類。PRIOR_VALUE では翌年度の有価証券報告書。
     base: edinet.DocumentRow
@@ -100,14 +116,53 @@ def scanDocuments(
     例外をそのまま出す（前の日までは保存されている）。
     戻り値は、引いた日数と、一覧にあった書類の数（取下げの知らせは数えない）。
     """
-    p_days = days_to_scan(x_conn, x_startedAt)
+    return scanDays(x_conn, x_client, x_key, x_clock, days_to_scan(x_conn, x_startedAt))
+
+
+def scanDays(
+    x_conn: sqlite3.Connection,
+    x_client: HttpClient,
+    x_key: str,
+    x_clock: Clock,
+    x_days: list[date],
+) -> tuple[int, int]:
+    """x_days の一覧を引いて、1日ずつ索引に反映する。戻り値は scanDocuments と同じ。"""
     p_documentCount = 0
-    for day in p_days:
+    for day in x_days:
         p_scannedAt = x_clock.now()
         p_rows = edinet.list_documents(x_client, x_key, day)
         saveDay(x_conn, day, p_rows, p_scannedAt)
         p_documentCount += sum(not row.withdrawn for row in p_rows)
-    return len(p_days), p_documentCount
+    return len(x_days), p_documentCount
+
+
+def registrationDays(
+    x_conn: sqlite3.Connection, x_code: str, x_listedOn: date, x_now: datetime
+) -> list[date]:
+    """新規公開時の届出書を探すために、引き直す日。古い順（002-SPEC-34）。
+
+    x_listedOn は保存した株価の最も古い取引日。それより前に有価証券報告書がある
+    会社は、前から上場していたか財務がそろうので、探さない。土日は書類が出ない。
+    """
+    p_edinetCode = findEdinetCode(x_conn, x_code)
+    p_first = x_conn.execute(
+        "SELECT MIN(submitted_at) FROM edinet_document"
+        " WHERE edinet_code = ? AND doc_type = ?",
+        (p_edinetCode, REPORT_TYPE),
+    ).fetchone()[0]
+    if p_first is None or datetime.fromisoformat(p_first).date() < x_listedOn:
+        return []
+    x_conn.execute(REGISTRATION_SCHEMA)
+    p_scanned = {
+        day for (day,) in x_conn.execute("SELECT file_date FROM registration_scan")
+    }
+    p_day = max(x_listedOn - REGISTRATION_DAYS, firstDay(x_now.astimezone(JST).date()))
+    p_days = []
+    while p_day <= x_listedOn:
+        if p_day.weekday() < 5 and p_day.isoformat() not in p_scanned:
+            p_days.append(p_day)
+        p_day += timedelta(days=1)
+    return p_days
 
 
 def saveDay(
@@ -127,6 +182,11 @@ def saveDay(
             "INSERT INTO edinet_scan (file_date, scanned_at) VALUES (?, ?)"
             " ON CONFLICT (file_date) DO UPDATE SET scanned_at = excluded.scanned_at",
             (x_day.isoformat(), x_scannedAt.isoformat(timespec="seconds")),
+        )
+        x_conn.execute(REGISTRATION_SCHEMA)
+        x_conn.execute(
+            "INSERT OR IGNORE INTO registration_scan (file_date) VALUES (?)",
+            (x_day.isoformat(),),
         )
 
 
@@ -180,10 +240,13 @@ def plan_years(
     p_first = firstDay(x_now.astimezone(JST).date())
     p_documents, p_usable, p_reports = loadCompany(x_conn, x_code, p_first)
     p_priors = priorReports(p_reports)
+    p_registrations = registrationYears(p_usable, p_reports, p_priors)
     p_saved = loadSavedYears(x_conn, x_code)
     p_fetchedIds = {docId for docId, (_, fetched) in p_documents.items() if fetched}
     p_plans = []
-    for periodEnd in sorted({*p_reports, *p_priors, *p_saved}, reverse=True):
+    for periodEnd in sorted(
+        {*p_reports, *p_priors, *p_registrations, *p_saved}, reverse=True
+    ):
         if periodEnd in p_saved and not x_refetch:
             p_valueKind, p_docId = p_saved[periodEnd]
             p_base = p_documents[p_docId][0]
@@ -202,6 +265,8 @@ def plan_years(
                 p_valueKind, p_base = CURRENT_VALUE, p_reports[periodEnd]
             elif periodEnd in p_priors and not p_keepsCurrent:
                 p_valueKind, p_base = PRIOR_VALUE, p_priors[periodEnd]
+            elif periodEnd in p_registrations and not p_keepsCurrent:
+                p_valueKind, p_base = REGISTRATION_VALUE, p_registrations[periodEnd]
             else:
                 continue
             # 取得済みなのに保存がない年度は、取り直しのときだけ読み直す。
@@ -442,6 +507,40 @@ def priorReports(
     }
 
 
+def registrationYears(
+    x_usable: list[edinet.DocumentRow],
+    x_reports: dict[date, edinet.DocumentRow],
+    x_priors: dict[date, edinet.DocumentRow],
+) -> dict[date, edinet.DocumentRow]:
+    """有価証券報告書で分からない古い決算期ごとの、新規公開時の届出書（002-SPEC-34）。
+
+    一覧の届出書には決算期がないので、最も古い決算期の前の REGISTRATION_YEARS 年を
+    候補にする。届出書にその決算期がなければ、読み取った後に外れる。
+    """
+    p_ends = {*x_reports, *x_priors}
+    if not p_ends:
+        return {}
+    p_edinetCodes = {row.edinet_code for row in x_reports.values()}
+    p_firstReport = min(row.submitted_at for row in x_reports.values())
+    p_found = [
+        row
+        for row in x_usable
+        if row.doc_type == REGISTRATION_TYPE
+        and row.edinet_code in p_edinetCodes
+        and row.has_xbrl
+        and row.submitted_at < p_firstReport
+    ]
+    if not p_found:
+        return {}
+    p_newest = max(p_found, key=submittedOrder)
+    # 決算期の翌日は月の初めなので、2月末の決算でも年をずらせる。
+    p_nextStart = min(p_ends) + timedelta(days=1)
+    return {
+        p_nextStart.replace(year=p_nextStart.year - count) - timedelta(days=1): p_newest
+        for count in range(1, REGISTRATION_YEARS + 1)
+    }
+
+
 def correctionsOf(
     x_base: edinet.DocumentRow, x_rows: list[edinet.DocumentRow]
 ) -> list[edinet.DocumentRow]:
@@ -459,7 +558,8 @@ def linkedCorrections(
     p_corrections = [
         row
         for row in x_rows
-        if row.doc_type == CORRECTION_TYPE and row.parent_doc_id == x_base.doc_id
+        if row.doc_type == CORRECTION_TYPES.get(x_base.doc_type)
+        and row.parent_doc_id == x_base.doc_id
     ]
     return sorted(p_corrections, key=submittedOrder)
 

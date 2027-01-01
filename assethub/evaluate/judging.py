@@ -43,6 +43,8 @@ LONG_KEYS = ("long_years", "min_long_years")
 ONLY_OWN = "値のある会社が自社だけ"
 # 中央値の代わりに渡す、相手がいない理由（指定がないときは None）。
 PEERS_FAILED = "比べる相手が失敗した"
+# 増減を見る項目に、続いた2つの年度がないときの理由。
+NO_PREVIOUS = "前の年度と比べられない"
 # 有利子負債が0の年度の BS-1。比率は出せないが、目安を満たす（004-SPEC-10）。
 DEBT_FREE = figures.Figure(None, figures.UNCOMPUTABLE, "借金がない")
 
@@ -123,17 +125,22 @@ class Measure:
 
 
 def gradeByYears(x_metCount, x_yearCount, x_ruleValues, x_common) -> str:
-    """満たす年が多ければ○、次が△。"""
-    if x_metCount >= x_common["pass_years"]:
+    """満たす年が多ければ○、次が△。
+
+    年数が足りなければ、judge_years に対する割合で比べる（004-SPEC-09）。
+    """
+    p_met = x_metCount * x_common["judge_years"]
+    if p_met >= x_common["pass_years"] * x_yearCount:
         return PASSED
-    if x_metCount >= x_common["border_years"]:
+    if p_met >= x_common["border_years"] * x_yearCount:
         return BORDER
     return FAILED
 
 
 def gradeByMisses(x_metCount, x_yearCount, x_ruleValues, x_common) -> str:
-    """満たさない年が max_count 回以下なら○（PL-8）。"""
-    p_isPassed = x_yearCount - x_metCount <= x_ruleValues["max_count"]
+    """満たさない年が max_count 回以下なら○（PL-8）。年数が足りなければ割合で比べる。"""
+    p_misses = (x_yearCount - x_metCount) * x_common["judge_years"]
+    p_isPassed = p_misses <= x_ruleValues["max_count"] * x_yearCount
     return PASSED if p_isPassed else FAILED
 
 
@@ -415,6 +422,8 @@ def judgeGoodwillSurge(
 
     値は (のれん,)。資産合計は、前の年度がある年度の x_extras にある。
     """
+    if not x_extras:
+        return figures.Figure(None, figures.MISSING, NO_PREVIOUS), False
     p_hasSurge = any(
         x_values[year][0] > x_values[year - 1][0] * x_ruleValues["max_times"]
         and x_values[year][0] - x_values[year - 1][0]
@@ -473,10 +482,11 @@ def judgeInventoryGrowth(
     x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict
 ):
     """棚卸資産の年平均の伸び−当期純利益の年平均の伸び（BS-3）。"""
+    p_averageYears = figures.fitAverageYears(len(x_values), x_common["average_years"])
     p_growths = [
         figures.annualGrowth(
             {year: values[index] for year, values in x_values.items()},
-            x_common["average_years"],
+            p_averageYears,
         )
         for index in (0, 1)
     ]
@@ -489,12 +499,18 @@ def judgeInventoryGrowth(
 
 def judgeDecreases(x_values: dict, x_extras: dict, x_ruleValues: dict, x_common: dict):
     """前の年度より小さい年の数。連続する年度の組だけを数える（BS-12）。"""
-    p_count = sum(
-        year - 1 in x_values and x_values[year][0] < x_values[year - 1][0]
+    p_decreases = [
+        x_values[year][0] < x_values[year - 1][0]
         for year in x_values
-    )
+        if year - 1 in x_values
+    ]
+    if not p_decreases:
+        return figures.Figure(None, figures.MISSING, NO_PREVIOUS), False
+    p_count = sum(p_decreases)
     p_figure = figures.Figure(Decimal(p_count), figures.HAS_VALUE)
-    return p_figure, p_count <= x_ruleValues["max_decreases"]
+    # 比べた年の全部で減っていれば、回数が少なくても満たさない。
+    p_isPassed = p_count <= x_ruleValues["max_decreases"] and not all(p_decreases)
+    return p_figure, p_isPassed
 
 
 def judgeProfitTrend(
@@ -504,7 +520,7 @@ def judgeProfitTrend(
 
     平均の年数は common.average_years。
     """
-    p_averageYears = x_common["average_years"]
+    p_averageYears = figures.fitAverageYears(len(x_values), x_common["average_years"])
     # 年度の数が平均の年数以下だと、2つの組が同じになる。
     if len(x_values) <= p_averageYears:
         return figures.Figure(None, figures.MISSING, "中央の年度の差が0以下"), False
@@ -1155,8 +1171,20 @@ def judgeShown(
     )
     if p_problems:
         return p_judgement
-    p_figures = [figure for series in p_series for _, figure in series.points]
+    p_byYear = groupByYear(p_series)
+    p_usable = {
+        year: found
+        for year, found in p_byYear.items()
+        if not any(figures.isLacking(figure) for figure in found)
+    }
+    # 値のそろう年度があれば、その年度の数字を出す。
+    p_figures = [
+        figure for found in (p_usable or p_byYear).values() for figure in found
+    ]
     p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
+    if p_usable:
+        p_notes = (*figures.yearsNote(len(p_usable), len(p_byYear)), *p_notes)
+        p_judgement = replace(p_judgement, usedYears=tuple(p_usable))
     return replace(
         p_judgement,
         status=findLackingStatus(p_figures) or figures.NOT_JUDGED,
@@ -1210,7 +1238,7 @@ def judgeLatest(
 def judgeBuybacks(
     x_saved: saved.SavedCompany, x_rules: rules.Rules, x_rule: BuybackRule
 ) -> Judgement:
-    """満たす年があれば○。なければ、分からない年がないときだけ×。
+    """満たす年があれば○。なければ、分かる年が1年でもあれば×。
 
     取れる年数で判定する min_long_years は使わないが、読めなければ止める
     （spec §3「読めないときに止まる範囲」）。
@@ -1250,14 +1278,17 @@ def judgeBuybacks(
     p_metYears = tuple(met for met, _ in p_checks.values() if met is not None)
     if p_metYears:
         return replace(p_hasValue, mark=PASSED, buybackYears=p_metYears)
-    p_status = findLackingStatus(p_unknown)
-    if p_status is not None:
-        p_gaps, _ = figures.joinGapsAndNotes(p_unknown)
-        return replace(p_judgement, status=p_status, gaps=p_gaps)
     # 年数が0のルールでは、×と決めない。
     if not p_checks:
         return replace(p_judgement, status=figures.MISSING, reasons=("年度がない",))
-    return replace(p_hasValue, mark=FAILED)
+    p_known = len(p_judgement.usedYears)
+    p_status = findLackingStatus(p_unknown)
+    if not p_known:
+        p_gaps, _ = figures.joinGapsAndNotes(p_unknown)
+        return replace(p_judgement, status=p_status, gaps=p_gaps)
+    return replace(
+        p_hasValue, mark=FAILED, notes=figures.yearsNote(p_known, p_longYears)
+    )
 
 
 def listPeerThresholds(
@@ -1352,11 +1383,27 @@ def countYears(
     x_lacking: list[figures.Figure],
     x_common: dict,
 ) -> Judgement:
-    """満たす年を数える。値がない年があれば、○△×を付けない。
+    """値のある年度だけで、満たす年を数える。1年もなければ、○△×を付けない。
 
     x_thresholds は年度ごとの目安。x_lacking は、比べる相手が足りない年度。
     """
-    p_years = listCheckedYears(x_rule, x_judgement.series)
+    p_allYears = listCheckedYears(x_rule, x_judgement.series)
+    p_noPeerYears = {gap.year for figure in x_lacking for gap in figure.gaps}
+    p_usable = [
+        (number, checked, thresholds)
+        for number, checked, thresholds in zip(
+            x_judgement.usedYears, p_allYears, x_thresholds, strict=True
+        )
+        if number not in p_noPeerYears
+        and not any(figures.isLacking(figure) for _, figure in checked)
+    ]
+    p_yearNotes = ()
+    p_years = p_allYears
+    if p_usable:
+        p_yearNotes = figures.yearsNote(len(p_usable), len(p_allYears))
+        p_numbers, p_years, x_thresholds = zip(*p_usable, strict=True)
+        x_lacking = []
+        x_judgement = replace(x_judgement, usedYears=p_numbers)
     p_ownFigures = [figure for year in p_years for _, figure in year]
     p_figures = [*p_ownFigures, *x_lacking]
     p_gaps, p_notes = figures.joinGapsAndNotes(p_figures)
@@ -1369,7 +1416,7 @@ def countYears(
         reasons=figures.joinUnique(
             [figure.reason] for figure in (*p_uncomputable, *x_lacking)
         ),
-        notes=p_notes,
+        notes=(*p_yearNotes, *p_notes),
         gaps=p_gaps,
         view=x_entry.view,
     )

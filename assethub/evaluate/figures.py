@@ -3,7 +3,7 @@
 計算は exactContext の中で呼ぶ。浮動小数点数を使わない。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from operator import truediv
@@ -124,6 +124,31 @@ def exactContext():
 
 def average(x_figures):
     return combine(lambda *x_values: sum(x_values) / len(x_values), *x_figures)
+
+
+def isLacking(x_figure):
+    """値が取れていないか、確かめが要る。「計算できない」は含めない。"""
+    return x_figure.status in (MISSING, NEEDS_REVIEW)
+
+
+def yearsNote(x_used, x_expected):
+    """使った年数が x_expected より少ないときの印。"""
+    return (f"{x_used}年で計算",) if x_used < x_expected else ()
+
+
+def averageAvailable(x_figures):
+    """値のある年度だけの平均。1つもなければ、足りない状態のまま（004-SPEC-08）。"""
+    p_used = [figure for figure in x_figures if not isLacking(figure)]
+    if not p_used:
+        return average(x_figures)
+    p_average = average(p_used)
+    p_notes = (*yearsNote(len(p_used), len(x_figures)), *p_average.notes)
+    return replace(p_average, notes=p_notes)
+
+
+def fitAverageYears(x_count, x_averageYears):
+    """伸びを測る平均の年数。年度が足りなければ、最初と最後の1年どうしを比べる。"""
+    return x_averageYears if x_count > x_averageYears else 1
 
 
 def median(x_values):

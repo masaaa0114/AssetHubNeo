@@ -3803,3 +3803,127 @@ def test_003_SPEC_18_readme_explains_which_changes_are_targets():
     assert "0と確かめられず" not in p_row
     # 002 の確認で確かめられない項目は「対象外」。
     assert "区分の合計が合わない" in p_row
+
+
+def buildRegistration(x_docId, x_code="1301", **x_overrides):
+    """新規公開時の有価証券届出書。一覧には、証券コードも決算期もない。"""
+    p_fields = {
+        "edinetCode": f"E{x_code}0",
+        "secCode": None,
+        "docTypeCode": "030",
+        "formCode": "024000",
+        "periodStart": None,
+        "periodEnd": None,
+        "submitDateTime": "2026-04-02 15:00",
+    }
+    return buildDocument(x_docId, **{**p_fields, **x_overrides})
+
+
+def buildRegistrationZip(x_assets):
+    """直近の事業年度を「前期」と書く届出書。最も古い年度は貸借対照表だけ。"""
+    p_facts = [
+        buildFact("jppfs_cor:Assets", x_assets[index] * 1_000_000, f"{name}Instant")
+        for index, name in enumerate(("Prior1Year", "Prior2Year", "Prior3Year"))
+    ]
+    p_facts += [
+        buildFact("jppfs_cor:NetSales", 3_000_000_000, "Prior2YearDuration"),
+        buildFact(
+            "jppfs_cor:NetSales",
+            9_000_000_000,
+            "Prior3YearDuration_NonConsolidatedMember",
+        ),
+    ]
+    return buildXbrlZip(p_facts, x_form="第二号の四様式")
+
+
+def replyRegistration(x_opener, *x_records):
+    """上場日（2026-06-01）までの60日の平日の一覧。初日にだけ x_records。"""
+    p_day = date(2026, 4, 2)
+    p_isFirst = True
+    while p_day <= date(2026, 6, 1):
+        if p_day.weekday() < 5:
+            x_opener.reply(200, buildDocumentList(list(x_records) if p_isFirst else []))
+            p_isFirst = False
+        p_day += timedelta(days=1)
+
+
+def replyNewCompany(x_opener):
+    """2026-06-01 に上場し、最初の有価証券報告書を6月25日に出した会社。"""
+    replyList(x_opener, buildCompany("13010"))
+    replyDocumentLists(x_opener, buildReport("S100JPAA", "1301"))
+    replyZip(x_opener, buildJapanZip())
+    replyPrices(x_opener, "1301", "2026-06-01", "2026-12-21")
+
+
+def test_002_SPEC_34_registration_adds_the_years_before_the_listing(
+    finDeps, fakeOpener, dataDir, capsys
+):
+    replyNewCompany(fakeOpener)
+    replyRegistration(
+        fakeOpener,
+        buildRegistration("S100REGI"),
+        buildRegistration(
+            "S100CORR",
+            docTypeCode="040",
+            formCode="024001",
+            parentDocID="S100REGI",
+            submitDateTime="2026-04-02 16:00",
+        ),
+        # 増資の届出書は、様式が違うので使わない。
+        buildRegistration("S100OTHR", formCode="020000"),
+    )
+    replyZip(fakeOpener, buildRegistrationZip((1, 800, 700)))
+    replyZip(fakeOpener, buildRegistrationZip((1, 850, 700)))
+
+    p_code = cli.main(["fetch", "1301"], finDeps)
+
+    assert p_code == 0, capsys.readouterr().out
+    p_years = {
+        year.rows.period_end.isoformat(): year for year in loadYears(dataDir, "1301")
+    }
+    assert {end: year.value_kind for end, year in p_years.items()} == {
+        "2026-03-31": documents.CURRENT_VALUE,
+        "2025-03-31": documents.PRIOR_VALUE,
+        "2024-03-31": documents.REGISTRATION_VALUE,
+        "2023-03-31": documents.REGISTRATION_VALUE,
+    }
+    # 有価証券報告書で分かる年度は、届出書の値に置き換えない。
+    assert valuesOf(p_years["2025-03-31"], "total_assets") == [900_000_000]
+    # 訂正の値を使う。
+    assert valuesOf(p_years["2024-03-31"], "total_assets", "net_sales") == [
+        850_000_000,
+        3_000_000_000,
+    ]
+    # 単体だけの売上高は、連結の値にしない。
+    assert valuesOf(p_years["2023-03-31"], "total_assets", "net_sales") == [
+        700_000_000,
+        None,
+    ]
+    assert documentUrls(fakeOpener) == ["S100JPAA", "S100REGI", "S100CORR"]
+    assert not fakeOpener.replies
+
+
+def test_002_SPEC_34_scanned_days_are_not_read_again(finDeps, fakeOpener, dataDir):
+    replyNewCompany(fakeOpener)
+    replyRegistration(fakeOpener)
+    assert cli.main(["fetch", "1301"], finDeps) == 0
+    p_count = len(fakeOpener.requests)
+
+    replyList(fakeOpener, buildCompany("13010"))
+    replyDocumentLists(fakeOpener)
+    replyPrices(fakeOpener, "1301", "2026-06-01", "2026-12-21")
+    assert cli.main(["fetch", "1301"], finDeps) == 0
+
+    assert len(fakeOpener.requests) == p_count + 4
+    assert len(loadYears(dataDir, "1301")) == 2
+
+
+def test_002_SPEC_34_failed_search_keeps_the_saved_years(finDeps, fakeOpener, dataDir):
+    replyNewCompany(fakeOpener)
+    replyFourTimes(fakeOpener)
+
+    p_code = cli.main(["fetch", "1301"], finDeps)
+
+    assert p_code == 1
+    assert "上場時の届出書を探せない" in str(readResult(dataDir))
+    assert len(loadYears(dataDir, "1301")) == 2
