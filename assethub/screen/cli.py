@@ -36,6 +36,10 @@ def main(x_argv: list[str], x_deps: judge_service.Deps | None = None) -> int:
             p_server.serve_forever()
         except KeyboardInterrupt:
             print("画面を終わりました")
+            if p_server.job.isRunning:
+                print(
+                    "データの取得は途中で止まりました。もう一度ボタンを押してください"
+                )
     return 0
 
 

@@ -44,6 +44,8 @@ class PriceRow:
     # 調整後の高値と安値（006-SPEC-02）。
     adj_high: Decimal | None = None
     adj_low: Decimal | None = None
+    # その日の実際の売買高（分割をそろえない）。
+    volume: Decimal | None = None
 
 
 # 決算の要約から残す数字。応答の項目の名前のまま使う（FNP と NxFNp は公式の綴り）。
@@ -97,11 +99,16 @@ class StatementRow:
 
 @dataclass(frozen=True)
 class MarginRow:
-    """1つの申込日の制度信用の残高（株数）。"""
+    """1つの申込日の信用取引の残高（株数）。std は制度信用。"""
 
     margin_date: date
     std_long: Decimal | None
     std_short: Decimal | None
+    # 一般信用と、制度と一般の合計。前に保存した行にはない。
+    neg_long: Decimal | None = None
+    neg_short: Decimal | None = None
+    total_long: Decimal | None = None
+    total_short: Decimal | None = None
 
 
 def fetch_companies(
@@ -232,6 +239,7 @@ def parsePrice(x_record: dict, x_code: str) -> PriceRow | None:
         readNumber(x_record["AdjFactor"]),
         readNumber(x_record.get("AdjH")),
         readNumber(x_record.get("AdjL")),
+        readNumber(x_record.get("Vo")),
     )
 
 
@@ -259,6 +267,10 @@ def parseMargin(x_record: dict, x_code: str) -> MarginRow | None:
         date.fromisoformat(x_record["Date"]),
         readText(x_record["LongStdVol"]),
         readText(x_record["ShrtStdVol"]),
+        readText(x_record.get("LongNegVol")),
+        readText(x_record.get("ShrtNegVol")),
+        readText(x_record.get("LongVol")),
+        readText(x_record.get("ShrtVol")),
     )
 
 

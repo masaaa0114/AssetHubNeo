@@ -121,6 +121,9 @@ class Timing:
     levels: tuple[Level, ...]
     exitPlan: ExitPlan
     marginRatio: figures.Figure
+    # 一般信用倍率と合算信用倍率。判定には使わない。
+    generalMarginRatio: figures.Figure
+    totalMarginRatio: figures.Figure
     marginDate: date | None
     # 株価の最後の日。保存がなければ None。
     priceDate: date | None
@@ -332,6 +335,8 @@ def judgeTiming(
             levels=buildLevels(p_chart),
             exitPlan=buildExitPlan(p_chart, x_rules, x_purchase, p_endings),
             marginRatio=p_margin,
+            generalMarginRatio=calculateMarginRatio(x_data, saved.GENERAL_MARGIN)[0],
+            totalMarginRatio=calculateMarginRatio(x_data, saved.TOTAL_MARGIN)[0],
             marginDate=p_marginDate,
             priceDate=x_data.bars[-1].day if x_data.bars else None,
             close=p_close,
@@ -406,8 +411,9 @@ def decideResult(
 
 def calculateMarginRatio(
     x_data: saved.TimingData,
+    x_kind: str = saved.STANDARD_MARGIN,
 ) -> tuple[figures.Figure, date | None]:
-    """(制度信用倍率, 申込日)。買い残÷売り残。判定日より後の残高は使わない。"""
+    """(x_kind の信用倍率, 申込日)。買い残÷売り残。判定日より後の残高は使わない。"""
     p_state = x_data.states.get(saved.MARGINS)
     p_rows = [
         row
@@ -422,14 +428,20 @@ def calculateMarginRatio(
         p_reason = p_state.reason or "判定日までの信用残高の行がない"
         return figures.Figure(None, figures.MISSING, p_reason), None
     p_row = p_rows[-1]
-    if p_row.std_long is None or p_row.std_short is None:
-        p_ratio = figures.Figure(None, figures.MISSING, "残高の値が空")
-    elif p_row.std_short == 0:
-        p_ratio = figures.Figure(None, figures.UNCOMPUTABLE, "制度信用の売り残が0")
-    else:
-        p_value = p_row.std_long / p_row.std_short
-        p_ratio = figures.Figure(p_value, figures.HAS_VALUE)
-    return p_ratio, p_row.margin_date
+    return divideMargin(p_row, x_kind), p_row.margin_date
+
+
+def divideMargin(x_row: jquants.MarginRow, x_kind: str) -> figures.Figure:
+    """1つの申込日の、x_kind の買い残÷売り残。"""
+    p_long, p_short = dict(saved.MARGIN_KINDS)[x_kind](x_row)
+    if p_long is None or p_short is None:
+        p_reason = "残高の値が空"
+        if x_kind != saved.STANDARD_MARGIN:
+            p_reason = f"{x_kind}の残高をまだ取得していない"
+        return figures.Figure(None, figures.MISSING, p_reason)
+    if p_short == 0:
+        return figures.Figure(None, figures.UNCOMPUTABLE, f"{x_kind}の売り残が0")
+    return figures.Figure(p_long / p_short, figures.HAS_VALUE)
 
 
 def judgeSupply(x_data, x_rules, x_ratio) -> tuple[Finding, ...]:

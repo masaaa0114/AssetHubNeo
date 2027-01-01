@@ -71,18 +71,22 @@ def listSectorCompanies(
     """保存した一覧のうち、x_sector の会社。証券コードの順。"""
     p_sector = normalizeName(x_sector)
     return tuple(
-        SectorCompany(
-            code,
-            company.name,
-            hasRow(x_conn, "SELECT 1 FROM fin_year WHERE code = ?", code),
-            hasRow(
-                x_conn,
-                "SELECT 1 FROM price WHERE code = ? AND close IS NOT NULL",
-                code,
-            ),
-        )
+        checkSaved(x_conn, code, company.name)
         for code, company in sorted(store.load_companies(x_conn).items())
         if normalizeName(company.sector33) == p_sector
+    )
+
+
+def checkSaved(x_conn: sqlite3.Connection, x_code: str, x_name: str) -> SectorCompany:
+    return SectorCompany(
+        x_code,
+        x_name,
+        hasRow(x_conn, "SELECT 1 FROM fin_year WHERE code = ?", x_code),
+        hasRow(
+            x_conn,
+            "SELECT 1 FROM price WHERE code = ? AND close IS NOT NULL",
+            x_code,
+        ),
     )
 
 

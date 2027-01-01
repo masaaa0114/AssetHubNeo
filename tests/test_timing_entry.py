@@ -1,11 +1,13 @@
 """006: 自分で決めた価格と25日線で決める「今が買い時か」。"""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
-from assethub.evaluate import shares
+from assethub.evaluate import figures, shares
 from assethub.timing import cli, entry, targets
 from tests import timing_builders
 
@@ -13,7 +15,7 @@ CODE = "5801"
 DAY = date(2026, 12, 1)
 GOOD = (
     "fair: 1100\n  tentative: 1000\n  main: 900\n  date: 2026-12-01\n"
-    "  fundamental: 受注を見る\n  technical: 押し目を待つ\n"
+    "  mode: manual\n  fundamental: 受注を見る\n  technical: 押し目を待つ\n"
 )
 
 
@@ -104,11 +106,73 @@ def test_006_SPEC_20_no_line_or_no_price_is_undeterminable(timingRules):
     p_none = entry.judgeEntry(p_data, timingRules, None)
     assert (p_none.result, p_none.advice) == (
         entry.UNDETERMINABLE,
-        entry.NOT_REGISTERED,
+        f"価格を自動で計算できない（{entry.NO_FINANCIALS}）",
     )
     # 登録がなくても、過熱だけは分かる。
     p_hot = timing_builders.buildData([1000] * 59 + [1200])
     assert entry.judgeEntry(p_hot, timingRules, None).result == entry.OVERHEATED
+
+
+def buildEvaluation(x_fair, x_tentative, x_main, x_status=figures.HAS_VALUE):
+    """3つの価格だけを持つ、財務からの計算。"""
+
+    def toFigure(x_value):
+        return figures.Figure(
+            Decimal(x_value) if x_status == figures.HAS_VALUE else None, x_status
+        )
+
+    return SimpleNamespace(
+        valuation=SimpleNamespace(
+            fair=toFigure(x_fair),
+            tentative=toFigure(x_tentative),
+            main=toFigure(x_main),
+        )
+    )
+
+
+def test_006_SPEC_26_the_prices_come_from_the_financials(timingRules):
+    p_data = timing_builders.buildData([1000] * 60)
+    p_own = targets.Target(
+        Decimal(900), Decimal(800), Decimal(700), DAY, technical="待つ"
+    )
+    p_evaluation = buildEvaluation("1300.5", "1000.4", "650")
+
+    for target in (None, p_own):
+        p_entry = entry.judgeEntry(p_data, timingRules, target, p_evaluation)
+        assert (p_entry.result, p_entry.source) == (entry.TENTATIVE, entry.AUTOMATIC)
+        # 円未満は切り捨てる。
+        assert (p_entry.target.fair, p_entry.target.tentative) == (1300, 1000)
+    # メモは、登録したものを残す。
+    assert p_entry.target.technical == "待つ"
+
+    p_manual = replace(p_own, isManual=True)
+    p_entry = entry.judgeEntry(p_data, timingRules, p_manual, p_evaluation)
+    assert (p_entry.result, p_entry.source) == (entry.ABOVE, entry.OWN)
+
+
+def test_006_SPEC_26_without_a_value_the_own_prices_are_used(timingRules):
+    p_data = timing_builders.buildData([1000] * 60)
+    p_own = targets.Target(Decimal(1100), Decimal(900), Decimal(700), DAY)
+    p_lacking = buildEvaluation(1, 1, 1, figures.MISSING)
+
+    p_entry = entry.judgeEntry(p_data, timingRules, p_own, p_lacking)
+    assert (p_entry.result, p_entry.source) == (entry.FAIR, entry.FALLBACK)
+    p_entry = entry.judgeEntry(p_data, timingRules, None, p_lacking)
+    assert p_entry.result == entry.UNDETERMINABLE
+    assert figures.MISSING in p_entry.advice
+    # 選び方も読めない登録は、勝手に自動にしない。
+    p_good = buildEvaluation(1300, 1000, 650)
+    p_entry = entry.judgeEntry(p_data, timingRules, "読めない", p_good)
+    assert (p_entry.result, p_entry.advice) == (entry.UNDETERMINABLE, "読めない")
+    # 順が逆になる計算は使わない。
+    p_entry = entry.judgeEntry(p_data, timingRules, None, buildEvaluation(9, 10, 8))
+    assert p_entry.target is None
+
+
+def test_006_SPEC_26_an_unknown_mode_is_told(tmp_path):
+    p_text = f"'{CODE}':\n  {GOOD}".replace("mode: manual", "mode: x")
+
+    assert "mode は auto か manual" in writeTargets(tmp_path, p_text).get(CODE)
 
 
 def test_006_SPEC_20_an_unreadable_limit_stops_the_result(tmp_path):

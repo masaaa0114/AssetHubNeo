@@ -147,7 +147,9 @@ def timeCompany(
             judging.judgeTiming(p_data, x_rules, p_today, x_purchase),
             timing_earnings.buildEarnings(p_data.statements, p_today),
             p_data,
-            entry=timing_entry.judgeEntry(p_data, x_rules, x_target),
+            entry=timing_entry.judgeEntry(
+                p_data, x_rules, x_target, x_judged.evaluation
+            ),
         )
     except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
         p_reason = evaluate_service.describeUnexpected(p_err)

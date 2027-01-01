@@ -35,6 +35,11 @@ def returnOnEquity(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     return itemRatio(x_saved, x_year, "net_income", "equity")
 
 
+def returnOnAssets(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
+    """分母はその年度末の資産合計。"""
+    return itemRatio(x_saved, x_year, "net_income", "total_assets")
+
+
 def freeCashFlow(x_saved: saved.SavedCompany, x_year: int) -> figures.Figure:
     """営業CF＋投資CF（投資CF は符号つき）。"""
     return figures.combine(

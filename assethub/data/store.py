@@ -41,6 +41,15 @@ RANGE_SCHEMA = """
     )
 """
 
+VOLUME_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS price_volume (
+        code TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        volume TEXT,
+        PRIMARY KEY (code, trade_date)
+    )
+"""
+
 
 @dataclass(frozen=True)
 class Company:
@@ -137,6 +146,7 @@ def save_prices(
                 ),
             )
         saveRanges(x_conn, x_code, x_prices)
+        saveVolumes(x_conn, x_code, x_prices)
 
 
 def saveRanges(
@@ -182,6 +192,35 @@ def load_ranges(
         )
         for day, high, low in p_rows
     }
+
+
+def saveVolumes(
+    x_conn: sqlite3.Connection, x_code: str, x_prices: Sequence[PriceRow]
+) -> None:
+    """売買高を保存する。表の扱いは saveRanges と同じ（006-SPEC-25）。"""
+    p_rows = [
+        (x_code, row.trade_date.isoformat(), toText(row.volume)) for row in x_prices
+    ]
+    if not any(volume for _, _, volume in p_rows):
+        return
+    x_conn.execute(VOLUME_SCHEMA)
+    x_conn.executemany(
+        "INSERT INTO price_volume (code, trade_date, volume) VALUES (?, ?, ?)"
+        " ON CONFLICT (code, trade_date) DO UPDATE SET volume = excluded.volume",
+        p_rows,
+    )
+
+
+def load_volumes(x_conn: sqlite3.Connection, x_code: str) -> dict[date, Decimal]:
+    """{取引日: 売買高}。値のない日は含まない。表がなければ空。"""
+    if not hasTable(x_conn, "price_volume"):
+        return {}
+    p_rows = x_conn.execute(
+        "SELECT trade_date, volume FROM price_volume"
+        " WHERE code = ? AND volume IS NOT NULL",
+        (x_code,),
+    )
+    return {date.fromisoformat(day): Decimal(volume) for day, volume in p_rows}
 
 
 def hasTable(x_conn: sqlite3.Connection, x_name: str) -> bool:
