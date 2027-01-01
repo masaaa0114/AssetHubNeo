@@ -44,6 +44,18 @@ SCHEMA = (
         PRIMARY KEY (code, margin_date)
     )
     """,
+    # 一般信用（neg）と合計（total）。後から足したので、別の表にする。
+    """
+    CREATE TABLE IF NOT EXISTS timing_margin_other (
+        code TEXT NOT NULL,
+        margin_date TEXT NOT NULL,
+        neg_long TEXT,
+        neg_short TEXT,
+        total_long TEXT,
+        total_short TEXT,
+        PRIMARY KEY (code, margin_date)
+    )
+    """,
     # 最後に取得したときの結果。reason は、取れなかった理由（取れたら空）。
     """
     CREATE TABLE IF NOT EXISTS timing_fetch (
@@ -57,6 +69,31 @@ SCHEMA = (
 )
 STATEMENTS = "statements"
 MARGINS = "margins"
+
+
+STANDARD_MARGIN = "制度信用"
+GENERAL_MARGIN = "一般信用"
+TOTAL_MARGIN = "合算信用"
+
+
+def readStandard(x_row: MarginRow) -> tuple[Decimal | None, Decimal | None]:
+    """(買い残, 売り残)。ほかの2つも同じ。"""
+    return x_row.std_long, x_row.std_short
+
+
+def readGeneral(x_row: MarginRow) -> tuple[Decimal | None, Decimal | None]:
+    return x_row.neg_long, x_row.neg_short
+
+
+def readTotal(x_row: MarginRow) -> tuple[Decimal | None, Decimal | None]:
+    return x_row.total_long, x_row.total_short
+
+
+MARGIN_KINDS = (
+    (STANDARD_MARGIN, readStandard),
+    (GENERAL_MARGIN, readGeneral),
+    (TOTAL_MARGIN, readTotal),
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +128,9 @@ class TimingData:
     states: dict[str, FetchState] = field(default_factory=dict)
     # 分割・併合。権利落ち日の古い順。
     splits: tuple[shares.Split, ...] = ()
+    # {取引日: 調整前の終値} と {取引日: 売買高}。信用残高の一覧に使う。
+    closes: dict[date, Decimal] = field(default_factory=dict)
+    volumes: dict[date, Decimal] = field(default_factory=dict)
 
 
 def createTables(x_conn: sqlite3.Connection) -> None:
@@ -165,16 +205,23 @@ def saveMargins(
         p_saved = {row.margin_date: row for row in loadMargins(x_conn, x_code)}
         for row in x_rows:
             p_old = p_saved.get(row.margin_date)
-            if p_old is not None and p_old != row:
+            for label, read in MARGIN_KINDS:
+                p_former = (None, None) if p_old is None else read(p_old)
+                # 一般信用と合計は、読む項目を増やした後に初めて入る。
+                p_isNew = p_old is None or (
+                    label != STANDARD_MARGIN and p_former == (None, None)
+                )
+                if p_isNew or p_former == read(row):
+                    continue
                 store.insertChange(
                     x_conn,
                     p_time,
                     x_code,
-                    "制度信用の残高（買い、売り）",
+                    f"{label}の残高（買い、売り）",
                     row.margin_date.isoformat(),
                     store.JQUANTS_SOURCE,
-                    f"{p_old.std_long}、{p_old.std_short}",
-                    f"{row.std_long}、{row.std_short}",
+                    "、".join(map(str, p_former)),
+                    "、".join(map(str, read(row))),
                 )
             x_conn.execute(
                 "INSERT OR REPLACE INTO timing_margin VALUES (?, ?, ?, ?, ?, ?)",
@@ -185,6 +232,14 @@ def saveMargins(
                     store.toText(row.std_short),
                     store.JQUANTS_SOURCE,
                     p_time,
+                ),
+            )
+            x_conn.execute(
+                "INSERT OR REPLACE INTO timing_margin_other VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    x_code,
+                    row.margin_date.isoformat(),
+                    *map(store.toText, (*readGeneral(row), *readTotal(row))),
                 ),
             )
         saveState(x_conn, x_code, MARGINS, "", p_time)
@@ -241,6 +296,8 @@ def loadData(x_conn: sqlite3.Connection, x_code: str) -> TimingData:
             for kind, reason, time in p_states
         },
         p_splits,
+        {row.trade_date: row.close for row in p_rows if row.close is not None},
+        store.load_volumes(x_conn, x_code),
     )
 
 
@@ -266,11 +323,18 @@ def loadStatements(x_conn: sqlite3.Connection, x_code: str) -> tuple[StatementRo
 
 
 def loadMargins(x_conn: sqlite3.Connection, x_code: str) -> tuple[MarginRow, ...]:
-    p_rows = x_conn.execute(
+    # 読み取り専用で開いたときは、後から足した表がないことがある。
+    p_query = (
         "SELECT margin_date, std_long, std_short FROM timing_margin WHERE code = ?"
-        " ORDER BY margin_date",
-        (x_code,),
+        " ORDER BY margin_date"
     )
+    if store.hasTable(x_conn, "timing_margin_other"):
+        p_query = (
+            "SELECT margin_date, std_long, std_short, neg_long, neg_short, total_long,"
+            " total_short FROM timing_margin LEFT JOIN timing_margin_other"
+            " USING (code, margin_date) WHERE code = ? ORDER BY margin_date"
+        )
+    p_rows = x_conn.execute(p_query, (x_code,))
     return tuple(
         MarginRow(
             date.fromisoformat(day),

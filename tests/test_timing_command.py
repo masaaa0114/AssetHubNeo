@@ -46,6 +46,10 @@ def buildMarginRecord(x_day="2026-12-18", x_long="80", x_short="100"):
         "Date": x_day,
         "LongStdVol": x_long,
         "ShrtStdVol": x_short,
+        "LongNegVol": "40",
+        "ShrtNegVol": "10",
+        "LongVol": "120",
+        "ShrtVol": "110",
     }
 
 
@@ -162,7 +166,9 @@ def test_006_SPEC_02_fetch_saves_the_three_kinds(fetchDeps, fakeOpener, capsys):
         "EPS": Decimal("12.5"),
     }
     assert p_data.margins == (
-        jquants.MarginRow(date(2026, 12, 18), Decimal(80), Decimal(100)),
+        jquants.MarginRow(
+            date(2026, 12, 18), *map(Decimal, (80, 100, 40, 10, 120, 110))
+        ),
     )
     p_paths = [request.full_url.split("/v2")[1] for request in fakeOpener.requests]
     assert [path.split("?")[0] for path in p_paths] == [
@@ -286,6 +292,31 @@ def test_006_SPEC_03_changed_numbers_are_kept_in_the_history(dataDir):
         assert saved.loadMargins(p_conn, CODE)[0].std_long == 3
         p_changes = p_conn.execute("SELECT * FROM change_log").fetchall()
     assert len(p_changes) == 2
+
+
+def test_006_SPEC_03_first_general_margins_are_not_a_change(dataDir):
+    p_old = jquants.MarginRow(date(2026, 12, 18), Decimal(1), Decimal(2))
+    p_full = replace(
+        p_old,
+        neg_long=Decimal(3),
+        neg_short=Decimal(4),
+        total_long=Decimal(4),
+        total_short=Decimal(6),
+    )
+    with closing(db.connect(dataDir / "assethub.db")) as p_conn:
+        saved.saveMargins(p_conn, CODE, [p_old], timing_builders.NOW)
+        # 前の版が保存したデータには、後から足した表がない。
+        p_conn.execute("DROP TABLE timing_margin_other")
+        assert saved.loadMargins(p_conn, CODE) == (p_old,)
+
+        saved.saveMargins(p_conn, CODE, [p_full], timing_builders.NOW)
+        assert saved.loadMargins(p_conn, CODE) == (p_full,)
+        assert not p_conn.execute("SELECT * FROM change_log").fetchall()
+
+        p_changed = replace(p_full, neg_long=Decimal(5))
+        saved.saveMargins(p_conn, CODE, [p_changed], timing_builders.NOW)
+        p_items = p_conn.execute("SELECT item FROM change_log").fetchall()
+    assert p_items == [("一般信用の残高（買い、売り）",)]
 
 
 # 判定
@@ -432,7 +463,9 @@ def test_006_SPEC_02_old_data_without_the_new_tables_can_be_read(tmp_path):
 
 def test_006_SPEC_04_former_margins_are_used_with_a_note(runDeps):
     with closing(db.connect(runDeps.dataDir / "assethub.db")) as p_conn:
-        p_row = jquants.MarginRow(date(2026, 12, 18), Decimal(80), Decimal(100))
+        p_row = jquants.MarginRow(
+            date(2026, 12, 18), *map(Decimal, (80, 100, 40, 10, 120, 110))
+        )
         saved.saveMargins(p_conn, CODE, [p_row], timing_builders.NOW)
         saved.saveFailure(
             p_conn, CODE, saved.MARGINS, "つながらない", timing_builders.NOW

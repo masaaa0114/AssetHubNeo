@@ -1,5 +1,6 @@
 """006: 「今が買い時か」の判定と、利確・撤退の目安。"""
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -314,6 +315,28 @@ def test_006_SPEC_08_margin_ratio_is_the_long_over_the_short(timingRules):
     assert p_zero.marginRatio.status == figures.UNCOMPUTABLE
     assert p_empty.marginRatio.status == figures.MISSING
     assert p_low.marginDate == date(2026, 12, 18)
+
+
+def test_006_SPEC_08_general_and_total_ratios_do_not_change_the_result(timingRules):
+    p_waves = timing_builders.listWaves(DAYS)
+    p_options = buildMargins(Decimal(80), Decimal(100))
+    p_row = replace(
+        p_options["margins"][0],
+        neg_long=Decimal(40),
+        neg_short=Decimal(0),
+        total_long=Decimal(120),
+        total_short=Decimal(100),
+    )
+
+    p_former = judge(timingRules, p_waves, **p_options)
+    p_timing = judge(timingRules, p_waves, **{**p_options, "margins": (p_row,)})
+
+    assert p_timing.totalMarginRatio.value == Decimal("1.2")
+    assert p_timing.generalMarginRatio.status == figures.UNCOMPUTABLE
+    assert p_former.generalMarginRatio.status == figures.MISSING
+    assert "まだ取得していない" in p_former.totalMarginRatio.reason
+    assert p_timing.supply == p_former.supply
+    assert p_timing.result == p_former.result
 
 
 def test_006_SPEC_08_margins_after_the_last_price_are_not_used(timingRules):

@@ -4,6 +4,9 @@ import re
 import socket
 import threading
 from contextlib import closing
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
 from html import unescape
 from http.client import HTTPConnection
 from urllib.parse import quote, urlencode
@@ -12,12 +15,15 @@ import pytest
 
 from assethub import __main__ as entry
 from assethub import db
+from assethub.data import store
 from assethub.evaluate import comparison, overview_report
+from assethub.integrations import jquants
 from assethub.judge import company_report as judge_report
 from assethub.judge import service as judge_service
 from assethub.judge.service import Deps
 from assethub.screen import cli, glossary, markup, pages, server
 from assethub.timing import cli as timing_cli
+from assethub.timing import saved
 from tests import evaluate_builders, judge_builders, timing_builders
 
 CODE = "5801"
@@ -95,7 +101,13 @@ def test_007_SPEC_05_company_page_has_every_value_of_the_two_reports(deps):
     )
 
     assert p_status == 200
-    assertShown(p_file.read_text(encoding="utf-8"), p_html)
+    p_document = p_file.read_text(encoding="utf-8")
+    for note in pages.HIDDEN_NOTES:
+        # 毎回同じ注意は、ファイルだけに出す（007-SPEC-17）。
+        assert note in p_document
+        assert note.removeprefix("- ") not in p_html
+        p_document = p_document.replace(note, "")
+    assertShown(p_document, p_html)
     assertShown(p_judged, p_html)
 
 
@@ -119,42 +131,105 @@ def test_007_SPEC_03_sector_page_has_every_value_of_the_comparison(deps):
                 assert p_part == "-" or squeeze(p_part) in p_text, line
 
 
-def test_007_SPEC_08_the_pages_write_nothing(deps):
-    p_before = listFiles(deps.dataDir)
+def test_007_SPEC_08_the_pages_write_only_the_log(deps):
+    p_before = listFiles(deps.dataDir) | listFiles(deps.contextDir)
 
     ask(deps, "/", ("sector", SECTOR), ("code", CODE))
     ask(deps, "/company", ("code", CODE), ("price", "1234"), ("term", "短期"))
+    ask(deps, "/rules")
+    ask(deps, "/logs")
 
-    assert listFiles(deps.dataDir) == p_before
+    p_after = listFiles(deps.dataDir) | listFiles(deps.contextDir)
+    p_added = p_after.keys() - p_before.keys()
+    assert [path.parent.name for path in p_added] == ["logs"]
+    assert {path: p_after[path] for path in p_before} == p_before
+    # 買値は残さない。
+    assert "1234" not in p_added.pop().read_text(encoding="utf-8")
 
 
 # セクター比較
+
+
+def saveTargets(x_deps, *x_codes):
+    p_path = x_deps.dataDir / "timing" / "targets.yaml"
+    p_path.parent.mkdir(exist_ok=True)
+    p_path.write_text(
+        "".join(
+            f"'{code}': {{fair: 1100, tentative: 1000, main: 900, date: 2026-12-01}}\n"
+            for code in x_codes
+        ),
+        encoding="utf-8",
+    )
 
 
 def test_007_SPEC_02_sector_lists_the_companies_with_what_is_missing(deps):
     with closing(db.connect(deps.dataDir / "assethub.db")) as p_conn:
         evaluate_builders.saveCompany(p_conn, "5706", "架空製錬", SECTOR)
 
-    _status, p_html = ask(deps, "/", ("sector", SECTOR))
+    _status, p_html = ask(deps, "/pick", ("sector", SECTOR))
 
-    assert f'value="{CODE}" checked' in p_html
-    assert 'value="5706">' in p_html
+    assert f'value="{CODE}">' in p_html
+    assert 'value="5706" data-lacking>' in p_html
     assert "財務と株価がない" in p_html
-    # 選ぶまでは計算しない。
-    assert "項目ごとの比較" not in p_html
+    assert re.findall(r'data-codes="(.*?)"', p_html) == ["5706"]
+    # 選ぶだけでは計算せず、操作ログにも残さない。
+    assert not (deps.dataDir / "logs").exists()
 
 
-def test_007_SPEC_02_code_can_be_entered_from_another_sector(deps):
+def test_007_SPEC_02_the_first_page_lists_the_registered_companies(deps):
+    saveTargets(deps, OTHER_CODE, CODE)
+
+    _status, p_html = ask(deps, "/")
+
+    assert "会社の一覧" in p_html
+    # 登録した順で、印が付いている。
+    assert re.findall(r'value="(\w+)" checked', p_html) == [OTHER_CODE, CODE]
+    # 登録した会社に戻すボタンと、業種を選ぶ欄は出さない。
+    p_other = ask(deps, "/", ("code", CODE))[1]
+    for html in (p_html, p_other):
+        assert "に戻す" not in html
+        assert "東証33業種" not in html
+        assert (
+            "<select" not in html.split('class="card chooser"')[1].split("</form>")[0]
+        )
+
+
+def test_007_SPEC_02_nothing_registered_opens_the_chooser(deps):
+    _status, p_html = ask(deps, "/")
+
+    assert '<details class="card chooser" open>' in p_html
+    assert 'class="add-code"' in p_html
+    assert "会社の一覧</h2>" not in p_html
+
+
+def test_007_SPEC_03_every_sector_has_its_own_part_below_the_list(deps):
     timing_builders.saveTimedCompany(deps.dataDir, "6501", "電気機器")
 
     _status, p_html = ask(
-        deps, "/", ("sector", SECTOR), ("code", CODE), ("extra", "6501、9999")
+        deps, "/", ("code", "6501"), ("code", CODE), ("code", OTHER_CODE)
     )
 
-    p_text = toText(p_html)
-    assert "架空の6501社" in p_text
-    assert "一覧にない" in p_text
-    assert 'value="6501 9999"' in p_html
+    p_list, p_sectors = p_html.split("業種ごとの比較</h2>")
+    assert "会社の一覧" in p_list
+    p_blocks = p_sectors.split('<section class="sector-block">')[1:]
+    assert ["電気機器" in p_blocks[0], SECTOR in p_blocks[1]] == [True, True]
+    # 1社だけでも値を出し、順位と中央値は出さない。
+    assert 'class="matrix"' in p_blocks[0]
+    assert "中央値" not in p_blocks[0]
+    assert 'class="rank' not in p_blocks[0]
+    assert "中央値" in p_blocks[1]
+    for block in p_blocks:
+        for label in ("ROA", "PER", "PBR", *(each[0] for each in pages.MARGIN_ROWS)):
+            assert f'<th scope="row">{label}' in block
+    assert re.findall(r'data-sector="(.*?)"', p_sectors) == ["電気機器", SECTOR]
+
+
+def test_007_SPEC_02_an_unlisted_company_stays_chosen(deps):
+    _status, p_html = ask(deps, "/", ("code", CODE), ("code", "9999"))
+
+    assert "一覧にない" in toText(p_html)
+    for code in (CODE, "9999"):
+        assert f'value="{code}" checked' in p_html
 
 
 def test_007_SPEC_03_no_target_is_told(deps):
@@ -182,8 +257,8 @@ def test_007_SPEC_02_no_saved_list_shows_the_command(fakeClock, tmp_path):
 @pytest.mark.parametrize(
     "p_path, p_pairs",
     [
-        ("/", [("sector", "ない業種")]),
-        ("/", [("extra", "../etc")]),
+        ("/pick", [("sector", "ない業種")]),
+        ("/", [("code", "../etc")]),
         ("/company", []),
         ("/company", [("code", CODE), ("code", OTHER_CODE)]),
         ("/company", [("code", CODE), ("price", "0"), ("term", "短期")]),
@@ -196,6 +271,98 @@ def test_007_SPEC_08_wrong_input_is_told(deps, p_path, p_pairs):
 
     assert p_status == 400
     assert "表示できません" in p_html
+
+
+def test_007_SPEC_03_margin_ratios_are_shown_after_the_fetch(deps):
+    p_row = jquants.MarginRow(date(2026, 12, 18), Decimal(80), Decimal(100))
+    p_full = replace(
+        p_row,
+        neg_long=Decimal(30),
+        neg_short=Decimal(20),
+        total_long=Decimal(110),
+        total_short=Decimal(120),
+    )
+    p_price = jquants.PriceRow(
+        date(2026, 12, 18), Decimal(1000), None, None, volume=Decimal(500)
+    )
+    p_texts = []
+    for row in (p_row, p_full):
+        with closing(db.connect(deps.dataDir / "assethub.db")) as p_conn:
+            saved.saveMargins(p_conn, CODE, [row], timing_builders.NOW)
+            store.saveVolumes(p_conn, CODE, [p_price] if row is p_full else [])
+        p_texts.append(ask(deps, "/", ("code", CODE))[1])
+
+    assert "1社の信用残高と売買高を取得" in p_texts[0]
+    assert "売買高を取得" not in p_texts[1]
+    for value in ("0.80倍", "1.50倍", "0.92倍"):
+        assert value in p_texts[1]
+
+
+def test_007_SPEC_03_an_excluded_sector_shows_values_without_ranks(deps):
+    for code in ("8306", "8316"):
+        timing_builders.saveTimedCompany(deps.dataDir, code, "銀行業")
+
+    _status, p_html = ask(deps, "/", ("code", "8306"), ("code", "8316"))
+
+    p_block = p_html.split('<section class="sector-block">')[1]
+    assert "対象外の業種" in p_block
+    assert '<th scope="row">ROA' in p_block
+    assert 'class="rank' not in p_block
+
+
+def test_007_SPEC_20_companies_of_different_sectors_are_ranked_together(deps):
+    for code, sector in (("6501", "電気機器"), ("8306", "銀行業")):
+        timing_builders.saveTimedCompany(deps.dataDir, code, sector)
+    p_pairs = [("code", code) for code in (CODE, "6501", "8306")]
+
+    _status, p_html = ask(deps, "/", *p_pairs)
+
+    p_block = p_html.split('<section class="crossing">')[1].split("</section>")[0]
+    assert p_block.count('<th scope="col" data-code=') == 3
+    for text in (SECTOR, "電気機器", "銀行業", "中央値", 'class="rank'):
+        assert text in p_block
+    # 対象外の業種の会社は、値だけで順位を付けない。
+    p_row = re.search(r'<tr><th scope="row">ROE.*?</tr>', p_block)[0]
+    p_cells = p_row.split("<td")[2:]
+    assert [('class="rank' in each) for each in p_cells] == [True, True, False]
+    # 1つの業種だけなら、業種ごとの表と同じなので出さない。
+    assert "crossing" not in ask(deps, "/", ("code", CODE), ("code", OTHER_CODE))[1]
+
+
+def test_007_SPEC_21_the_list_tells_why_it_is_undeterminable(deps):
+    # 対象外の業種は、価格も計算できない。
+    timing_builders.saveTimedCompany(deps.dataDir, "8306", "銀行業")
+
+    _status, p_html = ask(deps, "/", ("code", "8306"), ("code", OTHER_CODE))
+
+    p_rows = p_html.split('<table class="cards">')[1].split("</table>")[0]
+    p_first, p_second = (toText(row) for row in p_rows.split("<tr data-code")[1:])
+    assert "理由：堀や経営者を見る定性評価を、まだ確定していない" in p_second
+    assert "財務の合格ライン（仮）：" in p_second
+    assert p_first.count("価格を自動で計算できない") == 1
+    assert "自分で価格を決める" in p_first
+    assert "価格を自動で計算できない" not in p_second
+    assert "バフェットのルールで自動計算" in p_second
+    assert "計算した適正" not in p_second
+
+
+def test_007_SPEC_25_the_tables_follow_the_order_of_the_url(deps):
+    """画面の並べ替えは、証券コードの印を使って列と行を動かす。"""
+    _status, p_html = ask(deps, "/", ("code", OTHER_CODE), ("code", CODE))
+
+    p_order = [OTHER_CODE, CODE]
+    assert re.findall(r'<tr data-code="(\w+)"', p_html) == p_order
+    assert re.findall(r'<th scope="col" data-code="(\w+)"', p_html) == p_order
+
+
+def test_007_SPEC_02_the_chosen_companies_are_below_the_ways_to_add(deps):
+    _status, p_html = ask(deps, "/", ("code", CODE))
+
+    p_places = [
+        p_html.index(each)
+        for each in ("add-code", "candidates", "chosen-list", 'main">選')
+    ]
+    assert p_places == sorted(p_places)
 
 
 # 企業の詳細
@@ -229,7 +396,7 @@ def test_007_SPEC_05_the_purchase_makes_the_exit_line(fakeClock, tmp_path):
     assert "根拠にしたライン：998円（終値は下回っている）" in toText(p_html)
 
 
-def test_007_SPEC_04_missing_financials_show_the_command(deps):
+def test_007_SPEC_04_missing_financials_show_the_fetch_button(deps):
     with closing(db.connect(deps.dataDir / "assethub.db")) as p_conn:
         evaluate_builders.saveCompany(p_conn, "5706", "架空製錬", SECTOR)
         timing_builders.savePrices(p_conn, "5706", timing_builders.listClimb(400))
@@ -237,8 +404,7 @@ def test_007_SPEC_04_missing_financials_show_the_command(deps):
     p_status, p_html = ask(deps, "/company", ("code", "5706"))
 
     assert p_status == 200
-    assert "python -m assethub data fetch 5706" in p_html
-    assert "python -m assethub timing fetch 5706" in p_html
+    assert 'class="fetch" data-codes="5706"' in p_html
     assert "需給の条件が足りない" in p_html
 
 
@@ -257,7 +423,7 @@ def test_007_SPEC_10_the_list_shows_the_registered_prices(fakeClock, tmp_path):
     (p_deps.dataDir / "timing").mkdir()
     (p_deps.dataDir / "timing" / "targets.yaml").write_text(
         f"'{CODE}': {{fair: 1100, tentative: 1000, main: 900, date: 2026-12-01,"
-        " technical: <b>押し目</b>}\n",
+        " mode: manual, technical: <b>押し目</b>}\n",
         encoding="utf-8",
     )
 
@@ -269,8 +435,6 @@ def test_007_SPEC_10_the_list_shows_the_registered_prices(fakeClock, tmp_path):
     assert "打診：920円" in p_text
     assert "テクニカル：<b>押し目</b>" in p_text
     assert "<b>押し目</b>" not in p_html
-    assert "価格を登録した1社をまとめて見る" in p_text
-    assert f'href="/?code={CODE}"' in p_html
 
 
 # 説明
@@ -279,7 +443,7 @@ def test_007_SPEC_10_the_list_shows_the_registered_prices(fakeClock, tmp_path):
 def test_007_SPEC_06_every_compared_item_and_field_has_a_note(deps):
     p_notes = glossary.readNotes(deps.contextDir)
 
-    for rule in comparison.COLUMN_RULES:
+    for rule in comparison.SCREEN_RULES:
         assert rule.label in p_notes, rule.label
     for name in pages.SUMMARY_FIELDS:
         assert name in p_notes or name in ("印", "失敗の理由"), name
@@ -312,6 +476,32 @@ def test_007_SPEC_07_gaps_are_marked_and_keep_the_reason():
     assert "gap" not in p_markup.value("0円")
 
 
+def test_007_SPEC_24_signs_have_their_own_colors():
+    p_markup = markup.Markup({})
+
+    assert 'class="num plus">+7.3％<' in p_markup.value("+7.3％")
+    assert 'class="num minus">-1.8％<' in p_markup.value("-1.8％")
+    for text in ("2,553.5円", "0.0％", "+0.0ポイント", "-0.0％"):
+        assert 'class="num">' in p_markup.value(text)
+    assert "num" not in p_markup.value("-")
+    # 符号のない割安度は、プラスの値。
+    assert 'class="num plus">43.0％<' in p_markup.labeled("割安度：43.0％")
+    assert p_markup.value("-7.2％（3年の値）").endswith("<small>（3年の値）</small>")
+    # 文の中の数値は、黒のまま。
+    assert "num" not in p_markup.value("押し目を待ち、-8%で逆指値")
+
+
+def test_007_SPEC_24_sentences_start_on_their_own_lines():
+    p_html = markup.Markup({}).value("追わない。押し目を待つ（売らない。待つ）。終わり")
+
+    assert re.findall(r'<span class="sentence">(.*?)</span>', p_html) == [
+        "追わない。",
+        "押し目を待つ（売らない。待つ）。",
+        "終わり",
+    ]
+    assert "sentence" not in markup.Markup({}).value("1つだけの文。")
+
+
 def test_007_R_01_texts_are_escaped(deps):
     p_bad = "<script>alert(1)</script>"
     with closing(db.connect(deps.dataDir / "assethub.db")) as p_conn:
@@ -320,7 +510,7 @@ def test_007_R_01_texts_are_escaped(deps):
     p_pages = [
         ask(deps, "/", ("sector", SECTOR), ("code", "5706"))[1],
         ask(deps, "/company", ("code", "5706"))[1],
-        ask(deps, "/", ("sector", p_bad))[1],
+        ask(deps, "/pick", ("sector", p_bad))[1],
         markup.Markup({}).document(f"# {p_bad}\n\n- {p_bad}\n\n| {p_bad} |\n\n{p_bad}"),
     ]
 
@@ -354,7 +544,7 @@ def test_007_R_02_only_this_computer_can_ask(deps):
         assert ask(deps, "/", x_host=host)[0] == 403, host
 
 
-def test_007_SPEC_09_server_answers_reads_only(deps):
+def test_007_SPEC_09_server_answers_reads_and_the_rule_form_only(deps):
     with server.ScreenServer(deps, 0) as p_server:
         p_thread = threading.Thread(target=p_server.serve_forever)
         p_thread.start()
@@ -386,7 +576,7 @@ def test_007_SPEC_09_server_answers_reads_only(deps):
         200,
         200,
         404,
-        501,
+        403,
     ]
     assert p_results["HEAD", "/"][1] == b""
 

@@ -1,6 +1,6 @@
 """自分で決めた価格とメモを読む（006-SPEC-19）。
 
-`data/timing/targets.yaml` を呼ぶたびに読み直し、書き込まない。
+`data/timing/targets.yaml` を呼ぶたびに読み直す。書き込むのは画面だけ（007-SPEC-22）。
 1社の書き方の誤りは、その会社だけを止める。
 """
 
@@ -15,11 +15,15 @@ TARGETS_FILE = "data/timing/targets.yaml"
 # 安い順。(項目, 画面とレポートの名前)。
 PRICE_FIELDS = (("main", "本命"), ("tentative", "打診"), ("fair", "適正"))
 TEXT_FIELDS = ("category", "fundamental", "technical")
+# 判定に使う価格の選び方。書いていなければ、財務から自動で計算した価格を使う。
+MODE_FIELD = "mode"
+AUTOMATIC = "auto"
+MANUAL = "manual"
 
 
 @dataclass(frozen=True)
 class Target:
-    """1社の、自分で決めた価格とメモ。"""
+    """1社の、価格とメモ。"""
 
     fair: Decimal
     tentative: Decimal
@@ -29,6 +33,8 @@ class Target:
     category: str = ""
     fundamental: str = ""
     technical: str = ""
+    # 自動で計算した価格より、この価格を優先するか。
+    isManual: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,8 +58,13 @@ def readTargets(x_dataDir: Path) -> Targets:
     p_path = x_dataDir / "timing" / "targets.yaml"
     if not p_path.exists():
         return Targets()
+    return parseTargets(base.readText(p_path))
+
+
+def parseTargets(x_text: str | None) -> Targets:
+    """x_text はファイルの全文。読めなければ None。"""
     try:
-        p_node = base.composeText(base.readText(p_path))
+        p_node = base.composeText(x_text)
         # 中身が説明の行だけなら、登録がない。
         if p_node is None:
             return Targets()
@@ -75,7 +86,9 @@ def readEntry(x_nodes, x_repeated, x_code: str) -> Target | str:
         p_nodes, p_repeated = base.readMap(base.takeChild(x_nodes, x_repeated, x_code))
         p_names = [name for name, _label in PRICE_FIELDS]
         p_unknown = [
-            key for key in p_nodes if key not in (*p_names, "date", *TEXT_FIELDS)
+            key
+            for key in p_nodes
+            if key not in (*p_names, "date", MODE_FIELD, *TEXT_FIELDS)
         ]
         if p_unknown:
             raise base.Unreadable(f"知らない項目 {'、'.join(p_unknown)}")
@@ -93,7 +106,14 @@ def readEntry(x_nodes, x_repeated, x_code: str) -> Target | str:
             if name in p_nodes
         }
         p_day = readLine(base.takeChild(p_nodes, p_repeated, "date"))
-        return Target(**p_prices, day=readDay(p_day), **p_texts)
+        p_mode = AUTOMATIC
+        if MODE_FIELD in p_nodes:
+            p_mode = readLine(base.takeChild(p_nodes, p_repeated, MODE_FIELD))
+        if p_mode not in (AUTOMATIC, MANUAL):
+            raise base.Unreadable(f"{MODE_FIELD} は {AUTOMATIC} か {MANUAL} と書く")
+        return Target(
+            **p_prices, day=readDay(p_day), **p_texts, isManual=p_mode == MANUAL
+        )
     except base.Unreadable as p_error:
         return describeProblem(x_code, p_error)
 

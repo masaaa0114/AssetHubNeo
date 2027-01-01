@@ -44,7 +44,7 @@ SUMMARY_HEADER = (
 # レポートに文のまま出す心得。
 NOTE_IDS = ("S-408", "S-502", "S-506", "S-604")
 SIGNAL_LABEL = "参考のサイン（S-302〜S-407）"
-REFERENCE = "財務からの計算（参考）"
+REFERENCE = "財務からの計算"
 # 利確・撤退の章の初めに出すルール。
 EXIT_IDS = ("S-505", "S-906", "S-907")
 
@@ -250,8 +250,14 @@ def buildSupplyLines(x_company: "TimedCompany") -> list[str]:
     p_ratio = formatFigure(p_timing.marginRatio, figures.TIMES)
     p_day = f"（申込日 {p_timing.marginDate}）" if p_timing.marginDate else ""
     p_state = x_company.data.states.get(timing_saved.MARGINS)
+    p_general, p_total = (
+        formatFigure(each, figures.TIMES)
+        for each in (p_timing.generalMarginRatio, p_timing.totalMarginRatio)
+    )
     p_lines = [
         f"- 制度信用倍率（S-301）：{p_ratio}{p_day}",
+        f"- 一般信用倍率（参考）：{p_general}",
+        f"- 合算信用倍率（参考）：{p_total}",
     ]
     # 前に取れた値を使っているときは、最後に取れなかったことを知らせる。
     if p_state is not None and p_state.reason and p_timing.marginDate:
@@ -288,7 +294,7 @@ def listMemos(x_entry: entry.Entry) -> list[str]:
 
 
 def listPrices(x_entry: entry.Entry) -> list[tuple[str, str]]:
-    """(名前, 価格)。現在値と、自分で決めた価格の高い順。"""
+    """(名前, 価格)。現在値と、判定に使う価格の高い順。"""
     p_rows = [(entry.CLOSE_LABEL, formatFigure(x_entry.close, figures.PRICE))]
     if x_entry.target is not None:
         p_rows += [
@@ -316,7 +322,7 @@ def listStops(x_entry: entry.Entry) -> list[tuple[str, str]]:
 
 
 def listCalculated(x_company: "TimedCompany") -> list[tuple[str, str]]:
-    """財務から計算した価格。結果には使わない。"""
+    """財務から計算した価格。"""
     if x_company.evaluation is None:
         p_reason = "、".join(x_company.judged.failureReasons)
         return [("価格", f"{figures.MISSING}（{p_reason}）")]
@@ -341,8 +347,9 @@ def buildEntry(x_run: "TimingRun", x_company: "TimedCompany") -> list[list[str]]
         for label in dict.fromkeys((*p_prices, *p_calculated))
     ]
     return [
-        markdown.buildTable(("価格", "自分で決めた価格", "逆指値", REFERENCE), p_rows),
+        markdown.buildTable(("価格", "判定に使う価格", "逆指値", REFERENCE), p_rows),
         [
+            *([f"- 価格の決め方：{p_entry.source}"] if p_entry.source else []),
             *(f"- {label}：{text}" for label, text in listLines(x_run, p_entry)),
             f"- S-408：{x_run.rules.text('S-408')}",
         ],
@@ -560,7 +567,9 @@ def buildSources(x_run: "TimingRun", x_company: "TimedCompany") -> list[str]:
             p_text = f"最後の取得 {formatOptionalTime(p_state.fetchedAt)}、{p_result}"
         p_lines.append(f"- {label}：{JQUANTS_SOURCE}、{p_text}")
     p_target = x_company.entry.target
-    if p_target is not None:
+    if p_target is not None and x_company.entry.source == entry.AUTOMATIC:
+        p_lines.append(f"- 適正・打診・本命価格：{entry.AUTOMATIC}（B-501）")
+    elif p_target is not None:
         p_lines.append(
             f"- 適正・打診・本命価格とメモ：{targets.TARGETS_FILE}、"
             f"価格を決めた日 {p_target.day}"

@@ -26,6 +26,7 @@ COLUMN_IMPACT_PREFIX = "比較："
 
 # 値のある会社が2社未満の列。
 NOTHING_TO_COMPARE = "比べる相手がない"
+EXCLUDED_SECTOR = "対象外の業種"
 
 # 印（004-SPEC-32、33）。
 DIFFERENT_STANDARD = "会計基準が違う"
@@ -200,6 +201,28 @@ COLUMN_RULES = (
     ColumnRule("割安度", figures.PERCENT, priceDiscount, DISCOUNT_RULES),
 )
 
+# 画面の表だけに足す列。レポートと、他社より良い点・悪い点の判定には使わない。
+ROA_RULE = ColumnRule(
+    "ROA",
+    figures.PERCENT,
+    averageRecentYears(indicators.returnOnAssets),
+    AVERAGE_RULES,
+    dependsOnStandard=True,
+)
+PER_RULE = ColumnRule(
+    "PER",
+    figures.TIMES,
+    lambda x_evaluation, x_rules: x_evaluation.valuation.multiples.per.current,
+    better=lt,
+)
+PBR_RULE = ColumnRule(
+    "PBR",
+    figures.TIMES,
+    lambda x_evaluation, x_rules: x_evaluation.valuation.multiples.pbr.current,
+    better=lt,
+)
+SCREEN_RULES = (COLUMN_RULES[0], ROA_RULE, *COLUMN_RULES[1:], PER_RULE, PBR_RULE)
+
 
 def buildColumn(
     x_rule: ColumnRule,
@@ -243,13 +266,15 @@ def buildColumn(
             problem=x_reason,
         )
 
+    # 業種をまたいだ比較では、対象外の業種の会社は値だけにする。
+    p_excluded = {each.saved.company.code for each in x_evaluations if each.isExcluded}
     p_reasons = figures.joinUnique((x_stopReasons, p_ruleReasons))
     if p_reasons:
         return buildUnranked(figures.UNREADABLE_RULE, "、".join(p_reasons))
     p_numbers = {
         code: figure.value
         for code, figure in p_values.items()
-        if figure.status == figures.HAS_VALUE
+        if figure.status == figures.HAS_VALUE and code not in p_excluded
     }
     if len(p_numbers) < 2:
         return buildUnranked(figures.UNCOMPUTABLE, NOTHING_TO_COMPARE)
@@ -327,17 +352,26 @@ def compareSector(
     x_evaluations: tuple[evaluation.Evaluation, ...],
     x_dropped: dict[str, str],
     x_rules: rules.Rules,
+    x_columnRules: tuple[ColumnRule, ...] = COLUMN_RULES,
 ) -> SectorComparison:
-    """x_evaluations は、同じ業種の2社以上。対象外の業種では呼ばない。
+    """x_evaluations は、同じ業種の会社。画面だけは、業種をまたいでも渡す。
 
-    x_dropped は、この業種で外した会社の {証券コード: 理由}。
+    1社だけか、対象外の業種の会社は、値だけで順位を出さない（画面だけが渡す）。
+    x_dropped は、外した会社の {証券コード: 理由}。
     """
     p_stopReasons = listSectorStopReasons(x_rules)
     p_marks = markCompanies(x_evaluations)
+    if all(each.isExcluded for each in x_evaluations):
+        p_stopReasons += (EXCLUDED_SECTOR,)
+    else:
+        for each in x_evaluations:
+            if each.isExcluded:
+                p_code = each.saved.company.code
+                p_marks[p_code] = (EXCLUDED_SECTOR, *p_marks.get(p_code, ()))
     with figures.exactContext():
         p_columns = tuple(
             buildColumn(rule, x_evaluations, x_rules, p_stopReasons, p_marks)
-            for rule in COLUMN_RULES
+            for rule in x_columnRules
         )
     return SectorComparison(
         x_evaluations[0].saved.company.sector33,

@@ -21,6 +21,16 @@ SHORT_REASON = 24
 # これより長い文は、たたむ。
 LONG_TEXT = 160
 PREVIEW = 60
+# これより長い本文は、項目名の下の行から始める。
+INLINE_TEXT = 30
+# 数値と、後ろに付く注記。
+NUMBER_PATTERN = re.compile(
+    r"([+\-−]?)([0-9][0-9,]*(?:\.[0-9]+)?(?:％|%|ポイント|百万円|円|倍|回|年|位)?)"
+    r"(（.*）)?",
+    re.DOTALL,
+)
+# 符号がなければプラスを表す項目。ほかの項目の符号のない値には色を付けない。
+SIGNED_LABELS = ("割安度",)
 TONES = {
     "投資対象": "good",
     "価格待ち": "wait",
@@ -100,27 +110,66 @@ class Markup:
             return p_state + self.tip(p_id, p_match[1], p_body)
         if x_text in TONES:
             return f'<span class="{TONES[x_text]}">{escape(x_text)}</span>'
+        if NUMBER_PATTERN.fullmatch(x_text):
+            return self.number(x_text)
         if len(x_text) > LONG_TEXT:
             return (
                 f'<details class="long"><summary>{escape(x_text[:PREVIEW])}…</summary>'
-                f"{self.inline(x_text)}</details>"
+                f"{self.sentences(x_text)}</details>"
             )
-        return self.inline(x_text)
+        return self.sentences(x_text)
+
+    def number(self, x_text: str, x_isSigned: bool = False) -> str:
+        """数値。プラスとマイナスは色を分け、注記は小さくする。
+
+        x_isSigned は、符号のない値もプラスとして色を付けるか。
+        """
+        p_match = NUMBER_PATTERN.fullmatch(x_text)
+        if p_match is None:
+            return self.value(x_text)
+        p_sign, p_digits, p_note = p_match.groups()
+        p_tone = ""
+        # 0 は、どちらの色も付けない。
+        if re.search("[1-9]", p_digits):
+            if p_sign in ("-", "−"):
+                p_tone = " minus"
+            elif p_sign or x_isSigned:
+                p_tone = " plus"
+        p_small = f"<small>{self.inline(p_note)}</small>" if p_note else ""
+        return f'<span class="num{p_tone}">{p_sign}{escape(p_digits)}</span>{p_small}'
+
+    def sentences(self, x_text: str) -> str:
+        """2つ以上の文は、1文ずつ改行する。"""
+        p_sentences = splitSentences(x_text)
+        if len(p_sentences) < 2:
+            return self.inline(x_text)
+        return "".join(
+            f'<span class="sentence">{self.inline(each)}</span>' for each in p_sentences
+        )
 
     def labeled(self, x_text: str) -> str:
-        """「項目：値」の行。"""
+        """「項目：値」の行。項目名と本文の見た目を分ける。"""
         p_label, p_mark, p_value = x_text.partition("：")
-        if not p_mark or not p_value or len(p_label) > SHORT_REASON * 2:
+        if not p_mark or len(p_label) > SHORT_REASON * 2:
             return self.value(x_text)
-        return f"<b>{self.inline(p_label)}</b>：{self.value(p_value)}"
+        p_isLong = len(p_value) > INLINE_TEXT and not GAP_PATTERN.fullmatch(p_value)
+        p_class = ' class="above"' if p_isLong else ""
+        p_body = (
+            self.number(p_value, True)
+            if p_label in SIGNED_LABELS
+            else self.value(p_value)
+        )
+        return f"<b{p_class}>{self.inline(p_label)}<i>：</i></b>{p_body}"
 
     def lines(self, x_lines: tuple[str, ...]) -> str:
         """縦に並べる、1つの欄の中身。"""
         p_divs = []
         for line in x_lines:
-            # 「適正：8,800円」のような短い行は、途中で折り返さない。理由の付いた行は折り返す。
-            p_isShort = len(line) <= SHORT_REASON and "（" not in line
-            p_class = ' class="short"' if p_isShort else ""
+            p_value = line.partition("：")[2]
+            p_match = NUMBER_PATTERN.fullmatch(p_value)
+            # 「適正：8,800円」のような行は、項目名を左、数値を右にそろえる。
+            p_isPair = p_match is not None and p_match[3] is None
+            p_class = ' class="pair"' if p_isPair else ""
             p_divs.append(f"<div{p_class}>{self.labeled(line)}</div>")
         return "".join(p_divs) or "-"
 
@@ -187,6 +236,22 @@ class Markup:
             p_class = "" if p_text.startswith("- ") else ' class="number"'
             p_html.append(f"<li{p_class}>{self.labeled(p_body)}")
         return "".join(p_html) + "</li></ul>" * (p_depth + 1)
+
+
+def splitSentences(x_text: str) -> list[str]:
+    """「。」で分けた文。かっこの中では分けない。"""
+    p_found = []
+    p_start = p_depth = 0
+    for index, letter in enumerate(x_text):
+        if letter in "（(「":
+            p_depth += 1
+        elif letter in "）)」":
+            p_depth = max(p_depth - 1, 0)
+        elif letter == "。" and p_depth == 0:
+            p_found.append(x_text[p_start : index + 1])
+            p_start = index + 1
+    p_found.append(x_text[p_start:])
+    return [each.strip() for each in p_found if each.strip()]
 
 
 def classify(x_line: str) -> str:
