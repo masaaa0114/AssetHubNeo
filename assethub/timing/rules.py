@@ -52,7 +52,12 @@ RULE_FIELDS = {
     "S-406": {"walk_days": base.POSITIVE, "calm_days": base.POSITIVE},
     "S-407": {"gap_days": base.COUNT},
     "S-501": {"sigma_from": base.POSITIVE, "sigma_to": base.POSITIVE},
-    "S-505": {"short_loss": base.RATIO},
+    "S-505": {"loss_rate": base.RATIO},
+    "S-901": {"over": base.RATIO},
+    "S-903": {"parts": base.POSITIVE},
+    "S-906": {"hold_days": base.POSITIVE},
+    "S-907": {"goal": base.RATIO},
+    "S-908": {"rsi_over": base.POSITIVE},
 }
 # 大小が逆だと意味をなさない組（小さいほう, 大きいほう）。
 ORDERED_FIELDS = {
@@ -67,7 +72,7 @@ ORDERED_PERIODS = (
     ("sar_step", "sar_max"),
 )
 # 0より大きく1より小さい割合。
-FRACTION_FIELDS = ("day_drop", "drop", "short_loss")
+FRACTION_FIELDS = ("day_drop", "drop", "loss_rate", "over", "goal")
 OUT_OF_RANGE = "値の範囲が合わない"
 
 

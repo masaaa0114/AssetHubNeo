@@ -12,14 +12,14 @@ from urllib.parse import urlencode
 
 from assethub import db
 from assethub.evaluate import company_report as evaluate_report
-from assethub.evaluate import comparison, figures, markdown, overview_report
+from assethub.evaluate import comparison, markdown, overview_report
 from assethub.judge import company_report as judge_report
 from assethub.judge import sectors, summary_report
 from assethub.judge.service import Deps
 from assethub.screen import glossary
 from assethub.screen.markup import Markup, splitSections
 from assethub.timing import cli as timing_cli
-from assethub.timing import judging, report, service
+from assethub.timing import judging, report, service, targets
 
 APP_NAME = "企業分析"
 CODE_PATTERN = re.compile(r"[0-9A-Za-z]{4}")
@@ -30,16 +30,15 @@ LIST_COMMAND = "python -m assethub data list"
 NO_LIST = "企業の一覧が保存されていない"
 # 企業の詳細で、はじめから開いておく章（timing の文書の見出しの初め）。
 EXIT_SECTION = "5. 利確・撤退の目安"
-OPEN_SECTIONS = ("4.", "5.")
+OPEN_SECTIONS = ("1.", "5.")
 SUMMARY_FIELDS = (
-    "会社の質と価格",
     "今が買い時か",
-    "5段階評価",
-    "株価",
-    "適正価格",
-    "打診買い価格",
-    "本命価格",
-    "割安度",
+    "アドバイス",
+    "価格",
+    "25日線",
+    "逆指値",
+    "会社の質と価格",
+    "計算した価格",
     "印",
     "失敗の理由",
 )
@@ -101,7 +100,7 @@ def readSector(x_text: str) -> str | None:
 
 
 def readPurchase(x_query: dict[str, list[str]]) -> judging.Purchase | None:
-    """買値、期間、根拠のラインの入力。買値もラインも空なら指定なし。"""
+    """買値、根拠のラインの入力。期間は古い URL のために読むだけ。買値もラインも空なら指定なし。"""
     p_price, p_line = (
         getText(x_query, name).replace(",", "") for name in ("price", "line")
     )
@@ -113,7 +112,9 @@ def readPurchase(x_query: dict[str, list[str]]) -> judging.Purchase | None:
             raise timing_cli.UsageError
         p_purchase = judging.Purchase(term=p_term or None)
         if p_price:
-            p_purchase = timing_cli.readPurchase(f"0={p_price}:{p_term}")[1]
+            p_purchase = timing_cli.readPurchase(
+                f"0={p_price}" + (f":{p_term}" if p_term else "")
+            )[1]
         if p_line:
             p_purchase = replace(p_purchase, line=timing_cli.readLine(f"0={p_line}")[1])
     except timing_cli.UsageError:
@@ -152,11 +153,28 @@ def buildSectorPage(x_deps: Deps, x_query: dict[str, list[str]]) -> str:
         p_parts.append(
             f'<p class="alert">{NO_LIST}。先に {command(LIST_COMMAND)} を実行する</p>'
         )
+    p_parts.append(buildRegistered(x_deps))
     p_parts.append(buildPicker(p_sector, p_listing, p_codes))
     if p_codes:
         p_run = service.runTiming(x_deps, p_codes, {})
         p_parts.append(buildResults(p_run, p_markup))
     return buildPage(SECTOR_TITLE, "".join(p_parts), p_markup)
+
+
+def buildRegistered(x_deps: Deps) -> str:
+    """価格を登録した会社をまとめて開くリンクと、読めない登録。"""
+    p_targets = targets.readTargets(x_deps.dataDir)
+    p_codes = [code for code in p_targets.entries if CODE_PATTERN.fullmatch(code)]
+    p_link = ""
+    if p_codes:
+        p_url = f"/?{urlencode([('code', code) for code in p_codes])}"
+        p_link = (
+            f'<p><a href="{escape(p_url)}">価格を登録した{len(p_codes)}社を'
+            "まとめて見る</a></p>"
+        )
+    return p_link + "".join(
+        f'<p class="alert">{escape(each)}</p>' for each in p_targets.listProblems()
+    )
 
 
 def command(x_text: str) -> str:
@@ -273,8 +291,8 @@ def buildConclusions(x_judgeRun, x_markup: Markup) -> str:
 
 def describeCompany(
     x_run: service.TimingRun, x_company: service.TimedCompany
-) -> dict[str, str | None]:
-    """会社の一覧の1社。{項目名: 文字}。"""
+) -> dict[str, str | tuple[str, ...] | None]:
+    """会社の一覧の1社。{項目名: 文字か、縦に並べる文字}。"""
     p_judged = x_company.judged
     p_row = dict(
         zip(summary_report.HEADER, summary_report.buildRow(p_judged), strict=True)
@@ -286,30 +304,42 @@ def describeCompany(
             strict=True,
         )
     )
-    p_prices = {}
-    if x_company.evaluation is not None:
-        p_valuation = x_company.evaluation.valuation
-        p_prices = {
-            "適正価格": evaluate_report.formatCell(
-                p_valuation.fair, figures.VALUE_PER_SHARE
-            ),
-            "本命価格": evaluate_report.formatCell(
-                p_valuation.main, figures.VALUE_PER_SHARE
-            ),
-        }
     p_marks = [mark for mark in (p_row["印"], p_timing["印"]) if mark]
-    p_price = p_timing["株価"]
-    if p_price and x_company.timing.priceDate:
-        p_price += f"（{x_company.timing.priceDate}）"
-    return {
-        **p_row,
-        **p_prices,
-        "会社の質と価格": p_row["区分"],
-        "今が買い時か": p_timing["今が買い時か"],
-        "株価": p_price or p_row["株価"],
+    p_found = {
+        "社名": p_row["社名"],
+        "業種": p_row["業種"],
+        "会社の質と価格": (p_row["区分"], f"5段階評価：{p_row['5段階評価'] or '-'}"),
+        "計算した価格": (
+            *joinPairs(report.listCalculated(x_company)),
+            f"割安度：{p_row['割安度'] or '-'}",
+        ),
         "印": "、".join(p_marks) or None,
         "失敗の理由": p_row["失敗の理由"] or p_timing["失敗の理由"],
     }
+    p_entry = x_company.entry
+    if p_entry is None:
+        return p_found
+    return {
+        **p_found,
+        "今が買い時か": p_entry.result,
+        "アドバイス": (*report.listAdvice(p_entry), *report.listMemos(p_entry)),
+        "価格": (
+            *joinPairs(report.listPrices(p_entry)),
+            f"{x_company.timing.priceDate}の終値",
+        ),
+        "25日線": joinPairs(report.listLines(x_run, p_entry)),
+        "逆指値": joinPairs(report.listStops(p_entry)),
+    }
+
+
+def joinPairs(x_pairs: list[tuple[str, str]]) -> tuple[str, ...]:
+    return tuple(f"{label}：{text}" for label, text in x_pairs)
+
+
+def buildCell(x_content: str | tuple[str, ...] | None, x_markup: Markup) -> str:
+    if isinstance(x_content, tuple):
+        return x_markup.lines(tuple(each or "-" for each in x_content))
+    return x_markup.value(x_content or "-")
 
 
 def buildCompanyTable(x_run, x_codes: list[str], x_markup: Markup) -> str:
@@ -330,7 +360,7 @@ def buildCompanyTable(x_run, x_codes: list[str], x_markup: Markup) -> str:
     for company, row in p_rows:
         p_cells = "".join(
             f'<td><span class="label">{escape(name)}{x_markup.noteTip(name)}</span>'
-            f"<div>{x_markup.value(row.get(name) or '-')}</div></td>"
+            f"<div>{buildCell(row.get(name), x_markup)}</div></td>"
             for name in p_fields
         )
         p_name = escape(row["社名"] or company.code)
@@ -456,7 +486,7 @@ def buildCompanyPage(x_deps: Deps, x_query: dict[str, list[str]]) -> str:
         buildCommands(p_company),
         buildPanels(p_run, p_company, p_markup),
     ]
-    if p_company.evaluation is not None:
+    if p_company.entry is not None:
         p_parts.append(buildPrices(p_run, p_company, p_markup))
     if p_company.timing is not None:
         p_parts.append(buildPurchaseForm(p_code, p_peers, p_purchase))
@@ -500,7 +530,7 @@ def buildPanels(x_run, x_company: service.TimedCompany, x_markup: Markup) -> str
     p_timingBody = f"<p>{x_markup.value(p_reasons)}</p>"
     p_result = None
     if x_company.timing is not None:
-        p_result = x_company.timing.result
+        p_result = x_company.entry.result
         p_head = splitSections(report.buildCompany(x_run, x_company))[0]
         p_timingBody = x_markup.document(
             dropLines(p_head, ("- 会社の質と価格：",)).replace(
@@ -533,8 +563,8 @@ def buildPrices(x_run, x_company: service.TimedCompany, x_markup: Markup) -> str
     p_row = describeCompany(x_run, x_company)
     p_items = "".join(
         f"<div><dt>{escape(name)}{x_markup.noteTip(name)}</dt>"
-        f"<dd>{x_markup.value(p_row.get(name) or '-')}</dd></div>"
-        for name in ("株価", "本命価格", "打診買い価格", "適正価格", "割安度")
+        f"<dd>{buildCell(p_row.get(name), x_markup)}</dd></div>"
+        for name in ("価格", "25日線", "逆指値", "計算した価格")
     )
     return f'<dl class="prices card">{p_items}</dl>'
 
@@ -546,14 +576,9 @@ def buildPurchaseForm(
     p_hidden = f'<input type="hidden" name="code" value="{escape(x_code)}">' + "".join(
         f'<input type="hidden" name="with" value="{escape(code)}">' for code in x_peers
     )
-    p_given = x_purchase or judging.Purchase(term=judging.SHORT_TERM)
+    p_given = x_purchase or judging.Purchase()
     p_price, p_line = (
         "" if each is None else f"{each:f}" for each in (p_given.price, p_given.line)
-    )
-    p_radios = "".join(
-        f'<label><input type="radio" name="term" value="{term}"'
-        f"{' checked' if term == p_given.term else ''}>{term}</label>"
-        for term in (judging.SHORT_TERM, judging.LONG_TERM)
     )
     return (
         f'<form class="card buy" action="/company#exit">{p_hidden}'
@@ -563,8 +588,7 @@ def buildPurchaseForm(
         "<label>根拠にしたライン（円、なくてもよい）"
         f'<input name="line" inputmode="decimal" autocomplete="off"'
         f' value="{escape(p_line)}"></label>'
-        f"<fieldset><legend>期間</legend>{p_radios}</fieldset>"
-        "<button>撤退の目安を出す</button><small>入れた値は保存しない</small></form>"
+        "<button>撤退と利確の目安を出す</button><small>入れた値は保存しない</small></form>"
     )
 
 

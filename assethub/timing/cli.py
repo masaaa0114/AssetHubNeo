@@ -15,7 +15,7 @@ from assethub.timing import fetching, judging, report, service
 COMMAND_LINE = (
     "python -m assethub timing fetch <証券コード>...\n"
     "        python -m assethub timing run"
-    " [--buy <証券コード>=<買値>:<短期か長期>]..."
+    " [--buy <証券コード>=<買値>]..."
     " [--line <証券コード>=<根拠にしたラインの価格>]... <証券コード>..."
 )
 USAGE = f"使い方: {COMMAND_LINE}"
@@ -88,10 +88,10 @@ def readArguments(
 
 
 def readPurchase(x_text: str) -> tuple[str, judging.Purchase]:
-    """買値。短期か長期がなければ、結果に足りないと出す。"""
+    """買値。後ろの短期・長期は、あれば結果に残すだけで、計算は変えない。"""
     p_match = PURCHASE_PATTERN.fullmatch(x_text)
     if p_match is None or not Decimal(p_match[2]):
-        raise UsageError(f"買値の書き方が違う: {x_text}（例: --buy 5803=1200:短期）")
+        raise UsageError(f"買値の書き方が違う: {x_text}（例: --buy 5803=1200）")
     return p_match[1], judging.Purchase(Decimal(p_match[2]), p_match[3])
 
 
@@ -133,7 +133,7 @@ def showRun(x_run: service.TimingRun) -> int:
             print(
                 f"{company.code} {company.judged.name}："
                 f"会社の質と価格 {report.describeQuality(company)}、"
-                f"今が買い時か {company.timing.result}"
+                f"今が買い時か {company.entry.result}"
             )
     if x_run.folder is not None:
         print(f"結果のフォルダ: {x_run.folder}")

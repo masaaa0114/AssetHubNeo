@@ -31,7 +31,7 @@ a { color: var(--accent); }
   border-bottom: 1px solid var(--line);
 }
 .top a { color: inherit; font-weight: 700; text-decoration: none; padding: 6px 0; }
-main { max-width: 1200px; margin: 0 auto; padding: 16px 16px 64px; }
+main { max-width: 1480px; margin: 0 auto; padding: 16px 16px 64px; }
 h1 { font-size: 1.5rem; line-height: 1.35; margin: 8px 0 16px; }
 h2 { font-size: 1.15rem; margin: 32px 0 10px; }
 h3 { font-size: 1rem; margin: 20px 0 8px; }
@@ -115,6 +115,8 @@ thead th { color: var(--sub); font-weight: 600; white-space: nowrap; }
 .prices dd { margin: 0; font-size: 1.15rem; font-weight: 600; }
 
 @media (min-width: 800px) {
+  .cards .short { white-space: nowrap; }
+  .cards td:nth-child(3) { min-width: 20em; }
   .panels { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 799px) {
@@ -127,3 +129,7 @@ thead th { color: var(--sub); font-weight: 600; white-space: nowrap; }
   .cards .label { display: block; color: var(--sub); }
   .matrix th, .matrix td { min-width: 7.5em; }
 }
+
+.cards td > div > div + div, .prices dd > div + div { margin-top: 2px; }
+.cards td b { font-size: .82rem; }
+.prices dd > div { font-size: 1rem; }

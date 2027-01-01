@@ -26,6 +26,11 @@ TONES = {
     "価格待ち": "wait",
     "見送り": "bad",
     "買い時": "good",
+    "本命圏": "good",
+    "打診圏": "good",
+    "適正圏": "wait",
+    "様子見": "wait",
+    "過熱NG": "bad",
     "待つ": "wait",
     "◎": "good",
     "○": "good",
@@ -108,6 +113,16 @@ class Markup:
         if not p_mark or not p_value or len(p_label) > SHORT_REASON * 2:
             return self.value(x_text)
         return f"<b>{self.inline(p_label)}</b>：{self.value(p_value)}"
+
+    def lines(self, x_lines: tuple[str, ...]) -> str:
+        """縦に並べる、1つの欄の中身。"""
+        p_divs = []
+        for line in x_lines:
+            # 「適正：8,800円」のような短い行は、途中で折り返さない。理由の付いた行は折り返す。
+            p_isShort = len(line) <= SHORT_REASON and "（" not in line
+            p_class = ' class="short"' if p_isShort else ""
+            p_divs.append(f"<div{p_class}>{self.labeled(line)}</div>")
+        return "".join(p_divs) or "-"
 
     def table(self, x_rows: list[list[str]]) -> str:
         """x_rows の最初は見出し。"""

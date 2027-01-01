@@ -422,7 +422,7 @@ def test_006_SPEC_12_exit_line_needs_the_purchase_and_the_rule(tmp_path, timingR
     p_waves = timing_builders.listWaves(DAYS)
     p_short = judging.Purchase(Decimal(1000), judging.SHORT_TERM, Decimal(996))
     p_decided = timing_builders.readRules(
-        tmp_path / "decided", {"short_loss: 未定": "short_loss: 0.08"}
+        tmp_path / "decided", {"loss_rate: 未定": "loss_rate: 0.08"}
     )
 
     p_none = judge(timingRules, p_waves).exitPlan
@@ -430,7 +430,7 @@ def test_006_SPEC_12_exit_line_needs_the_purchase_and_the_rule(tmp_path, timingR
     p_plan = judge(p_decided, p_waves, p_short).exitPlan
 
     assert p_none.lines == ()
-    assert p_none.messages == ("買値の指定がない", "短期か長期の指定がない")
+    assert p_none.messages == ("買値の指定がない",)
     assert p_undecided.lines[0].price.status == figures.UNDECIDED
     assert "S-505" in p_undecided.lines[0].price.reason
     # 終値は995円。
@@ -441,24 +441,18 @@ def test_006_SPEC_12_exit_line_needs_the_purchase_and_the_rule(tmp_path, timingR
     assert "撤退の目安に当たる" in p_plan.messages[0]
 
 
-@pytest.mark.parametrize(
-    "p_purchase, p_message",
-    [
-        (judging.Purchase(price=Decimal(1000)), "短期か長期の指定がない"),
-        (judging.Purchase(term=judging.SHORT_TERM), "買値の指定がない"),
-    ],
-)
-def test_006_SPEC_12_half_of_the_purchase_tells_what_is_missing(
-    p_purchase, p_message, timingRules
-):
+def test_006_SPEC_12_no_purchase_price_tells_what_is_missing(timingRules):
+    p_purchase = judging.Purchase(line=Decimal(900))
+
     p_plan = judge(timingRules, timing_builders.listWaves(DAYS), p_purchase).exitPlan
 
-    assert (p_plan.lines, p_plan.messages) == ((), (p_message,))
+    assert (p_plan.lines, p_plan.messages) == ((), ("買値の指定がない",))
+    assert p_plan.goal is None
 
 
 def test_006_SPEC_12_the_same_price_as_the_line_is_not_below(tmp_path):
     p_rules = timing_builders.readRules(
-        tmp_path / "context", {"short_loss: 未定": "short_loss: 0.5"}
+        tmp_path / "context", {"loss_rate: 未定": "loss_rate: 0.5"}
     )
     p_purchase = judging.Purchase(Decimal(1990), judging.SHORT_TERM)
 
@@ -467,14 +461,23 @@ def test_006_SPEC_12_the_same_price_as_the_line_is_not_below(tmp_path):
     assert (p_plan.lines[0].price.value, p_plan.lines[0].isBelow) == (995, False)
 
 
-def test_006_SPEC_12_long_term_has_no_line(timingRules):
-    p_purchase = judging.Purchase(Decimal(1000), judging.LONG_TERM, Decimal(950))
+@pytest.mark.parametrize("p_term", [None, judging.SHORT_TERM, judging.LONG_TERM])
+def test_006_SPEC_23_the_lines_do_not_depend_on_the_term(p_term, tmp_path):
+    p_rules = timing_builders.readRules(
+        tmp_path / "context", {"loss_rate: 未定": "loss_rate: 0.08"}
+    )
+    p_fall = [1000 - 2 * step * step for step in range(1, 7)]
+    p_closes = [*timing_builders.listClimb(DAYS, 201, 2), *p_fall]
 
-    p_plan = judge(timingRules, timing_builders.listWaves(DAYS), p_purchase).exitPlan
+    p_timing = judge(p_rules, p_closes, judging.Purchase(Decimal(1000), p_term))
 
-    assert p_plan.lines == ()
-    assert "S-504" in p_plan.messages[0]
-    assert "長期では使わない" in p_plan.messages[1]
+    p_plan = p_timing.exitPlan
+    # 終値は928円。終わりのサインが出ていても、撤退ラインに届くまでは撤退と言わない。
+    assert [(each.price.value, each.isBelow) for each in p_plan.lines] == [(920, False)]
+    assert p_plan.goal.price.value == 1140
+    assert judging.MET in {each.status for each in p_timing.endings}
+    assert "即撤退" not in "".join(p_plan.messages)
+    assert "S-906" in "".join(p_plan.messages)
 
 
 def test_006_SPEC_12_the_note_is_for_the_second_half_of_the_year(timingRules):

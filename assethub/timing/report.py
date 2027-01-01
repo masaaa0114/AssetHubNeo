@@ -9,7 +9,7 @@ from assethub.data.store import JQUANTS_SOURCE
 from assethub.evaluate import company_report, figures, markdown
 from assethub.evaluate import rules as evaluate_rules
 from assethub.judge import summary_report
-from assethub.timing import earnings, judging, rules
+from assethub.timing import earnings, entry, judging, rules, targets
 from assethub.timing import saved as timing_saved
 
 if TYPE_CHECKING:
@@ -17,8 +17,8 @@ if TYPE_CHECKING:
 
 NOTHING = company_report.NOTHING
 HOW_TO_BUY = (
-    "買値と期間を入れると撤退ラインを出す。命令では"
-    " --buy <証券コード>=<買値>:短期、根拠のラインは --line <証券コード>=<価格>"
+    "買値を入れると撤退ラインと利確の価格を出す。命令では"
+    " --buy <証券コード>=<買値>、根拠のラインは --line <証券コード>=<価格>"
 )
 NOT_COUNTED = "この結果で、会社の質と価格の区分は変わらない"
 ADVICE_NOTE = "投資助言ではない。売買の最終判断は自分でする"
@@ -30,6 +30,10 @@ SUMMARY_HEADER = (
     "業種",
     "会社の質と価格",
     "今が買い時か",
+    "アドバイス",
+    "25日線からの差",
+    "逆指値",
+    "参考のサイン",
     "株価",
     "株価の日付",
     "制度信用倍率",
@@ -39,13 +43,10 @@ SUMMARY_HEADER = (
 )
 # レポートに文のまま出す心得。
 NOTE_IDS = ("S-408", "S-502", "S-506", "S-604")
-# (価格の区分, 番号, 分割買いの目安)。
-SPLIT_GUIDES = {
-    "強い買い": "本格的に買う範囲（本命価格以下）。分けて買う",
-    "買い": "一部だけ買う範囲（打診買い価格以下）。残りは本命価格まで待つ",
-    "ウォッチ": "まだ買わずに待つ範囲（打診買い価格より上）",
-    "見送り": "買わない範囲（適正価格より上）",
-}
+SIGNAL_LABEL = "参考のサイン（S-302〜S-407）"
+REFERENCE = "財務からの計算（参考）"
+# 利確・撤退の章の初めに出すルール。
+EXIT_IDS = ("S-505", "S-906", "S-907")
 
 
 def formatFigure(x_figure: figures.Figure, x_unit: str) -> str:
@@ -104,6 +105,7 @@ def listProblems(x_run: "TimingRun") -> list[str]:
                     company_report.describeProblem(each)
                     for each in x_run.rules.problems
                 ),
+                *x_run.targets.listProblems(),
             ]
         )
     )
@@ -122,10 +124,16 @@ def buildSummaryRow(x_run: "TimingRun", x_company: "TimedCompany") -> tuple:
     p_cells = [p_judged.code, p_judged.name, p_judged.sector]
     p_timing = x_company.timing
     if p_timing is None:
-        return (*p_cells, *[None] * 7, "、".join(x_company.failureReasons))
+        p_blank = [None] * (len(SUMMARY_HEADER) - len(p_cells) - 1)
+        return (*p_cells, *p_blank, "、".join(x_company.failureReasons))
+    p_entry = x_company.entry
     return (
         *p_cells,
         describeQuality(x_company),
+        p_entry.result,
+        "。".join((p_entry.advice, *p_entry.warnings)),
+        formatGap(p_entry.gap),
+        formatFigure(p_entry.stops[0][1], figures.PRICE),
         p_timing.result,
         formatFigure(p_timing.close, figures.PRICE),
         str(p_timing.priceDate),
@@ -182,29 +190,36 @@ def buildCompany(x_run: "TimingRun", x_company: "TimedCompany") -> str:
                 f"- 実行日時：{company_report.formatTime(x_run.startedAt)}",
                 f"- 株価：{describeClose(p_timing)}",
                 f"- 会社の質と価格：{describeQuality(x_company)}",
-                f"- 今が買い時か：{p_timing.result}",
-                *(f"  - {reason}" for reason in p_timing.reasons),
+                f"- 今が買い時か：{x_company.entry.result}",
+                *(f"  - {each}" for each in listAdvice(x_company.entry)),
+                *(f"- {each}" for each in listMemos(x_company.entry)),
+                f"- {SIGNAL_LABEL}：{p_timing.result}",
                 f"- {NOT_COUNTED}",
                 f"- {ADVICE_NOTE}",
                 *p_marks,
             ],
             *p_protect,
-            ["## 1. 需給"],
+            ["## 1. 買う価格と逆指値"],
+            *buildEntry(x_run, x_company),
+            ["## 2. 需給"],
             buildSupplyLines(x_company),
             buildFindings(p_timing.supply),
-            ["## 2. 業績の進捗率"],
+            ["## 3. 業績の進捗率"],
             *buildProgress(x_company.earnings),
-            ["## 3. テクニカル"],
+            ["## 4. テクニカル"],
+            [
+                f"- {SIGNAL_LABEL}：{p_timing.result}",
+                *(f"  - {reason}" for reason in p_timing.reasons),
+                "- 「今が買い時か」の結果は変えない",
+            ],
             buildFindings(p_timing.entries),
-            ["## 4. 分割買いの目安"],
-            buildSplitLines(x_run, x_company),
             ["## 5. 利確・撤退の目安"],
-            ["### 利確の目安になる価格（S-501）"],
-            ["- 一度に全部ではなく、分けて売る"],
+            [f"- {ruleId}：{x_run.rules.text(ruleId)}" for ruleId in EXIT_IDS],
+            ["### 参考：利確の目安になる価格（S-501）"],
             buildLevels(p_timing),
-            ["### トレンド終了のサイン（S-503）"],
+            ["### 参考：トレンド終了のサイン（S-503）"],
             buildFindings(p_timing.endings),
-            ["### 撤退ライン（S-505）"],
+            ["### 撤退ラインと半分利確（S-505、S-907）"],
             *buildExitBlocks(p_timing.exitPlan),
             ["## 6. 四半期の業績"],
             *buildQuarters(x_company.earnings),
@@ -246,34 +261,91 @@ def buildSupplyLines(x_company: "TimedCompany") -> list[str]:
     return p_lines
 
 
-def listSplitGuides(
-    x_run: "TimingRun", x_company: "TimedCompany"
-) -> list[tuple[str, str]]:
-    """分割買いの (見出し, 中身)。"""
-    p_evaluation = x_company.evaluation
-    if p_evaluation is None:
-        p_reason = "、".join(x_company.judged.failureReasons)
-        return [("価格の目安", f"{figures.MISSING}（{p_reason}）")]
-    p_valuation = p_evaluation.valuation
-    p_unit = figures.VALUE_PER_SHARE
-    p_guides = [
-        ("一部を買う価格（B-504、打診買い価格）", p_valuation.tentative),
-        ("本格的に買う価格（B-502、本命価格）", p_valuation.main),
-    ]
-    p_lines = [(label, formatFigure(price, p_unit)) for label, price in p_guides]
-    p_zone = company_report.describeZone(p_valuation)
-    p_rule = f"（{p_valuation.zoneRule}）" if p_valuation.zoneRule else ""
-    p_guide = SPLIT_GUIDES.get(p_valuation.zone)
-    p_lines.append(
-        ("今の株価", f"{p_zone}{p_rule}" + (f"：{p_guide}" if p_guide else ""))
-    )
-    return p_lines
+def formatGap(x_figure: figures.Figure) -> str:
+    """符号つきの割合。"""
+    p_text = formatFigure(x_figure, figures.PERCENT)
+    if x_figure.status == figures.HAS_VALUE and x_figure.value > 0:
+        return f"+{p_text}"
+    return p_text
 
 
-def buildSplitLines(x_run: "TimingRun", x_company: "TimedCompany") -> list[str]:
+def listAdvice(x_entry: entry.Entry) -> list[str]:
+    return [x_entry.advice, *(f"注意：{each}" for each in x_entry.warnings)]
+
+
+def listMemos(x_entry: entry.Entry) -> list[str]:
+    """登録したメモ。"""
+    if x_entry.target is None:
+        return []
     return [
-        f"- S-408：{x_run.rules.text('S-408')}",
-        *(f"- {label}：{text}" for label, text in listSplitGuides(x_run, x_company)),
+        f"{label}：{text}"
+        for label, text in (
+            ("ファンダ", x_entry.target.fundamental),
+            ("テクニカル", x_entry.target.technical),
+        )
+        if text
+    ]
+
+
+def listPrices(x_entry: entry.Entry) -> list[tuple[str, str]]:
+    """(名前, 価格)。現在値と、自分で決めた価格の高い順。"""
+    p_rows = [(entry.CLOSE_LABEL, formatFigure(x_entry.close, figures.PRICE))]
+    if x_entry.target is not None:
+        p_rows += [
+            (label, judging.formatPrice(getattr(x_entry.target, name)))
+            for name, label in reversed(targets.PRICE_FIELDS)
+        ]
+    return p_rows
+
+
+def listLines(x_run: "TimingRun", x_entry: entry.Entry) -> list[tuple[str, str]]:
+    """25日線、その上限、終値との差。"""
+    try:
+        p_over = judging.formatPercent(x_run.rules.number("S-901", "over"))
+    except rules.Stopped:
+        p_over = ""
+    return [
+        ("25日線", formatFigure(x_entry.middle, figures.PRICE)),
+        (f"+{p_over}上限", formatFigure(x_entry.upper, figures.PRICE)),
+        ("差", formatGap(x_entry.gap)),
+    ]
+
+
+def listStops(x_entry: entry.Entry) -> list[tuple[str, str]]:
+    return [(label, formatFigure(stop, figures.PRICE)) for label, stop in x_entry.stops]
+
+
+def listCalculated(x_company: "TimedCompany") -> list[tuple[str, str]]:
+    """財務から計算した価格。結果には使わない。"""
+    if x_company.evaluation is None:
+        p_reason = "、".join(x_company.judged.failureReasons)
+        return [("価格", f"{figures.MISSING}（{p_reason}）")]
+    p_valuation = x_company.evaluation.valuation
+    return [
+        (label, formatFigure(price, figures.VALUE_PER_SHARE))
+        for label, price in (
+            ("適正", p_valuation.fair),
+            ("打診", p_valuation.tentative),
+            ("本命", p_valuation.main),
+        )
+    ]
+
+
+def buildEntry(x_run: "TimingRun", x_company: "TimedCompany") -> list[list[str]]:
+    p_entry = x_company.entry
+    p_stops = dict(listStops(p_entry))
+    p_calculated = dict(listCalculated(x_company))
+    p_prices = dict(listPrices(p_entry))
+    p_rows = [
+        (label, p_prices.get(label), p_stops.get(label), p_calculated.get(label))
+        for label in dict.fromkeys((*p_prices, *p_calculated))
+    ]
+    return [
+        markdown.buildTable(("価格", "自分で決めた価格", "逆指値", REFERENCE), p_rows),
+        [
+            *(f"- {label}：{text}" for label, text in listLines(x_run, p_entry)),
+            f"- S-408：{x_run.rules.text('S-408')}",
+        ],
     ]
 
 
@@ -317,13 +389,17 @@ def listExitLines(x_plan: judging.ExitPlan) -> list[str]:
         f"{each.label}：{formatFigure(each.price, figures.PRICE)}{describeBelow(each)}"
         for each in x_plan.lines
     ]
+    if x_plan.goal is not None:
+        p_goal = formatFigure(x_plan.goal.price, figures.PRICE)
+        p_gap = describeGap(x_plan.goal)
+        p_lines.append(f"{x_plan.goal.label}：{p_goal}（今の終値との差 {p_gap}）")
     return [*p_lines, *x_plan.messages]
 
 
 def buildExitBlocks(x_plan: judging.ExitPlan) -> list[list[str]]:
     p_blocks = [[f"- {each}" for each in listExitLines(x_plan)]]
     p_given = x_plan.purchase
-    if p_given is None or None in (p_given.price, p_given.term):
+    if p_given is None or p_given.price is None:
         p_blocks.append([f"- {HOW_TO_BUY}"])
     return p_blocks
 
@@ -483,6 +559,12 @@ def buildSources(x_run: "TimingRun", x_company: "TimedCompany") -> list[str]:
             p_result = p_state.reason or "成功"
             p_text = f"最後の取得 {formatOptionalTime(p_state.fetchedAt)}、{p_result}"
         p_lines.append(f"- {label}：{JQUANTS_SOURCE}、{p_text}")
+    p_target = x_company.entry.target
+    if p_target is not None:
+        p_lines.append(
+            f"- 適正・打診・本命価格とメモ：{targets.TARGETS_FILE}、"
+            f"価格を決めた日 {p_target.day}"
+        )
     return [
         *p_lines,
         f"- 数値としきい値：context/{evaluate_rules.PARAMS_FILE}",
