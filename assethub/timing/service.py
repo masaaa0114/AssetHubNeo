@@ -15,7 +15,8 @@ from assethub.evaluate import service as evaluate_service
 from assethub.judge import service as judge_service
 from assethub.judge.service import Deps, JudgedCompany, JudgeRun
 from assethub.timing import earnings as timing_earnings
-from assethub.timing import judging, report, rules
+from assethub.timing import entry as timing_entry
+from assethub.timing import judging, report, rules, targets
 from assethub.timing import saved as timing_saved
 
 RUN_PLACE = "timing run"
@@ -23,13 +24,15 @@ RUN_PLACE = "timing run"
 
 @dataclass(frozen=True)
 class TimedCompany:
-    """1社の結果。失敗の会社は timing と earnings がない。"""
+    """1社の結果。失敗の会社は timing と entry と earnings がない。"""
 
     judged: JudgedCompany
     timing: judging.Timing | None = None
     earnings: timing_earnings.Earnings | None = None
     data: timing_saved.TimingData | None = None
     failureReasons: tuple[str, ...] = ()
+    # 「今が買い時か」。
+    entry: timing_entry.Entry | None = None
 
     @property
     def code(self) -> str:
@@ -48,6 +51,7 @@ class TimingRun:
     rules: rules.TimingRules
     # 指定の順。
     companies: tuple[TimedCompany, ...]
+    targets: targets.Targets
     folder: Path | None = None
     writeError: str | None = None
 
@@ -104,11 +108,19 @@ def runTiming(
     p_startedAt = x_deps.clock.now()
     p_judgeRun = judge_service.runJudge(x_deps, x_codes)
     p_rules = rules.readTimingRules(x_deps.contextDir)
+    p_targets = targets.readTargets(x_deps.dataDir)
     p_companies = tuple(
-        timeCompany(x_deps, each, p_rules, p_startedAt, x_purchases.get(each.code))
+        timeCompany(
+            x_deps,
+            each,
+            p_rules,
+            p_startedAt,
+            x_purchases.get(each.code),
+            p_targets.get(each.code),
+        )
         for each in p_judgeRun.companies
     )
-    return TimingRun(p_startedAt, p_judgeRun, p_rules, p_companies)
+    return TimingRun(p_startedAt, p_judgeRun, p_rules, p_companies, p_targets)
 
 
 def timeCompany(
@@ -117,6 +129,7 @@ def timeCompany(
     x_rules: rules.TimingRules,
     x_startedAt: datetime,
     x_purchase: judging.Purchase | None,
+    x_target: targets.Target | str | None,
 ) -> TimedCompany:
     """思わぬ失敗は、この会社だけを失敗にする。"""
     # 財務がないだけなら、株価の判定は続ける。
@@ -134,6 +147,7 @@ def timeCompany(
             judging.judgeTiming(p_data, x_rules, p_today, x_purchase),
             timing_earnings.buildEarnings(p_data.statements, p_today),
             p_data,
+            entry=timing_entry.judgeEntry(p_data, x_rules, x_target),
         )
     except Exception as p_err:  # noqa: BLE001 ほかの会社は続ける
         p_reason = evaluate_service.describeUnexpected(p_err)

@@ -213,7 +213,7 @@ def test_007_SPEC_04_the_two_judgements_are_apart(deps):
 def test_007_SPEC_05_the_purchase_makes_the_exit_line(fakeClock, tmp_path):
     timing_builders.saveTimedCompany(tmp_path / "data", CODE)
     p_deps = timing_builders.buildDeps(
-        tmp_path, fakeClock, {"short_loss: 未定": "short_loss: 0.08"}
+        tmp_path, fakeClock, {"loss_rate: 未定": "loss_rate: 0.08"}
     )
 
     _status, p_html = ask(
@@ -247,6 +247,30 @@ def test_007_SPEC_04_unknown_company_is_told(deps):
 
     assert p_status == 200
     assert "一覧にない" in p_html
+
+
+def test_007_SPEC_10_the_list_shows_the_registered_prices(fakeClock, tmp_path):
+    timing_builders.saveTimedCompany(tmp_path / "data", CODE)
+    p_deps = timing_builders.buildDeps(
+        tmp_path, fakeClock, {"loss_rate: 未定": "loss_rate: 0.08"}
+    )
+    (p_deps.dataDir / "timing").mkdir()
+    (p_deps.dataDir / "timing" / "targets.yaml").write_text(
+        f"'{CODE}': {{fair: 1100, tentative: 1000, main: 900, date: 2026-12-01,"
+        " technical: <b>押し目</b>}\n",
+        encoding="utf-8",
+    )
+
+    _status, p_html = ask(p_deps, "/", ("code", CODE))
+
+    p_text = toText(p_html)
+    assert "打診圏" in p_text
+    assert "本命：900円" in p_text
+    assert "打診：920円" in p_text
+    assert "テクニカル：<b>押し目</b>" in p_text
+    assert "<b>押し目</b>" not in p_html
+    assert "価格を登録した1社をまとめて見る" in p_text
+    assert f'href="/?code={CODE}"' in p_html
 
 
 # 説明

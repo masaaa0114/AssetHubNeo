@@ -303,10 +303,10 @@ def test_006_SPEC_16_run_writes_the_summary_and_a_report(runDeps, capsys):
     assert "S-401: {day_drop: 0.05, drop: 0.10" in p_summary
     assert "年の後半の注意（S-004）" in p_summary
     for heading in (
-        "## 1. 需給",
-        "## 2. 業績の進捗率",
-        "## 3. テクニカル",
-        "## 4. 分割買いの目安",
+        "## 1. 買う価格と逆指値",
+        "## 2. 需給",
+        "## 3. 業績の進捗率",
+        "## 4. テクニカル",
         "## 5. 利確・撤退の目安",
         "## 6. 四半期の業績",
         "## 7. 会社の予想と修正の履歴",
@@ -444,5 +444,5 @@ def test_006_SPEC_04_former_margins_are_used_with_a_note(runDeps):
     assert "0.80倍（申込日 2026-12-18）" in p_report
     assert "最後の取得では信用残高が取れなかった（つながらない）" in p_report
     assert (
-        figures.MISSING not in p_report.split("- 注意：最後の取得")[0].split("## 1.")[1]
+        figures.MISSING not in p_report.split("- 注意：最後の取得")[0].split("## 2.")[1]
     )

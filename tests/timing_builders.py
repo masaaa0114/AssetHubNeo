@@ -27,7 +27,7 @@ def copyContext(x_dir, x_changes=None):
     shutil.copytree(CONTEXT_DIR, x_dir)
     p_path = x_dir / "rules-params.yaml"
     p_text = p_path.read_text(encoding="utf-8")
-    p_text = re.sub(r"short_loss: [^}]+", "short_loss: 未定", p_text)
+    p_text = re.sub(r"loss_rate: [^}]+", "loss_rate: 未定", p_text)
     for old, new in (x_changes or {}).items():
         assert p_text.count(old) == 1, old
         p_text = p_text.replace(old, new)

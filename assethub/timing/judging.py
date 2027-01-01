@@ -1,5 +1,6 @@
-"""「今が買い時か」の判定と、利確・撤退の目安（006-SPEC-07〜12）。
+"""買い時の参考のサインと、利確・撤退の目安（006-SPEC-07〜12、23）。
 
+「今が買い時か」の結果は entry が決める。
 会社の質と価格の区分は使わず、変えもしない。
 入口は judgeTiming。1つの判定に要る値がなければ、その判定だけを止める。
 「直近N日」は判定日（株価の最後の日）を1日目、「N日前」は前の取引日を1日前と数える。
@@ -24,7 +25,7 @@ NO_NOTICE_SOURCE = "貸株注意喚起は取得元がない。自分で確かめ
 NOT_FETCHED = "まだ取得していない（timing fetch を実行する）"
 NO_RANGE = "高値と安値が保存されていない（timing fetch を実行する）"
 
-# 「今が買い時か」の結果。
+# 参考のサインの結果。
 SKIP = "見送り"
 WAIT = "待つ"
 BUY = "買い時"
@@ -103,12 +104,15 @@ class ExitPlan:
     lines: tuple[ExitLine, ...]
     # 足りない指定と、今の状態から言えること。
     messages: tuple[str, ...]
+    # 半分を利確する価格。買値がなければ None。
+    goal: Level | None = None
 
 
 @dataclass(frozen=True)
 class Timing:
-    """1社の「今が買い時か」と、利確・撤退の目安。"""
+    """1社の参考のサインと、利確・撤退の目安。"""
 
+    # 参考のサインの結果。
     result: str
     reasons: tuple[str, ...]
     supply: tuple[Finding, ...]
@@ -356,7 +360,7 @@ def calculate(x_function: Callable[[], Decimal]) -> figures.Figure:
 def decideResult(
     x_supply: tuple[Finding, ...], x_entries: tuple[Finding, ...]
 ) -> tuple[str, tuple[str, ...]]:
-    """(今が買い時か, 理由)。上から順に見て、最初に当たったものにする。"""
+    """(参考のサインの結果, 理由)。上から順に見て、最初に当たったものにする。"""
 
     def pick(x_findings, x_isMatch=lambda x_status: True):
         return tuple(
@@ -902,21 +906,10 @@ def buildLevels(x_chart: Chart) -> tuple[Level, ...]:
 
 
 def buildExitPlan(x_chart, x_rules, x_purchase, x_endings) -> ExitPlan:
-    """撤退ライン（S-504、S-505）。短期で買値があるときだけ、ラインを出す。"""
+    """撤退ラインと半分利確の価格（S-505、S-907）。期間に関係なく、買値から出す。"""
     p_given = x_purchase or Purchase()
-    p_messages = []
     if p_given.price is None:
-        p_messages.append("買値の指定がない")
-    if p_given.term is None:
-        p_messages.append("短期か長期の指定がない")
-    if p_given.term == LONG_TERM:
-        p_messages.append(
-            f"長期は、買値からの割合の撤退ラインを使わない（S-504：{x_rules.text('S-504')}）"
-        )
-        if p_given.line is not None:
-            p_messages.append("根拠にしたラインの価格は、長期では使わない")
-    if p_given.term != SHORT_TERM or p_given.price is None:
-        return ExitPlan(x_purchase, (), tuple(p_messages))
+        return ExitPlan(x_purchase, (), ("買値の指定がない",))
 
     def toLine(x_label, x_price):
         p_isBelow = None
@@ -925,24 +918,35 @@ def buildExitPlan(x_chart, x_rules, x_purchase, x_endings) -> ExitPlan:
         return ExitLine(x_label, x_price, p_isBelow)
 
     p_loss = calculate(
-        lambda: p_given.price * (1 - x_rules.number("S-505", "short_loss"))
+        lambda: p_given.price * (1 - x_rules.number("S-505", "loss_rate"))
     )
     p_lines = [toLine("買値からの撤退ライン", p_loss)]
     if p_given.line is not None:
         p_figure = figures.Figure(p_given.line, figures.HAS_VALUE)
         p_lines.append(toLine("根拠にしたライン", p_figure))
+    p_goal = calculate(lambda: p_given.price * (1 + x_rules.number("S-907", "goal")))
+    p_gap = None
+    if p_goal.status == figures.HAS_VALUE and x_chart.closes:
+        p_gap = p_goal.value / x_chart.closes[-1] - 1
+    p_messages = []
     if any(each.isBelow for each in p_lines):
         p_messages.append("終値が撤退ラインを下回っている。撤退の目安に当たる")
     p_signs = [each.label for each in x_endings if each.status == MET]
     if p_signs:
         p_messages.append(
-            f"短期は危険サインで即撤退（S-504）。出ているサイン：{'、'.join(p_signs)}"
+            f"参考：トレンド終了のサインが出ている（{'、'.join(p_signs)}）。"
+            "売るかどうかは S-505、S-906、S-907 で決める"
         )
     elif all(each.status == NOT_MET for each in x_endings):
         p_messages.append("トレンド終了のサインは出ていない")
     else:
         p_messages.append("確かめられないトレンド終了のサインがある")
-    return ExitPlan(x_purchase, tuple(p_lines), tuple(p_messages))
+    return ExitPlan(
+        x_purchase,
+        tuple(p_lines),
+        tuple(p_messages),
+        Level("半分を利確する価格", p_goal, p_gap),
+    )
 
 
 def buildProtectNote(x_rules: TimingRules, x_today: date) -> str | None:
