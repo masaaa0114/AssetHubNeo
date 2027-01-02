@@ -21,6 +21,7 @@ LOCAL_NAMES = ("127.0.0.1", "localhost")
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/logo.svg": ("logo.svg", "image/svg+xml"),
     "/screen.js": ("screen.js", "text/javascript; charset=utf-8"),
 }
 PAGES: dict[str, Callable[[Deps, dict[str, list[str]]], str]] = {
@@ -48,7 +49,7 @@ JSON = "application/json; charset=utf-8"
 HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'self'; script-src 'self'; img-src data:;"
+        "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self';"
         " connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
     # 保存の要求に、送り元（Origin）を付けさせるため。外へは送らない。

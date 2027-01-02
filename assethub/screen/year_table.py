@@ -9,7 +9,7 @@ from assethub.data import documents
 from assethub.data.items import ITEMS
 from assethub.evaluate import evaluation, figures, markdown
 from assethub.evaluate.company_report import ITEM_UNITS
-from assethub.screen.markup import Markup
+from assethub.screen.markup import Markup, fold
 
 TITLE = "年度ごとの財務データ"
 # 少なくとも並べる、直近の年度の数。保存がこれより古ければ、その年度から並べる。
@@ -68,14 +68,15 @@ def buildSection(x_evaluation: evaluation.Evaluation, x_markup: Markup) -> str:
         p_points = dict(series.points)
         p_figures = [p_points.get(year, p_none) for year in p_years]
         p_rows.append(buildRow(series.label, series.unit, p_figures, x_markup))
-    return (
-        f'<section class="card" id="years"><h2>{TITLE}</h2>'
+    p_body = (
         f"<p>{escape(describeYears(x_evaluation))}のデータがある。"
         "金額の単位は百万円。「データ不足」を押すと理由が出る。</p>"
         '<div class="scroll tall" tabindex="0"><table class="matrix years"><thead>'
         f'<tr><th scope="col">項目</th>{p_heads}</tr></thead>'
-        f"<tbody>{''.join(p_rows)}</tbody></table></div></section>"
+        f"<tbody>{''.join(p_rows)}</tbody></table></div>"
     )
+    p_fold = fold(TITLE, f"<h2>{TITLE}</h2>", p_body)
+    return f'<section class="card" id="years">{p_fold}</section>'
 
 
 def buildHead(x_saved, x_year: int) -> str:

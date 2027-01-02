@@ -9,6 +9,7 @@ from decimal import Decimal
 from html import escape
 
 from assethub.evaluate import figures, markdown
+from assethub.screen.markup import fold
 from assethub.timing import judging, margins
 
 # {選ぶ期間: 月数}。はじめは DEFAULT_MONTHS。
@@ -55,10 +56,14 @@ def buildSection(x_company) -> str:
             f'<div class="pane" role="tabpanel" data-pane="{months}">'
             f"{buildChart(p_days)}{buildTable(p_days)}</div>"
         )
+    p_title = "信用倍率と信用残高の推移"
+    p_body = (
+        f'<div class="tabs" role="tablist" aria-label="期間">{"".join(p_buttons)}</div>'
+        f"{''.join(p_panes)}"
+    )
     return (
-        '<section class="card tabbed margins" id="margins"><h2>信用倍率と信用残高の推移'
-        f'</h2><div class="tabs" role="tablist" aria-label="期間">{"".join(p_buttons)}'
-        f"</div>{''.join(p_panes)}</section>"
+        '<section class="card tabbed margins" id="margins">'
+        f"{fold(p_title, f'<h2>{p_title}</h2>', p_body)}</section>"
     )
 
 

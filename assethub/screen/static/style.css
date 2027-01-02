@@ -79,18 +79,27 @@ li.number { list-style: none; }
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-size: 1.15rem; font-weight: 800; letter-spacing: .02em; white-space: nowrap; }
 .brand:hover { text-decoration: none; color: var(--accent-deep); }
-.logo { fill: #0369a1; }
-.logo-bars { fill: none; stroke: #fff; stroke-width: 4; stroke-linecap: round; }
 .tabs { display: flex; gap: 4px; }
 
 /* 札、ボタン、入力欄 */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 18px 20px; margin: 0 0 16px; }
 .card > h2:first-child, .card > h3:first-child { margin-top: 0; font-size: .98rem; }
-.card > :last-child { margin-bottom: 0; }
+.card > :last-child, .card > .fold > :last-child { margin-bottom: 0; }
 .alert { border: 1px solid var(--wait-line); border-radius: 8px; background: var(--wait-bg); padding: 10px 14px; margin: 0 0 16px; }
 .alert p { margin: 0; }
 summary { cursor: pointer; font-weight: 700; }
 details[open] > summary { margin-bottom: 10px; }
+/* 見出しを押すとたためる項目 */
+.fold { margin: 24px 0 0; }
+.card > .fold { margin: 0; }
+.fold > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 0 2px; border: solid var(--sub); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.fold[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.fold > summary:hover :is(h2, h3) { color: var(--accent-deep); }
+.fold > summary > :is(h2, h3) { flex: 0 1 auto; min-width: 0; margin: 0; }
+.card > .fold > summary > h2 { font-size: .98rem; }
+.fold > summary > button { margin-left: auto; }
 details.long > summary { font-weight: 500; color: var(--accent-deep); }
 code { font-family: ui-monospace, Consolas, monospace; font-size: .88em; background: var(--gap-bg); padding: 2px 5px; border-radius: 4px; }
 pre { overflow-x: auto; background: #0f172a; color: #e2e8f0; padding: 12px 14px; border-radius: 8px; font-size: .8rem; line-height: 1.55; }
@@ -135,9 +144,9 @@ button:disabled { opacity: .5; cursor: default; }
 .code-message:empty { display: none; }
 .chooser form { border-top: 1px solid var(--line); }
 .chooser { scroll-margin-top: 72px; }
-.sector-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 20px 0 8px; }
-.sector-head h3 { margin: 0; font-size: 1rem; }
-.sector-block > p { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--sub); }
+.sector-block > .fold { margin-top: 20px; }
+.sector-block h3 { font-size: 1rem; }
+.sector-block > .fold > p { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--sub); }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
 /* データの取得 */
@@ -226,6 +235,8 @@ tbody tr:hover > * { background: var(--bg); }
 .back { margin: 0 0 10px; font-size: .86rem; font-weight: 600; }
 .panels { display: grid; gap: 16px; margin-bottom: 16px; }
 .panels .card { margin: 0; min-width: 0; }
+/* 片方だけたたんだときに、空の札を縦に伸ばさない。 */
+.panels:has(.fold:not([open])) { align-items: start; }
 .verdict-row { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; }
 .verdict { margin: 0; font-size: 1.5rem; font-weight: 800; line-height: 1.3; }
 .verdict :is(.good, .wait, .bad) { border: 0; background: none; padding: 0; font-size: inherit; font-weight: inherit; }
@@ -286,7 +297,7 @@ tbody tr:hover > * { background: var(--bg); }
 .margin-list th small { display: block; }
 .margin-list tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); }
 .margin-list thead th:first-child { left: 0; z-index: 3; }
-.tabbed > .tabs { border-bottom: 2px solid var(--line); margin-bottom: 18px; overflow-x: auto; }
+.tabbed > .tabs, .tabbed > .fold > .tabs { border-bottom: 2px solid var(--line); margin-bottom: 18px; overflow-x: auto; }
 [role=tab] { border: 0; border-bottom: 2px solid transparent; background: none; padding: 10px 16px; color: var(--sub); font-size: .9rem; font-weight: 700; white-space: nowrap; cursor: pointer; }
 [role=tab]:hover { color: var(--ink); }
 [role=tab][aria-selected=true] { color: var(--accent-deep); border-bottom-color: var(--accent); }
