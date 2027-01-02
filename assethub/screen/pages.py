@@ -21,17 +21,13 @@ from assethub.judge import company_report as judge_report
 from assethub.judge import criteria, sectors, summary_report, verdict
 from assethub.judge.service import Deps
 from assethub.screen import glossary, margin_chart, oplog, target_form, year_table
-from assethub.screen.markup import Markup, splitSections
+from assethub.screen.markup import Markup, fold, splitSections
 from assethub.timing import cli as timing_cli
 from assethub.timing import entry as timing_entry
 from assethub.timing import judging, report, saved, service, targets
 
-APP_NAME = "企業分析"
-LOGO = (
-    '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">'
-    '<rect class="logo" width="32" height="32" rx="8"/>'
-    '<path class="logo-bars" d="M9 23v-6M16 23V13M23 23V9"/></svg>'
-)
+APP_NAME = "FinScope"
+LOGO = '<img src="/logo.svg" width="32" height="32" alt="">'
 # 画面には出さない、毎回同じ注意の行。レポートのファイルには残る。
 HIDDEN_NOTES = (f"- {report.NOT_COUNTED}", f"- {report.ADVICE_NOTE}")
 RUN_TIME = "- 実行日時："
@@ -114,7 +110,8 @@ def buildPage(
         '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{escape(x_title)}｜{APP_NAME}</title>"
-        '<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">'
+        '<link rel="icon" href="/logo.svg" type="image/svg+xml">'
+        '<link rel="stylesheet" href="/style.css">'
         f'<script src="/screen.js" defer></script></head><body{p_computed}>'
         f'<header class="top"><a class="brand" href="/">{LOGO}{APP_NAME}</a>'
         '<a class="open-drawer" href="/rules" data-pane="rules">⚙ ルール・ログ</a>'
@@ -390,20 +387,19 @@ def buildResults(x_run: service.TimingRun, x_markup: Markup) -> str:
             "売買高をまだ取得していない</p>"
             f"{fetchButton(p_marginless, f'{len(p_marginless)}社の信用残高と売買高を取得')}</div>"
         )
-    p_parts = [
-        "<h2>会社の一覧</h2>",
-        (
-            f'<p class="meta">{len(p_codes) - p_failed}社を表示、失敗{p_failed}社 ／ '
-            f"{x_run.startedAt:%Y-%m-%d %H:%M} に保存データから計算</p>"
-        ),
-        p_gaps,
-        buildCompanyTable(x_run, p_codes, x_markup),
-        buildCrossing(x_run, p_codes, x_markup),
-        "<h2>業種ごとの比較</h2>",
-        buildConclusions(p_judgeRun, x_markup),
-        *buildSectors(x_run, p_codes, x_markup),
-    ]
-    return "".join(p_parts)
+    p_list = (
+        f'<p class="meta">{len(p_codes) - p_failed}社を表示、失敗{p_failed}社 ／ '
+        f"{x_run.startedAt:%Y-%m-%d %H:%M} に保存データから計算</p>"
+        f"{p_gaps}{buildCompanyTable(x_run, p_codes, x_markup)}"
+    )
+    p_sectors = buildConclusions(p_judgeRun, x_markup) + "".join(
+        buildSectors(x_run, p_codes, x_markup)
+    )
+    return (
+        fold("会社の一覧", "<h2>会社の一覧</h2>", p_list)
+        + buildCrossing(x_run, p_codes, x_markup)
+        + fold("業種ごとの比較", "<h2>業種ごとの比較</h2>", p_sectors)
+    )
 
 
 def compareCompanies(x_run: service.TimingRun, x_companies):
@@ -435,11 +431,9 @@ def buildCrossing(x_run: service.TimingRun, x_codes, x_markup: Markup) -> str:
     p_compared = compareCompanies(x_run, x_run.companies)
     if len(p_sectors) < 2 or p_compared is None:
         return ""
-    return (
-        '<section class="crossing"><h2>業種をまたいだ比較</h2>'
-        f"{buildMatrix(p_compared, x_run, x_codes, x_markup, x_hasSectors=True)}"
-        "</section>"
-    )
+    p_matrix = buildMatrix(p_compared, x_run, x_codes, x_markup, x_hasSectors=True)
+    p_fold = fold("業種をまたいだ比較", "<h2>業種をまたいだ比較</h2>", p_matrix)
+    return f'<section class="crossing">{p_fold}</section>'
 
 
 def buildSectors(x_run: service.TimingRun, x_codes, x_markup: Markup) -> list[str]:
@@ -455,10 +449,8 @@ def buildSectors(x_run: service.TimingRun, x_codes, x_markup: Markup) -> list[st
                 '<button type="button" class="add-peer" data-sector="'
                 f'{escape(sectors.findSector(sector))}">この業種の会社を追加</button>'
             )
-        p_title = (
-            f'<div class="sector-head"><h3>{escape(sector or "業種が分からない")}'
-            f" <small>{len(companies)}社</small></h3>{p_add}</div>"
-        )
+        p_name = sector or "業種が分からない"
+        p_title = f"<h3>{escape(p_name)} <small>{len(companies)}社</small></h3>"
         p_compared = compareCompanies(x_run, companies)
         if p_compared is not None:
             p_body = buildMatrix(p_compared, x_run, x_codes, x_markup)
@@ -468,7 +460,8 @@ def buildSectors(x_run: service.TimingRun, x_codes, x_markup: Markup) -> list[st
                 f"{x_markup.value(describeFailure(each) or '-')}</p>"
                 for each in companies
             )
-        p_parts.append(f'<section class="sector-block">{p_title}{p_body}</section>')
+        p_fold = fold(f"業種：{p_name}", p_title, p_body, p_add)
+        p_parts.append(f'<section class="sector-block">{p_fold}</section>')
     return p_parts
 
 
@@ -479,7 +472,7 @@ def buildNotes(x_run: service.TimingRun, x_markup: Markup) -> str:
     p_compared = splitSections(overview_report.buildComparison(p_judgeRun.evaluateRun))
     p_sections = splitSections(summary_report.buildSummary(p_judgeRun))
     return "".join(
-        f"<h2>{escape(title)}</h2>{x_markup.document(body)}"
+        fold(f"補足：{title}", f"<h2>{escape(title)}</h2>", x_markup.document(body))
         for title, body in (
             # 表にした業種は画面に出したので、残りの章だけを足す。
             *(each for each in p_compared[1] if each[0] not in p_included),
@@ -500,7 +493,8 @@ def buildConclusions(x_judgeRun, x_markup: Markup) -> str:
     # 最初のまとまりは `##` の見出し。
     p_title = escape(p_blocks[0][0].lstrip("# "))
     p_text = markdown.joinBlocks(p_blocks[1:])
-    return f'<div class="card"><h2>{p_title}</h2>{x_markup.document(p_text)}</div>'
+    p_fold = fold("業種ごとの結論", f"<h2>{p_title}</h2>", x_markup.document(p_text))
+    return f'<div class="card">{p_fold}</div>'
 
 
 def describeCompany(
@@ -909,10 +903,8 @@ def section(x_title: str, x_body: str, x_markup: Markup) -> str:
     """1つの章の札。"""
     # 買値を入れた後に、撤退の目安まで動く。
     p_id = ' id="exit"' if x_title == EXIT_SECTION else ""
-    return (
-        f'<section class="card"{p_id}><h2>{escape(x_title)}</h2>'
-        f"{x_markup.document(x_body)}</section>"
-    )
+    p_fold = fold(x_title, f"<h2>{escape(x_title)}</h2>", x_markup.document(x_body))
+    return f'<section class="card"{p_id}>{p_fold}</section>'
 
 
 # 企業の詳細
@@ -1017,8 +1009,9 @@ def buildChapters(x_text: str, x_markup: Markup) -> str:
         for index, (title, _body) in enumerate(p_sections)
     )
     p_chapters = "".join(
-        f'<section class="card chapter" data-chapter="{index}"><h2>{escape(title)}</h2>'
-        f"{x_markup.document(body)}</section>"
+        f'<section class="card chapter" data-chapter="{index}">'
+        f"{fold(f'質：{title}', f'<h2>{escape(title)}</h2>', x_markup.document(body))}"
+        "</section>"
         for index, (title, body) in enumerate(p_sections)
     )
     return (
@@ -1129,11 +1122,12 @@ def panel(
     x_grade: str = "",
 ) -> str:
     p_result = x_markup.value(x_result) if x_result else "結果なし"
-    return (
-        f'<section class="card"><h2>{escape(x_title)}{x_markup.noteTip(x_title)}</h2>'
+    p_heading = f"<h2>{escape(x_title)}{x_markup.noteTip(x_title)}</h2>"
+    p_body = (
         f'<div class="verdict-row"><p class="verdict">{p_result}</p>{x_grade}</div>'
-        f"{x_body}</section>"
+        f"{x_body}"
     )
+    return f'<section class="card">{fold(x_title, p_heading, p_body)}</section>'
 
 
 def buildPrices(x_run, x_company: service.TimedCompany, x_markup: Markup) -> str:
@@ -1143,10 +1137,9 @@ def buildPrices(x_run, x_company: service.TimedCompany, x_markup: Markup) -> str
         f"<dd>{buildCell(p_row.get(name), x_markup, name)}</dd></div>"
         for name in ("価格", "25日線", "逆指値", "割安度")
     )
-    return (
-        '<section class="card"><h2>価格の位置と主なライン</h2>'
-        f'{buildGauge(x_company)}<dl class="prices">{p_items}</dl></section>'
-    )
+    p_title = "価格の位置と主なライン"
+    p_body = f'{buildGauge(x_company)}<dl class="prices">{p_items}</dl>'
+    return f'<section class="card">{fold(p_title, f"<h2>{p_title}</h2>", p_body)}</section>'
 
 
 def buildPurchaseForm(

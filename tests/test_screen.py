@@ -645,3 +645,40 @@ def test_007_SPEC_18_the_company_page_always_has_the_fetch_button(
     assert f'class="fetch" data-codes="{CODE}"' in p_gaps
     assert ("足りないデータがある" in p_gaps) == x_isLacking
     assert ("最新のデータを取得" in p_gaps) != x_isLacking
+
+
+def test_007_SPEC_27_every_headed_item_can_be_folded(deps):
+    timing_builders.saveTimedCompany(deps.dataDir, "6501", "電気機器")
+    p_codes = [("code", each) for each in ("6501", CODE, OTHER_CODE)]
+
+    for path, pairs in (("/", p_codes), ("/company", [("code", CODE)])):
+        _status, p_html = ask(deps, path, *pairs)
+
+        p_keys = re.findall(
+            r'<details class="fold" data-fold="(.*?)" open><summary><h[23]>', p_html
+        )
+        # 札、大きな見出し、業種の見出しは、どれもたためる項目の見出し。
+        p_cards = re.findall(r'<(?:section|div) class="card[^>]*>(.{20})', p_html)
+        assert set(p_cards) <= {'<details class="fold'}
+        assert p_keys
+        assert p_html.count("<h2>") == p_html.count("<summary><h2>")
+        assert len(p_keys) == p_html.count('class="fold"')
+        # 同じ名前だと、片方を閉じたときに両方が閉じてしまう。
+        assert len(p_keys) == len(set(p_keys))
+        if path == "/":
+            assert {
+                "会社の一覧",
+                "業種をまたいだ比較",
+                "業種ごとの比較",
+                f"業種：{SECTOR}",
+            } <= set(p_keys)
+
+
+def test_007_SPEC_28_the_name_and_the_logo_are_on_every_page(deps):
+    _status, p_html = ask(deps, "/")
+
+    assert "｜FinScope</title>" in p_html
+    assert p_html.count('"/logo.svg"') == 2
+    p_status, p_type, p_body = server.answer(deps, HOST, "/logo.svg")
+    assert (p_status, p_type) == (200, "image/svg+xml")
+    assert b"<svg" in p_body

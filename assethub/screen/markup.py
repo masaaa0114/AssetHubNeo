@@ -238,6 +238,18 @@ class Markup:
         return "".join(p_html) + "</li></ul>" * (p_depth + 1)
 
 
+def fold(x_key: str, x_heading: str, x_body: str, x_extra: str = "") -> str:
+    """見出しを押すとたためる項目（007-SPEC-27）。初めは開いておく。
+
+    x_heading、x_body、x_extra（見出しの行の右端に置く部品）は HTML。
+    x_key は、閉じたことをブラウザが覚えるときの名前。
+    """
+    return (
+        f'<details class="fold" data-fold="{escape(x_key)}" open>'
+        f"<summary>{x_heading}{x_extra}</summary>{x_body}</details>"
+    )
+
+
 def splitSentences(x_text: str) -> list[str]:
     """「。」で分けた文。かっこの中では分けない。"""
     p_found = []

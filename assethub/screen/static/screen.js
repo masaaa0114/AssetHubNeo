@@ -1,5 +1,5 @@
 // 画面の動き。計算はしない。
-// 1. 説明の吹き出し  2. タブと目次  3. 右から開く「ルール・ログ」  4. データの取得
+// 1. 説明の吹き出し  2. タブと目次、折りたたみ  3. 右から開く「ルール・ログ」  4. データの取得
 
 // 1. 説明の吹き出し。押して開くのはブラウザの機能で、ここは位置と、マウスを乗せた時だけ。
 let pinned = null;
@@ -67,6 +67,45 @@ function connect(root, key) {
 
 for (const root of document.querySelectorAll(".tabbed")) connect(root, "pane");
 for (const root of document.querySelectorAll(".chapters")) connect(root, "chapter");
+
+// 見出しを押すとたためる項目。閉じた項目は、ほかの会社でも次に開いたときも、閉じておく。
+const folds = [...document.querySelectorAll("details.fold")];
+
+function readFolded() {
+  try {
+    const keys = JSON.parse(localStorage.getItem("folded") ?? "[]");
+    return Array.isArray(keys) ? keys : [];
+  } catch {
+    return [];
+  }
+}
+
+const folded = readFolded();
+for (const each of folds) {
+  each.open = !folded.includes(each.dataset.fold);
+  each.addEventListener("toggle", () => {
+    const rest = readFolded().filter((key) => key !== each.dataset.fold);
+    try {
+      localStorage.setItem("folded", JSON.stringify(each.open ? rest : [...rest, each.dataset.fold]));
+    } catch {
+      // 覚えられなくても、今の画面ではたためる。
+    }
+  });
+}
+// 目次で選んだ章と、URL の # で指した項目は、閉じてあっても開く。
+for (const button of document.querySelectorAll("button[data-chapter]")) {
+  button.addEventListener("click", () => {
+    const chapter = button.closest(".chapters").querySelector(`section[data-chapter="${button.dataset.chapter}"]`);
+    chapter.querySelector(".fold").open = true;
+  });
+}
+function openTarget() {
+  const fold = document.getElementById(location.hash.slice(1))?.querySelector(":scope > .fold");
+  if (fold) fold.open = true;
+}
+openTarget();
+addEventListener("hashchange", openTarget);
+
 // 買値を入れた後は、章の最後の「撤退ラインと半分利確」まで動く。
 // ブラウザが章の初めへ動かした後に動かす。
 if (location.hash === "#exit") {
