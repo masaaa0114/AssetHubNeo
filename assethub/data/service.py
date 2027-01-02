@@ -5,7 +5,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from urllib.request import OpenerDirector
@@ -118,6 +118,27 @@ def run_fetch(
                 p_companyFailures += updateCompanySides(
                     code, p_updateEdinet, p_updatePrices
                 )
+                # 上場日は株価で分かるので、株価の後に探す。
+                if p_hasEdinetKey and p_scanFailure is None:
+                    p_added, p_addError = runStage(
+                        code,
+                        "EDINET",
+                        partial(
+                            updateRegistration,
+                            x_deps,
+                            p_edinetClient,
+                            p_rawFiles,
+                            p_dayLog,
+                            p_conn,
+                            code,
+                            p_itemMap,
+                            p_startedAt,
+                            p_changes,
+                        ),
+                    )
+                    p_companyFailures += p_added or []
+                    if p_addError is not None:
+                        p_companyFailures.append(p_addError)
             for failure in p_companyFailures:
                 addFailure(p_failures, p_dayLog, failure)
             p_succeeded = not p_companyFailures
@@ -301,6 +322,53 @@ def updateEdinetSide(
         x_itemMap,
         x_startedAt,
         x_refetch,
+        x_changes,
+    )
+
+
+def updateRegistration(
+    x_deps: Deps,
+    x_client: HttpClient,
+    x_rawFiles: RawFiles,
+    x_dayLog: DayLog,
+    x_conn: sqlite3.Connection,
+    x_code: str,
+    x_itemMap: items.ItemMap,
+    x_startedAt: datetime,
+    x_changes: list[store.ItemChange],
+) -> list[result.Failure]:
+    """新しく上場した会社の届出書を探し、上場前の年度を補う（002-SPEC-34）。
+
+    探した日は覚えるので、次の実行では引かない。
+    """
+    p_first = x_conn.execute(
+        "SELECT MIN(trade_date) FROM price WHERE code = ?", (x_code,)
+    ).fetchone()[0]
+    if p_first is None:
+        return []
+    p_days = documents.registrationDays(
+        x_conn, x_code, date.fromisoformat(p_first), x_startedAt
+    )
+    if not p_days:
+        return []
+    try:
+        documents.scanDays(
+            x_conn, x_client, x_deps.settings.edinet_api_key, x_deps.clock, p_days
+        )
+    except FetchError as p_err:
+        p_reason = f"上場時の届出書を探せない: EDINET の取得に失敗: {p_err.reason}"
+        return [result.Failure(x_code, p_reason, "EDINET")]
+    x_dayLog.info(x_code, f"上場時の届出書を探した {len(p_days)}日")
+    return updateFinancials(
+        x_deps,
+        x_client,
+        x_rawFiles,
+        x_dayLog,
+        x_conn,
+        x_code,
+        x_itemMap,
+        x_startedAt,
+        False,
         x_changes,
     )
 
@@ -532,11 +600,15 @@ def readYear(
             p_error = p_error or p_err
     if p_error is not None:
         raise p_error
-    p_which = "current" if x_plan.value_kind == documents.CURRENT_VALUE else "prior"
     p_years = []
     for document, (filing, fetchedAt) in zip(p_documents, p_read, strict=True):
         p_isCorrection = document in x_plan.corrections
-        p_rows = extract.extract_year(filing, x_itemMap, p_which, p_isCorrection)
+        p_which = findWhich(filing, x_plan)
+        p_rows = (
+            None
+            if p_which is None
+            else extract.extract_year(filing, x_itemMap, p_which, p_isCorrection)
+        )
         p_years.append(
             None if p_rows is None else addOrigin(p_rows, document, fetchedAt)
         )
@@ -555,6 +627,23 @@ def readYear(
         if correction is not None:
             p_merged = derive.overlay(p_merged, correction)
     return p_merged
+
+
+def findWhich(x_filing: xbrl.Filing, x_plan: documents.YearPlan) -> str | None:
+    """書類のどの期の値を使うか。届出書に、その決算期がなければ None。"""
+    if x_plan.value_kind == documents.CURRENT_VALUE:
+        return "current"
+    if x_plan.value_kind == documents.PRIOR_VALUE:
+        return "prior"
+    return next(
+        (
+            which
+            for which in ("current", "prior", "older")
+            if getattr(x_filing, which) is not None
+            and getattr(x_filing, which).end == x_plan.period_end
+        ),
+        None,
+    )
 
 
 def readDocument(

@@ -148,7 +148,7 @@ def test_005_SPEC_18_the_repository_rule_files_have_every_item():
     # 値は利用者が書き換えるので、読めることと版だけを確かめる。
     assertStopped(rules.readJudgeRules(REPOSITORY_CONTEXT_DIR), [])
     p_versions = evaluate_rules.readRules(REPOSITORY_CONTEXT_DIR).versions
-    assert p_versions[PARAMS_FILE] == "6"
+    assert p_versions[PARAMS_FILE] == "7"
 
 
 # 買収基準（005-SPEC-21）。金額は百万円単位で書く。

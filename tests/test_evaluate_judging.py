@@ -346,68 +346,128 @@ def test_004_AC_22_17_cash_conversion_below_point_nine_in_three_years(tmp_path):
     assert p_results["CF-3"].mark == "×"
 
 
-def test_004_AC_24_01_one_missing_year_is_not_judged_as_passing(tmp_path):
+def test_004_SPEC_08_one_missing_year_is_left_out_of_the_judgement(tmp_path):
     p_years = buildYears({2022: {"operating_cf": None}})
 
     p_results = judge(tmp_path, p_years)
 
     p_result = p_results["CF-3"]
-    assert p_result.status == item_result.MISSING
-    assert p_result.mark is None
-    assert [(gap.label, gap.year, gap.period_end) for gap in p_result.gaps] == [
-        ("営業CF", 2022, date(2023, 3, 31))
-    ]
-    assert p_results["PL-1"].mark == "○"
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.mark == "○"
+    assert p_result.usedYears == (2021, 2023, 2024, 2025)
+    assert p_result.notes == ("4年で計算",)
+    assert p_result.gaps == ()
+    # 推移には、値のない年度も残す。
+    assert [year for year, _ in p_result.series[0].points] == list(YEARS)
+    assert p_results["PL-1"].notes == ()
 
 
-def test_004_SPEC_07_years_that_are_not_saved_are_missing(tmp_path):
+def test_004_SPEC_08_years_that_are_not_saved_are_left_out(tmp_path):
     p_results = judge(tmp_path, buildYears(x_years=(2023, 2024, 2025)))
 
-    # BS-2 は、同じ業種の指定がなければ年度が欠けても「判定なし」。
-    assert p_results.pop("BS-2").status == figures.NOT_JUDGED
-    # BS-11 は直近の年だけを見る。
-    assert p_results.pop("BS-11").mark == "○"
-    # 10年で見る項目は、値のある年度の数で決まる。
-    for ruleId in (*LONG_IDS, "BS-13", "CF-4", "CF-6"):
-        assert p_results.pop(ruleId).status == item_result.MISSING
-    # CF-5 の配当と自己株式の取得は、保存がある年度にも値がない。
-    assert p_results.pop("CF-5").status == item_result.MISSING
-    for result in p_results.values():
-        assert result.status == item_result.MISSING
-        assert result.mark is None
-        assert {(gap.year, gap.period_end) for gap in result.gaps} == {
-            (2021, None),
-            (2022, None),
-        }
+    for ruleId in ("BS-1", "BS-5", "BS-9", "BS-10", "PL-1", "PL-2", "PL-5", "CF-3"):
+        assert p_results[ruleId].status == item_result.HAS_VALUE, ruleId
+        assert p_results[ruleId].usedYears == (2023, 2024, 2025)
+        assert "3年で計算" in p_results[ruleId].notes
+        assert p_results[ruleId].gaps == ()
+    # 10年で見る項目の下限は、ルールの min_long_years（ここでは5）のまま。
+    for ruleId in LONG_IDS:
+        assert p_results[ruleId].status == item_result.MISSING
+
+
+@pytest.mark.parametrize(
+    ("x_yearCount", "x_badYears", "x_mark"),
+    [
+        (1, 0, "○"),
+        (1, 1, "×"),
+        (2, 0, "○"),
+        (2, 1, "×"),
+        (3, 0, "○"),
+        (3, 1, "△"),
+        (3, 2, "×"),
+        (4, 0, "○"),
+        (4, 1, "△"),
+        (4, 2, "×"),
+    ],
+)
+def test_004_SPEC_09_fewer_years_are_graded_by_the_same_share(
+    tmp_path, x_yearCount, x_badYears, x_mark
+):
+    """5年のうち4年で○、3年で△の割合を、そのまま使う。"""
+    p_used = YEARS[-x_yearCount:]
+    p_changes = {year: {"operating_cf": 1} for year in p_used[:x_badYears]}
+
+    p_result = judge(tmp_path, buildYears(p_changes, x_years=p_used))["CF-3"]
+
+    assert p_result.mark == x_mark
+    assert p_result.notes == (f"{x_yearCount}年で計算",)
+
+
+def test_004_SPEC_08_trends_are_not_judged_from_one_year(tmp_path):
+    p_results = judgeFull(tmp_path, x_years=YEARS[-1:], x_changes={"min_long_years": 1})
+
+    for ruleId in ("BS-3", "BS-6", "BS-12", "PL-7"):
+        assert p_results[ruleId].status == item_result.MISSING, ruleId
+        assert p_results[ruleId].mark is None
+        assert p_results[ruleId].reasons
+    for ruleId in ("BS-1", "PL-1", "PL-8", "CF-1", "CF-2"):
+        assert p_results[ruleId].status == item_result.HAS_VALUE, ruleId
+
+
+def test_004_SPEC_08_trends_are_judged_from_two_years(tmp_path):
+    p_results = judgeFull(tmp_path, x_years=YEARS[-2:], x_changes={"min_long_years": 1})
+
+    for ruleId in ("BS-3", "BS-6", "BS-12", "PL-7"):
+        assert p_results[ruleId].status == item_result.HAS_VALUE, ruleId
+        assert "2年で計算" in p_results[ruleId].notes
+
+
+def test_004_SPEC_08_falling_in_every_compared_year_fails(tmp_path):
+    """減った回数が上限の中でも、比べた年の全部で減っていれば×。"""
+    p_years = buildYears(
+        {2024: {"retained_earnings": 900}, 2025: {"retained_earnings": 800}},
+        x_years=(2024, 2025),
+    )
+
+    p_result = judge(tmp_path, p_years, {"min_long_years": 1})["BS-12"]
+
+    assert p_result.mark == "×"
 
 
 def test_004_AC_07_02_needs_review_value_is_neither_pass_nor_fail(tmp_path):
+    """確かめる値しかなければ「要確認」。ほかの年度があれば、その年度を除いて数える。"""
     p_review = item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある")
-    p_years = buildYears({2023: {"net_sales": p_review}})
-
-    p_results = judge(tmp_path, p_years)
+    for name in ("one", "all"):
+        (tmp_path / name).mkdir()
+    p_one = judge(tmp_path / "one", buildYears({2023: {"net_sales": p_review}}))
+    p_all = judge(
+        tmp_path / "all", buildYears({year: {"net_sales": p_review} for year in YEARS})
+    )
 
     for ruleId in ("PL-1", "PL-6"):
-        p_result = p_results[ruleId]
-        assert p_result.status == item_result.NEEDS_REVIEW
-        assert p_result.mark is None
-        assert [(gap.label, gap.year, gap.reason) for gap in p_result.gaps] == [
-            ("売上高", 2023, "候補が2つある")
+        assert p_one[ruleId].usedYears == (2021, 2022, 2024, 2025)
+        assert p_all[ruleId].status == item_result.NEEDS_REVIEW
+        assert p_all[ruleId].mark is None
+        assert [(gap.label, gap.year, gap.reason) for gap in p_all[ruleId].gaps] == [
+            ("売上高", year, "候補が2つある") for year in YEARS
         ]
 
 
 def test_004_SPEC_07_missing_is_stronger_than_needs_review(tmp_path):
     p_review = item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある")
-    p_years = buildYears({2022: {"net_sales": p_review}, 2024: {"net_sales": None}})
+    p_changes = {year: {"net_sales": None} for year in YEARS}
+    p_changes[2022] = {"net_sales": p_review}
 
-    p_results = judge(tmp_path, p_years)
+    p_result = judge(tmp_path, buildYears(p_changes))["PL-1"]
 
-    p_result = p_results["PL-1"]
     assert p_result.status == item_result.MISSING
     assert p_result.mark is None
     assert [(gap.year, gap.status) for gap in p_result.gaps] == [
-        (2022, item_result.NEEDS_REVIEW),
-        (2024, item_result.MISSING),
+        (
+            year,
+            item_result.NEEDS_REVIEW if year == 2022 else item_result.MISSING,
+        )
+        for year in YEARS
     ]
 
 
@@ -744,14 +804,13 @@ def test_004_AC_22_10_debt_ratio_of_exactly_point_eight_fails(tmp_path):
     assert p_result.mark == "×"
 
 
-def test_004_SPEC_09_missing_second_value_stops_the_judgement(tmp_path):
+def test_004_SPEC_09_year_without_the_second_value_is_left_out(tmp_path):
     p_years = buildYears({2022: {"treasury_shares": None}})
 
     p_result = judge(tmp_path, p_years)["BS-14"]
 
-    assert p_result.status == item_result.MISSING
-    assert p_result.mark is None
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("自己株式", 2022)]
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.usedYears == (2021, 2023, 2024, 2025)
 
 
 def test_004_AC_27_04_no_debt_is_met_with_reason(tmp_path):
@@ -927,32 +986,43 @@ def test_004_SPEC_27_without_peers_only_the_values_are_shown(tmp_path):
     ]
 
 
-def test_004_SPEC_27_year_with_only_the_company_itself_is_missing(tmp_path):
+def test_004_SPEC_27_year_with_only_the_company_itself_is_left_out(tmp_path):
     p_result = judgeReceivables(
         tmp_path,
         buildReceivables(100),
         buildReceivables(200, {2023: {"trade_receivables": None}}),
     )
 
-    assert p_result.status == item_result.MISSING
-    assert p_result.mark is None
-    assert p_result.reasons == ("2023年度は値のある会社が自社だけ",)
-    assert [(gap.label, gap.year, gap.period_end) for gap in p_result.gaps] == [
-        ("同じ業種の会社の売掛金の比率", 2023, date(2024, 3, 31))
-    ]
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.usedYears == (2021, 2022, 2024, 2025)
+    assert p_result.notes == ("4年で計算",)
     assert listValues(p_result.series[0]) == [Decimal("0.1")] * 5
 
 
-def test_004_SPEC_27_missing_own_value_is_missing(tmp_path):
+def test_004_SPEC_27_no_year_with_a_peer_is_missing(tmp_path):
+    p_changes = {year: {"trade_receivables": None} for year in YEARS}
+
+    p_result = judgeReceivables(
+        tmp_path, buildReceivables(100), buildReceivables(200, p_changes)
+    )
+
+    assert p_result.status == item_result.MISSING
+    assert p_result.mark is None
+    assert p_result.reasons[0] == "2021年度は値のある会社が自社だけ"
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [
+        ("同じ業種の会社の売掛金の比率", year) for year in YEARS
+    ]
+
+
+def test_004_SPEC_27_year_without_the_own_value_is_left_out(tmp_path):
     p_result = judgeReceivables(
         tmp_path,
         buildReceivables(100, {2022: {"trade_receivables": None}}),
         buildReceivables(200),
     )
 
-    assert p_result.status == item_result.MISSING
-    assert p_result.mark is None
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("売上債権", 2022)]
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.usedYears == (2021, 2023, 2024, 2025)
 
 
 def test_004_SPEC_27_own_year_without_positive_sales_is_not_met(tmp_path):
@@ -1521,14 +1591,24 @@ def test_004_AC_22_15_one_year_of_zero_owner_earnings_fails(tmp_path):
     ("x_ruleId", "x_item", "x_label"),
     [("PL-8", "extraordinary_loss", "特別損失"), ("CF-1", "net_income", "当期純利益")],
 )
-def test_004_SPEC_08_one_missing_year_of_the_recent_years_is_missing(
+def test_004_SPEC_08_missing_years_of_the_recent_years(
     tmp_path, x_ruleId, x_item, x_label
 ):
-    p_result = judge(tmp_path, buildYears({2022: {x_item: None}}))[x_ruleId]
+    """1年だけなら除いて数え、全部の年度になければ「データ不足」。"""
+    for name in ("one", "all"):
+        (tmp_path / name).mkdir()
+    p_one = judge(tmp_path / "one", buildYears({2022: {x_item: None}}))[x_ruleId]
+    p_all = judge(
+        tmp_path / "all", buildYears({year: {x_item: None} for year in YEARS})
+    )[x_ruleId]
 
-    assert p_result.status == item_result.MISSING
-    assert p_result.mark is None
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [(x_label, 2022)]
+    assert p_one.status == item_result.HAS_VALUE
+    assert p_one.usedYears == (2021, 2023, 2024, 2025)
+    assert p_all.status == item_result.MISSING
+    assert p_all.mark is None
+    assert [(gap.label, gap.year) for gap in p_all.gaps] == [
+        (x_label, year) for year in YEARS
+    ]
 
 
 @pytest.mark.parametrize("x_key", ["pass_years", "border_years"])
@@ -1850,31 +1930,34 @@ def test_004_AC_22_25_met_year_passes_even_with_unknown_years(tmp_path):
     assert p_result.usedYears == LONG_YEARS[:7]
 
 
-def test_004_AC_22_26_unknown_years_without_a_met_year_are_missing(tmp_path):
+def test_004_AC_22_26_unknown_years_are_left_out(tmp_path):
     p_result = judgeBuybacks(tmp_path, [OKU] * 7 + [None] * 3)
+
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.mark == "×"
+    assert p_result.usedYears == LONG_YEARS[:7]
+    assert p_result.notes == ("7年で計算",)
+
+
+def test_004_AC_22_26_no_known_year_is_missing(tmp_path):
+    p_result = judgeBuybacks(tmp_path, [None] * 10)
 
     assert p_result.status == item_result.MISSING
     assert p_result.mark is None
     assert [(gap.label, gap.year) for gap in p_result.gaps] == [
-        (BUYBACK_LABEL, year) for year in (2023, 2024, 2025)
+        (BUYBACK_LABEL, year) for year in LONG_YEARS
     ]
 
 
 @pytest.mark.parametrize(
-    ("x_largest", "x_mark", "x_status"),
-    [
-        (5 * OKU, "○", item_result.HAS_VALUE),
-        (OKU, None, item_result.MISSING),
-    ],
-    ids=["met", "not-met"],
+    ("x_largest", "x_mark"), [(5 * OKU, "○"), (OKU, "×")], ids=["met", "not-met"]
 )
-def test_004_AC_22_27_only_three_saved_years(tmp_path, x_largest, x_mark, x_status):
+def test_004_AC_22_27_only_three_saved_years(tmp_path, x_largest, x_mark):
     p_result = judgeBuybacks(tmp_path, [OKU, x_largest, OKU], LONG_YEARS[-3:])
 
     assert p_result.mark == x_mark
-    assert p_result.status == x_status
-    p_unknownYears = [] if x_mark else list(LONG_YEARS[:7])
-    assert sorted({gap.year for gap in p_result.gaps}) == p_unknownYears
+    assert p_result.status == item_result.HAS_VALUE
+    assert p_result.gaps == ()
 
 
 def test_004_AC_22_28_zero_buyback_without_treasury_count_is_known(tmp_path):
@@ -1910,9 +1993,10 @@ def test_004_AC_22_30_below_the_line_without_treasury_count_is_unknown(tmp_path)
 
     p_result = judgeBuybacks(tmp_path, p_buybacks, treasury_share_count=p_treasury)
 
-    assert p_result.status == item_result.MISSING
-    assert p_result.mark is None
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("自己株式数", 2017)]
+    # 分からない2017年度は除き、残りの9年で決める。
+    assert p_result.mark == "×"
+    assert 2017 not in p_result.usedYears
+    assert p_result.notes == ("9年で計算",)
 
 
 BUYBACK_REVIEW = item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補が2つある")
@@ -1921,8 +2005,8 @@ BUYBACK_REVIEW = item_result.ItemResult(None, item_result.NEEDS_REVIEW, "候補�
 @pytest.mark.parametrize(
     ("x_first", "x_second", "x_status", "x_mark"),
     [
-        (BUYBACK_REVIEW, OKU, item_result.NEEDS_REVIEW, None),
-        (BUYBACK_REVIEW, None, item_result.MISSING, None),
+        (BUYBACK_REVIEW, OKU, item_result.HAS_VALUE, "×"),
+        (BUYBACK_REVIEW, None, item_result.HAS_VALUE, "×"),
         (BUYBACK_REVIEW, 5 * OKU, item_result.HAS_VALUE, "○"),
     ],
     ids=["only-needs-review", "with-missing", "with-a-met-year"],
@@ -1943,8 +2027,8 @@ def test_004_SPEC_22_year_without_market_cap_is_unknown(tmp_path):
 
     p_result = judgeBuybacks(tmp_path, [OKU] * 10, shares_issued=p_issued)
 
-    assert p_result.status == item_result.MISSING
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("発行済株式数", 2017)]
+    assert p_result.mark == "×"
+    assert 2017 not in p_result.usedYears
 
 
 def test_004_SPEC_22_line_and_years_come_from_the_rules(tmp_path):
@@ -2103,30 +2187,34 @@ def test_004_AC_23_02_very_bad_values_get_no_mark(tmp_path):
 
 
 def test_004_AC_07_01_missing_research_cost_is_shown_with_the_item_name(tmp_path):
-    p_results = judgeNumbers(tmp_path, {YEAR: {"rd_expenses": None}})
+    p_changes = {year: {"rd_expenses": None} for year in LONG_YEARS}
+
+    p_results = judgeNumbers(tmp_path, p_changes)
 
     p_result = p_results["PL-3"]
     assert p_result.status == item_result.MISSING
     assert p_result.mark is None
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("研究開発費", YEAR)]
+    assert [(gap.label, gap.year) for gap in p_result.gaps] == [
+        ("研究開発費", year) for year in YEARS
+    ]
     assert p_results["BS-4"].status == figures.NOT_JUDGED
 
 
-def test_004_SPEC_24_missing_year_of_the_series_is_missing(tmp_path):
+def test_004_SPEC_24_missing_year_stays_in_the_series(tmp_path):
     p_result = judgeNumbers(tmp_path, {2022: {"intangible_assets": None}})["BS-7"]
 
-    assert p_result.status == item_result.MISSING
-    assert [(gap.label, gap.year) for gap in p_result.gaps] == [("無形固定資産", 2022)]
+    assert p_result.status == figures.NOT_JUDGED
+    assert p_result.notes == ("4年で計算",)
     assert listValues(p_result.series[0]) == [50, None, 50, 50, 50]
 
 
 def test_004_SPEC_24_value_that_needs_review_is_shown_as_such(tmp_path):
-    p_changesByYear = {YEAR: {"current_assets": BUYBACK_REVIEW}}
+    p_changes = {year: {"current_assets": BUYBACK_REVIEW} for year in LONG_YEARS}
 
-    p_result = judgeNumbers(tmp_path, p_changesByYear)["BS-4"]
+    p_result = judgeNumbers(tmp_path, p_changes)["BS-4"]
 
     assert p_result.status == item_result.NEEDS_REVIEW
-    assert [gap.label for gap in p_result.gaps] == ["流動資産合計"]
+    assert {gap.label for gap in p_result.gaps} == {"流動資産合計"}
 
 
 def test_004_SPEC_24_year_without_positive_denominator_is_shown_as_a_reason(
@@ -2341,9 +2429,8 @@ def test_004_AC_06_02_three_years_are_not_filled_up(tmp_path):
 
     p_results = judgeFull(tmp_path, x_years=p_saved)
 
-    for ruleId in (*FIVE_YEAR_IDS, *TEN_YEAR_IDS):
-        assert p_results[ruleId].status == item_result.MISSING
-        assert p_results[ruleId].mark is None
+    for ruleId in FIVE_YEAR_IDS:
+        assert set(p_results[ruleId].usedYears) <= set(p_saved)
     for result in p_results.values():
         for series in result.series:
             for year, figure in series.points:
@@ -2485,18 +2572,17 @@ def test_004_AC_24_02_five_years_are_judged(tmp_path):
         assert "5年で計算" in p_results[ruleId].notes
 
 
-def test_004_AC_24_03_three_years_like_5016_are_missing(tmp_path):
-    p_results = judgeFull(tmp_path, x_years=YEARS[-3:], x_sector="非鉄金属")
-    p_total = judgeAll(tmp_path, p_results.values())
+def test_004_AC_24_03_three_years_like_5016_are_judged(tmp_path):
+    """保存したルール（1年分から判定）なら、3年分でも合格の数を出す。"""
+    p_changes = {"min_long_years": 1}
+    p_results = judgeFull(
+        tmp_path, x_years=YEARS[-3:], x_sector="非鉄金属", x_changes=p_changes
+    )
+    p_total = judgeAll(tmp_path, p_results.values(), p_changes)
 
-    p_lacking = (*FIVE_YEAR_IDS, *TEN_YEAR_IDS)
-    assert [p_results[ruleId].status for ruleId in p_lacking] == (
-        [item_result.MISSING] * len(p_lacking)
-    )
-    assert p_total.status == "判定できない"
-    assert p_total.missingCount == sum(
-        r.status == item_result.MISSING for r in p_results.values()
-    )
+    for ruleId in (*FIVE_YEAR_IDS, *TEN_YEAR_IDS):
+        assert p_results[ruleId].status != item_result.MISSING, ruleId
+    assert p_total.status != "判定できない"
 
 
 def test_004_SPEC_14_counts_of_each_view_and_status(tmp_path):

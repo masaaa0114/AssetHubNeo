@@ -631,3 +631,17 @@ def test_007_SPEC_01_interruption_is_the_normal_end(deps, monkeypatch, capsys):
     p_out = capsys.readouterr().out
     assert f"http://127.0.0.1:{p_port}/" in p_out
     assert "画面を終わりました" in p_out
+
+
+@pytest.mark.parametrize("x_isLacking", [True, False])
+def test_007_SPEC_18_the_company_page_always_has_the_fetch_button(
+    deps, monkeypatch, x_isLacking
+):
+    monkeypatch.setattr(pages, "isMarginLacking", lambda _company: x_isLacking)
+
+    _status, p_html = ask(deps, "/company", ("code", CODE))
+
+    p_gaps = re.search(r'<div class="[^"]*gaps">.*?</div>', p_html)[0]
+    assert f'class="fetch" data-codes="{CODE}"' in p_gaps
+    assert ("足りないデータがある" in p_gaps) == x_isLacking
+    assert ("最新のデータを取得" in p_gaps) != x_isLacking

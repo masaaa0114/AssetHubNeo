@@ -245,7 +245,7 @@ GROUPS = (
                 ("pass_years", "○になる年数", "年"),
                 ("border_years", "△になる年数", "年"),
                 ("long_years", "長く見る年数", "年"),
-                ("min_long_years", "長く見るときに要る年数", "年"),
+                ("min_long_years", "長く見るときに最低限要る年数", "年"),
                 ("average_years", "伸びを測る平均の年数", "年"),
                 ("fallback_years", "比較で5年分がないときの年数", "年"),
             ),

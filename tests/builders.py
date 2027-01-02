@@ -107,6 +107,8 @@ XBRL_PERIODS = {
     # 経営指標の表は、当期と前期より前の年度の値も持つ。
     "Prior2YearDuration": ("2023-04-01", "2024-03-31"),
     "Prior2YearInstant": ("2024-03-31",),
+    "Prior3YearDuration": ("2022-04-01", "2023-03-31"),
+    "Prior3YearInstant": ("2023-03-31",),
 }
 # 文脈 ID の後ろに付く区分と、その軸。
 XBRL_MEMBER_AXES = {
@@ -244,10 +246,12 @@ def buildXbrlZip(
     x_bodies=None,
     x_extraFiles=None,
     x_yearsBack=0,
+    x_form="第三号様式",
 ):
     """架空の有価証券報告書の XBRL の ZIP。
 
     x_yearsBack は、すべての期間を何年前にするか。
+    x_form は様式の名前。届出書（第二号の四様式）には、当期の期間がない。
 
     x_sections は {role 名: {合計の要素名: {内訳の要素名: 符号}}}（計算リンク）。
     x_labels は {要素名: 日本語の名前}（名称リンク）。
@@ -255,6 +259,9 @@ def buildXbrlZip(
     x_extraFiles は {ZIP の中の名前: 中身}。同じ名前があれば置き換える。
     """
     p_dei = [
+        buildFact(
+            "jpdei_cor:DocumentTypeDEI", x_form, "FilingDateInstant", x_unit=None
+        ),
         buildFact(
             "jpdei_cor:AccountingStandardsDEI",
             x_standard,
@@ -271,7 +278,7 @@ def buildXbrlZip(
     p_bodies = x_bodies if x_bodies is not None else [_buildTable(x_facts)]
     p_files = {
         f"{PUBLIC_DOC}{XBRL_NAME}.xbrl": _buildInstance(
-            [*p_dei, *x_facts], x_yearsBack
+            [*p_dei, *x_facts], x_yearsBack, x_form
         ),
         f"{PUBLIC_DOC}{XBRL_NAME}_cal.xml": _buildCalculation(x_sections or {}),
         f"{PUBLIC_DOC}{XBRL_NAME}_lab.xml": _buildLabels(x_labels or {}, "ja"),
@@ -331,12 +338,13 @@ def _buildInstanceFact(x_fact):
     return f"<{p_tag}{p_attributes}>{escape(str(x_fact['value']))}</{p_tag}>"
 
 
-def _buildInstance(x_facts, x_yearsBack):
+def _buildInstance(x_facts, x_yearsBack, x_form):
     p_namespaces = " ".join(
         f'xmlns:{prefix}="{uri}"' for prefix, uri in XBRL_NAMESPACES.items()
     )
     p_contextIds = dict.fromkeys(
-        ["CurrentYearDuration", "Prior1YearDuration"]
+        ([] if x_form.startswith("第二号") else ["CurrentYearDuration"])
+        + ["Prior1YearDuration"]
         + [fact["context"] for fact in x_facts]
     )
     return (

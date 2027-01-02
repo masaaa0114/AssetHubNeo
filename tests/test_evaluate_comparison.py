@@ -494,37 +494,28 @@ def test_004_AC_30_03_three_years_are_ranked_by_the_average_of_three(tmp_path):
     assert p_returns.ranks == byCode(2, 2, 2, 1)
 
 
-def test_004_AC_30_04_three_years_do_not_change_the_company_result(tmp_path):
+def test_004_AC_30_04_three_years_are_judged_and_marked(tmp_path):
     p_companies, p_years = makeShortCompanies(3)
-    p_evaluations, p_rules = evaluateSector(tmp_path, p_companies, x_years=p_years)
-
-    p_result = comparison.compareSector(p_evaluations, {}, p_rules)
+    p_evaluations, _ = evaluateSector(tmp_path, p_companies, x_years=p_years)
 
     p_short = p_evaluations[3]
     p_judgements = {each.rule_id: each for each in p_short.judgements}
-    assert p_judgements["PL-1"].status == item_result.MISSING
-    p_prices = (p_short.valuation.fair, p_short.valuation.tentative)
-    for price in (*p_prices, p_short.valuation.main):
-        assert price.status == item_result.MISSING
-    for label in ("利益の伸び", "利益の安定", "割安度"):
-        p_column = getColumn(p_result, label)
-        assert CODES[3] not in p_column.ranks
-        assert p_column.values[CODES[3]].reason
-        assert CODES[0] in p_column.ranks
+    assert p_judgements["PL-1"].status == item_result.HAS_VALUE
+    assert p_judgements["PL-1"].notes == ("3年で計算",)
+    # 10年で見る伸びの下限（ここでは5年）に足りないので、価格は出さない。
+    assert p_short.valuation.fair.status == item_result.MISSING
 
 
-def test_004_AC_30_05_two_years_leave_the_averaged_columns(tmp_path):
+def test_004_AC_30_05_two_years_are_averaged_with_a_mark(tmp_path):
     p_companies, p_years = makeShortCompanies(2)
 
     p_result = compare(tmp_path, p_companies, x_years=p_years)
 
     for label in AVERAGED_LABELS:
         p_column = getColumn(p_result, label)
-        p_left = p_column.values[CODES[3]]
-        assert p_left.status == item_result.MISSING
-        assert p_left.reason == "3年分の値がない"
-        assert {gap.year for gap in p_left.gaps} == {YEARS[-3]}
-        assert p_column.ranks == byCode(1, 1, 1)
+        assert p_column.values[CODES[3]].status == item_result.HAS_VALUE
+        assert p_column.values[CODES[3]].notes == ("2年の値",)
+        assert CODES[3] in p_column.ranks
 
 
 def test_004_SPEC_31_denominator_not_positive_in_three_years_leaves(tmp_path):
@@ -676,17 +667,17 @@ def test_004_SPEC_35_rule_price_and_column_are_listed_for_one_item(tmp_path):
 
     p_impacts = listFirstImpacts(*evaluateFull(tmp_path, p_byYear))
 
-    assert p_impacts == [
-        buildImpact("有価証券", YEARS[-1], ("BS-1", "価格", "比較：割安度"))
-    ]
+    assert p_impacts == [buildImpact("有価証券", YEARS[-1], ("価格", "比較：割安度"))]
 
 
 def test_004_SPEC_35_column_left_out_of_the_ranking_is_listed(tmp_path):
-    p_byYear = {YEARS[-1]: {"investing_cf": item_result.notWritten()}}
+    p_byYear = {year: {"investing_cf": item_result.notWritten()} for year in YEARS}
 
     p_impacts = listFirstImpacts(*evaluateFull(tmp_path, p_byYear))
 
-    assert p_impacts == [buildImpact("投資CF", YEARS[-1], ("比較：現金を生む力",))]
+    assert p_impacts
+    assert {each.label for each in p_impacts} == {"投資CF"}
+    assert {each.affected for each in p_impacts} == {("比較：現金を生む力",)}
 
 
 def test_004_SPEC_35_column_is_not_listed_without_a_comparison(tmp_path):
@@ -718,14 +709,14 @@ def test_004_SPEC_35_value_to_review_is_not_listed(tmp_path):
     p_review = item_result.ItemResult(
         None, item_result.NEEDS_REVIEW, "数値として読めない：x"
     )
-    p_byYear = {
-        YEARS[-2]: {"rd_expenses": item_result.notWritten()},
-        YEARS[-1]: {"rd_expenses": p_review},
-    }
+    p_byYear = {year: {"rd_expenses": item_result.notWritten()} for year in YEARS}
+    p_byYear[YEARS[-1]] = {"rd_expenses": p_review}
 
     p_impacts = listFirstImpacts(*evaluateFull(tmp_path, p_byYear))
 
-    assert p_impacts == [buildImpact("研究開発費", YEARS[-2], ("PL-3",))]
+    assert YEARS[-2] in {each.year for each in p_impacts}
+    assert YEARS[-1] not in {each.year for each in p_impacts}
+    assert {each.affected for each in p_impacts} == {("PL-3",)}
 
 
 def test_004_SPEC_35_items_judged_with_fewer_years_are_not_listed(tmp_path):

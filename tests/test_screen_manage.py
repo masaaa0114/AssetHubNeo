@@ -96,7 +96,11 @@ def test_007_SPEC_13_only_the_changed_value_is_rewritten(deps):
     p_result = save(deps, {"S-901.over": "１２", "S-903.parts": "3"})
 
     p_after = readRuleText(deps).splitlines()
-    p_changed = [new for old, new in zip(p_before, p_after, strict=True) if old != new]
+    p_pairs = list(zip(p_before, p_after, strict=True))
+    # 更新日は、もともと今日なら文字が変わらない。
+    p_changed = [
+        new for old, new in p_pairs if old != new or new.startswith("updated: ")
+    ]
     assert p_result.changes == ("S-901 25日線からこの割合を超えたら過熱NG：10% → 12%",)
     assert len(p_changed) == 3
     assert p_changed[0].startswith("version: ")

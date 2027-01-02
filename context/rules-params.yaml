@@ -1,11 +1,11 @@
-version: 6
-updated: 2027-01-01
+version: 7
+updated: 2027-01-02
 common:
-  judge_years: 5        # 数える直近の年数
-  pass_years: 4         # ○になる年数
-  border_years: 3       # △になる年数
+  judge_years: 5        # 数える直近の年数（足りなければ、値のある年度だけで数える）
+  pass_years: 4         # ○になる年数（年数が足りなければ、judge_years に対する割合で比べる）
+  border_years: 3       # △になる年数（同上）
   long_years: 10
-  min_long_years: 5
+  min_long_years: 1     # 値のある年度がこの数あれば、取れる年数で判定する
   average_years: 3      # 伸びを測る平均の年数
   fallback_years: 3     # 比較の表で5年分がないときの年数
 excluded_sectors:       # B-306

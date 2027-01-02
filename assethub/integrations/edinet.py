@@ -17,6 +17,10 @@ BASE_URL = "https://api.edinet-fsa.go.jp/api/v2"
 # 府令コード（企業内容等の開示に関する内閣府令）と、有価証券報告書・訂正の書類種別。
 ORDINANCE_CODE = "010"
 DOC_TYPES = ("120", "130")
+# 新規公開時の有価証券届出書と、その訂正（002-SPEC-34）。届出書の書類種別は増資なども
+# 含むので、様式コード（第二号の四様式）でも絞る。
+REGISTRATION_TYPES = ("030", "040")
+REGISTRATION_FORMS = ("024000", "024001")
 WITHDRAWAL_NOTICE = "1"
 # 不開示の開始（1）と、不開示中の書類（2）。解除（3）は取得できる扱い。
 UNDISCLOSED_STATUSES = ("1", "2")
@@ -47,7 +51,10 @@ class DocumentRow:
 
 
 def list_documents(x_client: HttpClient, x_key: str, x_day: date) -> list[DocumentRow]:
-    """その日の有価証券報告書と訂正、取下げの知らせを、連番の順で返す。"""
+    """その日の有価証券報告書、新規公開時の届出書、それぞれの訂正、取下げの知らせ。
+
+    連番の順で返す。
+    """
     p_params = {"date": x_day.isoformat(), "type": "2", "Subscription-Key": x_key}
     p_url = f"{BASE_URL}/documents.json?{urlencode(p_params)}"
     p_lists = []
@@ -131,7 +138,11 @@ def parseDocument(x_record: dict) -> DocumentRow | None:
         return DocumentRow(p_targetId, withdrawn=True) if p_targetId else None
     if x_record["ordinanceCode"] != ORDINANCE_CODE:
         return None
-    if x_record["docTypeCode"] not in DOC_TYPES:
+    p_docType = x_record["docTypeCode"]
+    if p_docType in REGISTRATION_TYPES:
+        if x_record["formCode"] not in REGISTRATION_FORMS:
+            return None
+    elif p_docType not in DOC_TYPES:
         return None
     p_submitted = datetime.strptime(x_record["submitDateTime"], "%Y-%m-%d %H:%M")
     return DocumentRow(

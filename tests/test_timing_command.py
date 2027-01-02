@@ -389,7 +389,12 @@ def test_006_SPEC_18_timing_does_not_change_the_quality(runDeps, tmp_path):
 
     assert p_calm.timing.entries != p_falling.timing.entries
     assert p_calm.judged.verdict == p_falling.judged.verdict
-    assert p_calm.evaluation.valuation == p_falling.evaluation.valuation
+    # 倍率の過去との差だけは、年度末の株価を使うので変わる。
+    p_calmValue, p_fallingValue = (
+        replace(each.evaluation.valuation, multiples=None)
+        for each in (p_calm, p_falling)
+    )
+    assert p_calmValue == p_fallingValue
     assert isinstance(p_calm.evaluation, evaluation.Evaluation)
 
 
