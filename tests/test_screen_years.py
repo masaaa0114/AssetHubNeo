@@ -59,7 +59,9 @@ def test_007_SPEC_26_every_item_is_listed_by_year(deps):
     assert {item.label for item in ITEMS.values()} <= set(p_rows)
     p_heads = re.findall(r'<th scope="col">(\d{4})年度<small>(\d+)/45項目', p_section)
     p_first = min(p_years[0], p_years[-1] - 4)
-    assert [int(year) for year, _ in p_heads] == list(range(p_first, p_years[-1] + 1))
+    assert [int(year) for year, _ in p_heads] == list(
+        range(p_years[-1], p_first - 1, -1)
+    )
     for label in (item.label for item in ITEMS.values()):
         assert len(p_rows[label]) == len(p_heads), label
         assert all(p_rows[label]), label
@@ -82,8 +84,8 @@ def test_007_SPEC_26_missing_values_and_years_say_so(deps):
 
     p_section = getSection(p_html)
     p_rows = listRows(p_section)
-    assert all(cells[:4] == ["データ不足"] * 4 for cells in list(p_rows.values())[:45])
-    assert any(cells[4] != "データ不足" for cells in p_rows.values())
+    assert all(cells[1:] == ["データ不足"] * 4 for cells in list(p_rows.values())[:45])
+    assert any(cells[0] != "データ不足" for cells in p_rows.values())
     assert f"1年分（{p_saved[-1]}年度）のデータがある" in toText(p_section)
     assert f"財務データ：1年分（{p_saved[-1]}年度）" in toText(p_html)
     # 押すと理由が出る。

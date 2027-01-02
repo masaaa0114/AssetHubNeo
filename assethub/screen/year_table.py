@@ -1,4 +1,4 @@
-"""企業の詳細の、項目を縦、年度を横に並べた財務の一覧（007-SPEC-26）。
+"""企業の詳細の、項目を縦、年度を横（左が最新）に並べた財務の一覧（007-SPEC-26）。
 
 値は保存した年次の財務のまま。計算はしない。
 """
@@ -54,7 +54,7 @@ def buildSection(x_evaluation: evaluation.Evaluation, x_markup: Markup) -> str:
     p_saved = x_evaluation.saved
     p_latest = p_saved.latestYear
     p_first = min(*p_saved.years, p_latest - LEAST_YEARS + 1)
-    p_years = range(p_first, p_latest + 1)
+    p_years = range(p_latest, p_first - 1, -1)
     p_heads = "".join(buildHead(p_saved, year) for year in p_years)
     p_rows = []
     for key, item in ITEMS.items():

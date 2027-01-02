@@ -144,7 +144,7 @@ button:disabled { opacity: .5; cursor: default; }
 button.fetch.fetch.fetch:not(.main) { min-height: 30px; padding: 0 10px; border-color: var(--accent-line); background: var(--accent-bg); color: var(--accent-deep); font-size: .78rem; }
 .actions .fetch.fetch.fetch.fetch, .gaps .fetch.fetch.fetch.fetch { min-height: 38px; padding: 0 16px; font-size: .86rem; }
 .cards th .fetch { margin-top: 6px; }
-.gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 16px; }
 #fetch-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 10px 20px; border-bottom: 1px solid var(--accent-line); background: var(--accent-bg); }
 #fetch-state.saved { border-color: var(--good-line); background: var(--good-bg); }
 #fetch-state.failed { border-color: var(--bad-line); background: var(--bad-bg); }

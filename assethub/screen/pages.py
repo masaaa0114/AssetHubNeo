@@ -1038,13 +1038,20 @@ def isMarginLacking(x_company: service.TimedCompany) -> bool:
 
 
 def buildGaps(x_company: service.TimedCompany) -> str:
-    """足りないデータがあることと、取得のボタン。"""
+    """取得のボタン。いつも出し、足りないデータがあればそう書く（007-SPEC-18）。"""
     p_isLacking = x_company.judged.fetchCommand() is not None or (
         x_company.data is not None
         and (not x_company.data.states or isMarginLacking(x_company))
     )
     if not p_isLacking:
-        return ""
+        p_state = "データは取得済み"
+        if x_company.evaluation is not None:
+            p_day = x_company.evaluation.saved.latestPrice.trade_date
+            p_state += f"（株価は{p_day}まで）"
+        return (
+            f'<div class="gaps"><small>{p_state}</small>'
+            f"{fetchButton([x_company.code], '最新のデータを取得')}</div>"
+        )
     return (
         '<div class="alert gaps"><p>足りないデータがある</p>'
         f"{fetchButton([x_company.code])}</div>"
